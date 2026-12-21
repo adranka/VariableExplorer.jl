@@ -158,6 +158,7 @@ function grid_info(x::AbstractArray)
     return Dict{String,Any}(
         "nrows" => nr,
         "ncols" => nc,
+        "ndims" => ndims(x),
         "rowfirst" => isempty(axes(x, 1)) ? 1 : Int(first(axes(x, 1))),
         "colfirst" => ndims(x) == 1 ? 1 : Int(isempty(axes(x, 2)) ? 1 : first(axes(x, 2))),
         "numeric" => isnumericcolumn(eltype(x)),
@@ -245,8 +246,11 @@ end
 # Trees: fields of structs, entries of dictionaries and tuples
 #
 # A path is a list of steps from a variable to a value inside it. Each step is
-# `{"f": i}` (field i), `{"k": i}` (value of the i-th dictionary entry) or
-# `{"i": i}` (element i of a tuple or pair), all counted from 1.
+# `{"f": i}` (field i), `{"k": i}` (value of the i-th dictionary entry),
+# `{"i": i}` (element i of a tuple or pair), `{"a": [i]}` or `{"a": [i, j]}` (the
+# element of a vector or matrix at row position i and column position j) or
+# `{"t": [i, j]}` (the cell of a table at row i, in its original order, and column j),
+# all counted from 1. Positions, not indices, so offset arrays work too.
 
 function children(@nospecialize(x))
     out = Dict{String,Any}[]
@@ -309,6 +313,25 @@ function resolve_path(@nospecialize(x), path)
         elseif haskey(step, "k")
             i = Int(step["k"])
             x = last(first(Iterators.drop(x, i - 1)))
+        elseif haskey(step, "a")
+            p = Int.(step["a"])
+            x = if length(p) == 1 && ndims(x) == 1
+                x[axes(x, 1)[p[1]]]
+            elseif length(p) == 2 && ndims(x) == 2
+                x[axes(x, 1)[p[1]], axes(x, 2)[p[2]]]
+            else
+                throw(ArgumentError("a $(ndims(x))-dimensional array has no element $(Tuple(p))"))
+            end
+        elseif haskey(step, "t")
+            i, j = Int.(step["t"])
+            if x isa AbstractVector
+                # A vector of rows: index the row, without building the columns.
+                x = Tables.getcolumn(x[firstindex(x)+i-1], j)
+            else
+                cols = Tables.columns(x)
+                col = Tables.getcolumn(cols, collect(Tables.columnnames(cols))[j])
+                x = col[firstindex(col)+i-1]
+            end
         else
             throw(ArgumentError("unknown path step $step"))
         end
@@ -346,6 +369,7 @@ function describe(@nospecialize(x); tablecache = nothing)
     elseif kind === :table
         cols = tablecache === nothing ? Tables.columns(x) : tablecache(x)
         merge!(d, table_info(cols))
+        d["namedtuple"] = x isa NamedTuple   # its cells are written `t.col[i]`
     elseif kind === :tree
         s, truncated = text_content(x)
         d["text"] = _truncate(s, 20_000)

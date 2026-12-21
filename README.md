@@ -26,6 +26,11 @@ Then work in the REPL as usual. Each tab shows a variable in the way that suits 
 | Structs, dictionaries, tuples, named tuples | A tree of fields or entries. Double-click an entry to open it in its own tab |
 | Anything else | Its printed value |
 
+Right-click a cell of a vector, matrix or table and choose **Open in new tab** to see the
+value in that cell in its own tab, such as the vector in `v = [1, 2, [3, 4, 5]]` as
+`v[3]`, `M[2, 3]` for a matrix, or `df[19, :name]` for a table. Tabs of cells can be
+copied, exported and edited like any other.
+
 Open tabs refresh after each command, so in-place edits such as `v[1] = 99` show up too.
 Press Ctrl+W to close a tab.
 

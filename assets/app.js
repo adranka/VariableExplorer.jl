@@ -452,6 +452,26 @@ class Tab {
     if (!multiline) input.select();
   }
 
+  // The path and title of the value in a grid cell, to open it in its own tab:
+  // `v[3]` or `M[2, 3]` for arrays, `df[19, :name]` or `t.name[19]` for tables.
+  cellPath(e, colIndex, rowfirst, isTable) {
+    const d = this.desc;
+    const j = colIndex.get(e.column.getColId());
+    if (j == null || !e.data) return null;
+    if (isTable) {
+      const row = e.data._r;
+      const name = d.columns[j].name;
+      const ident = /^[A-Za-z_][A-Za-z0-9_!]*$/.test(name);
+      const title = d.namedtuple
+        ? (ident ? `${this.title}.${name}[${row}]` : `${this.title}[Symbol(${JSON.stringify(name)})][${row}]`)
+        : `${this.title}[${row}, ${ident ? ':' + name : `Symbol(${JSON.stringify(name)})`}]`;
+      return { path: [...this.path, { t: [row, j + 1] }], title };
+    }
+    const pos = e.data._r - rowfirst + 1;
+    if (d.ndims === 1) return { path: [...this.path, { a: [pos] }], title: `${this.title}[${e.data._r}]` };
+    return { path: [...this.path, { a: [pos, j + 1] }], title: `${this.title}[${e.data._r}, ${d.colfirst + j}]` };
+  }
+
   // A grid cell was edited. Julia sets it in place and sends back the stored value.
   async editCell(e, colIndex, rowfirst, isTable) {
     const col = colIndex.get(e.column.getColId());
@@ -572,7 +592,9 @@ class Tab {
       },
       onCellContextMenu: (e) => {
         const t = this.target();
+        const open = e.column.getColId() === '_r' ? null : this.cellPath(e, colIndex, rowfirst, isTable);
         showMenu(e.event, [
+          ...(open ? [{ label: 'Open in new tab', action: () => openTab(this.name, open.path, open.title) }] : []),
           { label: 'Copy cell', hint: 'Ctrl+C', action: () => copyText(cellText(e), 'Copied the cell') },
           { label: t.view ? 'Copy all rows shown' : 'Copy all', action: () => copyValue(t) },
           { label: t.view ? 'Copy rows shown as Julia code' : 'Copy all as Julia code', action: () => copyValue(t, 'julia') },

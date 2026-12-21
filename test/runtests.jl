@@ -269,6 +269,21 @@ end
     inner = VE.resolve_path(d, [Dict("k" => 1), Dict("i" => 2)])
     @test inner == [1, 2]
 
+    # Cells of arrays and tables, by position.
+    nested = Any[1, 2, [3, 4, 5]]
+    @test VE.resolve_path(nested, [Dict("a" => [3])]) == [3, 4, 5]
+    @test VE.resolve_path(nested, [Dict("a" => [3]), Dict("a" => [2])]) == 4
+    M = reshape(collect(1:6), 2, 3)
+    @test VE.resolve_path(M, [Dict("a" => [2, 3])]) == 6
+    @test_throws ArgumentError VE.resolve_path(M, [Dict("a" => [2])])
+    @test_throws BoundsError VE.resolve_path(nested, [Dict("a" => [9])])
+    t = (a = [10, 20], b = [[1], [2, 3]])
+    @test VE.resolve_path(t, [Dict("t" => [2, 2])]) == [2, 3]
+    @test VE.resolve_path(ColTable(t), [Dict("t" => [1, 1])]) == 10
+    @test VE.resolve_path([(a = 1, b = "x"), (a = 2, b = "y")], [Dict("t" => [2, 2])]) == "y"
+    @test VE.describe(t)["namedtuple"] && !VE.describe(ColTable(t))["namedtuple"]
+    @test VE.describe(M)["ndims"] == 2 && VE.describe(nested)["ndims"] == 1
+
     partial = Partial(1)
     c = VE.children(partial)
     @test c["children"][2]["preview"] == "#undef"
@@ -418,6 +433,12 @@ end
             VE.scan!(t)
             next_of_type("update")
             @test !ask(86, Dict("type" => "describe", "name" => "p", "path" => []))["data"]["editable"]
+            # A cell opened in its own tab.
+            r = ask(87, Dict("type" => "describe", "name" => "tbl", "path" => [Dict("t" => [2, 2])]))
+            @test r["ok"] && r["data"]["kind"] == "text" && r["data"]["text"] == "y"
+            r = ask(88, Dict("type" => "set_value", "name" => "tbl", "path" => [Dict("t" => [2, 2])], "value" => "z",
+                "version" => VE.version_of(t, "tbl")))
+            @test !r["ok"]                                      # only top-level scalars are rebound
             r = ask(9, Dict("type" => "bogus"))
             @test !r["ok"]
 
