@@ -117,6 +117,41 @@ function formatNumber(v, isFloat) {
   return String(Number(v.toPrecision(7)));
 }
 
+// Formats the user can pick for a column of numbers. They change only what is shown:
+// sorting, filtering, editing and copying use the value itself. The scales are those of
+// `autoscale` in Format.jl.
+const NUMBER_FORMATS = [
+  { id: 'default', label: 'Default' },
+  { id: 'commas', label: 'Commas', example: '1,234,567' },
+  { id: 'metric', label: 'Metric', example: '1.235M', base: 1000, units: ['', 'k', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y'], small: ['m', 'μ', 'n', 'p'] },
+  { id: 'binary', label: 'Binary', example: '1.177Mi', base: 1024, units: ['', 'Ki', 'Mi', 'Gi', 'Ti', 'Pi', 'Ei', 'Zi', 'Yi'] },
+  { id: 'finance', label: 'Finance', example: '1.235m', base: 1000, units: ['', 'k', 'm', 'b', 't'] },
+];
+
+function formatAs(id, v, isFloat) {
+  // Integers too big for a JavaScript number arrive as text.
+  const bigInt = typeof v === 'string' && /^-?\d+$/.test(v);
+  const f = NUMBER_FORMATS.find((x) => x.id === id);
+  if (!f || f.id === 'default' || !(bigInt || typeof v === 'number')) return formatNumber(v, isFloat);
+  if (f.id === 'commas') {
+    if (bigInt || (!isFloat && Number.isInteger(v))) return String(v).replace(/\B(?=(\d{3})+$)/g, ',');
+    const a = Math.abs(v);
+    return a >= 1000 && a < 1e15 ? v.toLocaleString('en-US', { maximumFractionDigits: 2 }) : formatNumber(v, isFloat);
+  }
+  return autoscale(Number(v), f) ?? formatNumber(v, isFloat);
+}
+
+// `v` with 4 significant digits and a unit, or null if no unit fits.
+function autoscale(v, { base, units, small = [] }) {
+  if (v === 0) return '0';
+  const round = (x) => Number(x.toPrecision(4));
+  let x = Math.abs(v), k = 0;
+  while (round(x) >= base && k < units.length - 1) { x /= base; k++; }
+  while (round(x) < 1 && -k < small.length) { x *= base; k--; }
+  if (round(x) >= 10 * base || x < 1e-4) return null;
+  return (v < 0 ? '-' : '') + round(x) + (k < 0 ? small[-k - 1] : units[k]);
+}
+
 function fullValue(v, isFloat) {
   if (typeof v === 'number' && isFloat && Number.isInteger(v) && Math.abs(v) < 1e15) return v.toFixed(1);
   return v == null ? '' : String(v);
@@ -280,6 +315,7 @@ class Tab {
     this.desc = null;
     this.gridApi = null;
     this.colStart = 0;
+    this.formats = new Map();    // number formats the user picked, by column
     this.expanded = new Set();   // tree entries the user opened, kept across refreshes
 
     this.button = el('button', { class: 'tab', role: 'tab', title },
@@ -517,6 +553,24 @@ class Tab {
     // Tables can be sorted and filtered; Julia does it, over every row. Columns are
     // known by name, so a sort or filter survives the table gaining a column.
     const colIndex = new Map();
+    // The columns of a matrix hold the same type and share a format.
+    const formatKey = (colId) => (isTable ? colId : '*');
+    const canFormat = (colId) => {
+      const col = isTable ? d.columns[colIndex.get(colId)] : d;
+      return !!col && col.numeric && !/\bBool\b/.test(col.eltype);
+    };
+    const formatMenu = (ev, colId) => {
+      const key = formatKey(colId);
+      const current = this.formats.get(key) || 'default';
+      showMenu(ev, NUMBER_FORMATS.map((f) => ({
+        label: `${f.id === current ? '✓ ' : ''}${f.label}`,
+        hint: f.example,
+        action: () => {
+          this.formats.set(key, f.id);
+          this.gridApi.refreshCells({ force: true });
+        },
+      })));
+    };
     const floatCols = new Set();
     for (let j = c0; j < c1; j++) {
       const col = isTable ? d.columns[j] : null;
@@ -536,7 +590,7 @@ class Tab {
         type: numeric ? 'rightAligned' : undefined,
         cellClass: numeric ? ['mono', 'ag-right-aligned-cell'] : undefined,
         width: isTable ? 140 : 110,
-        valueFormatter: (p) => formatNumber(p.value, isFloat),
+        valueFormatter: (p) => (numeric ? formatAs(this.formats.get(formatKey(colId)), p.value, isFloat) : formatNumber(p.value, isFloat)),
         tooltipValueGetter: (p) => fullValue(p.value, isFloat),
       };
       if (isTable) {
@@ -574,6 +628,12 @@ class Tab {
     const cellText = (p) => (p.value == null ? '' : fullValue(p.value, floatCols.has(p.column.getColId())));
 
     const host = el('div', { class: 'grid' });
+    host.addEventListener('contextmenu', (ev) => {
+      const header = ev.target.closest('.ag-header-cell');
+      if (!header || ev.target.closest('.ag-floating-filter')) return;
+      const colId = header.getAttribute('col-id');
+      if (canFormat(colId)) formatMenu(ev, colId);
+    });
     this.content.append(host);
     this.gridApi = createGrid(host, {
       columnDefs,
@@ -608,6 +668,7 @@ class Tab {
         const open = e.column.getColId() === '_r' ? null : this.cellPath(e, colIndex, rowfirst, isTable);
         showMenu(e.event, [
           ...(open ? [{ label: 'Open in new tab', action: () => openTab(this.name, open.path, open.title) }] : []),
+          ...(canFormat(e.column.getColId()) ? [{ label: 'Number format…', action: () => formatMenu(e.event, e.column.getColId()) }] : []),
           { label: 'Copy cell', hint: 'Ctrl+C', action: () => copyText(cellText(e), 'Copied the cell') },
           { label: t.view ? 'Copy all rows shown' : 'Copy all', action: () => copyValue(t) },
           { label: t.view ? 'Copy rows shown as Julia code' : 'Copy all as Julia code', action: () => copyValue(t, 'julia') },

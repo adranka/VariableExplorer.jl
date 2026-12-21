@@ -45,6 +45,23 @@ under the headers filters: type text to match, or for a number column a value su
 Julia sorts and filters every row, not only the ones on screen. The row numbers on the
 left stay those of the original table, and the tab shows how many rows pass.
 
+### Formatting numbers
+
+Right-click the header of a number column, or one of its cells, to pick how its numbers
+are shown. A vector or matrix has one format for all its columns.
+
+| Format | 1234567 is shown as | Units |
+| --- | --- | --- |
+| Commas | 1,234,567 | |
+| Metric | 1.235M | k, M, G, T, … and m, μ, n, p for small numbers |
+| Binary | 1.177Mi | Ki, Mi, Gi, Ti, … |
+| Finance | 1.235m | k, m, b, t |
+
+Metric, Binary and Finance round to 4 significant digits, and Commas rounds numbers of
+1,000 or more to 2 decimals. Only the display changes: hover over a cell to see its full
+value, which is also what sorting, filtering, editing, copying and exporting use. A
+format lasts until you close the tab.
+
 ### Editing values
 
 Double-click a cell of a vector, matrix or table, or start typing on it, then press

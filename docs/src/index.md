@@ -36,6 +36,23 @@ Press Ctrl+W to close a tab.
 `variable_explorer(browser = true)` opens the explorer in your web browser instead of a
 window, and `variable_explorer(MyModule)` shows the variables of another module.
 
+### Formatting numbers
+
+Right-click the header of a number column, or one of its cells, to pick how its numbers
+are shown. A vector or matrix has one format for all its columns.
+
+| Format | 1234567 is shown as | Units |
+| --- | --- | --- |
+| Commas | 1,234,567 | |
+| Metric | 1.235M | k, M, G, T, … and m, μ, n, p for small numbers |
+| Binary | 1.177Mi | Ki, Mi, Gi, Ti, … |
+| Finance | 1.235m | k, m, b, t |
+
+Metric, Binary and Finance round to 4 significant digits, and Commas rounds numbers of
+1,000 or more to 2 decimals. Only the display changes: hover over a cell to see its full
+value, which is also what sorting, filtering, editing, copying and exporting use. A
+format lasts until you close the tab.
+
 ### Keeping the window responsive
 
 Julia starts with one interactive thread, which the REPL and the explorer share, so the
