@@ -540,26 +540,3 @@ function pivot_step(@nospecialize(x), step)
     d = step["d"]
     return pivot_details(cols, d["spec"], d["rows"], d["columns"])
 end
-
-# Compile the usual paths with the package, so that the first pivot table opens at once.
-function _pivot_workload()
-    for T in (identity, v -> convert(Vector{Union{Missing,eltype(v)}}, v))
-        cols = ColumnTable([:s, :d, :i, :x], AbstractVector[T(["a", "b"]), T([Date(2024), Date(2025)]), T([1, 2]), T([1.0, 2.0])])
-        field(col, more...) = Dict{String,Any}("col" => col, more...)
-        for (col, agg) in (("i", "sum"), ("i", "count"), ("i", "mean"), ("x", "sum"), ("x", "mean"), ("x", "max"), ("s", "count"))
-            spec = Dict{String,Any}("rows" => Any[field("s"), field("i")], "columns" => Any[field("d", "group" => "year")],
-                "values" => Any[field(col, "agg" => agg)], "filters" => Any[field("s", "exclude" => Any["b"])])
-            p = pivot_table(cols, spec)
-            describe(p)
-            rows = table_rows(p, Any[Dict{String,Any}("col" => 0, "desc" => true), Dict{String,Any}("col" => 2, "desc" => true)], Any[])
-            table_slice(p, 0, 9, 0, 9; rows)
-            pivot_row_ids(p, 0, 9; rows)
-            pivot_details(cols, spec, Any["a"], Any[])
-        end
-        pivot_table(cols, Dict{String,Any}("rows" => Any[field("d", "group" => "month"), field("x", "group" => "bins")]))
-        pivot_items(cols, field("s"))
-    end
-    return
-end
-
-ccall(:jl_generating_output, Cint, ()) == 1 && _pivot_workload()

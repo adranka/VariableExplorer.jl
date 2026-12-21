@@ -1020,6 +1020,13 @@ end
     end
 end
 
+@testset "precompile workload" begin
+    # Errors come back as replies, so a workload that broke would only compile less.
+    replies = VE._workload(VE.WorkloadVariables)
+    @test length(replies) > 50
+    @test [r["error"] for r in replies if !r["ok"]] == []
+end
+
 @testset "browser page" begin
     page = VE._redirect_page("http://127.0.0.1:1/?token=abc")
     @test occursin("url=http://127.0.0.1:1/?token=abc", read(page, String))

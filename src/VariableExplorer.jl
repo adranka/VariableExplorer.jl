@@ -238,4 +238,6 @@ function _thread_hint()
     return
 end
 
+include("precompile.jl")
+
 end
