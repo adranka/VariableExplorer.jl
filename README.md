@@ -26,6 +26,9 @@ Then work in the REPL as usual. Each tab shows a variable in the way that suits 
 | Structs, dictionaries, tuples, named tuples | A tree of fields or entries. Double-click an entry to open it in its own tab |
 | Anything else | Its printed value |
 
+A named tuple or dictionary of vectors is shown as a table if the vectors have the same
+length, and as a tree otherwise.
+
 Right-click a cell of a vector, matrix or table and choose **Open in new tab** to see the
 value in that cell in its own tab, such as the vector in `v = [1, 2, [3, 4, 5]]` as
 `v[3]`, `M[2, 3]` for a matrix, or `df[19, :name]` for a table. Tabs of cells can be
@@ -99,6 +102,9 @@ keep it responsive:
 julia --threads=auto,2
 ```
 
+Values are never read while a command is changing them, so tabs and rows that aren't
+loaded yet appear when the command finishes.
+
 ## Changing how a type is shown
 
 Add methods for your own types:
@@ -123,7 +129,8 @@ By default functions, modules and types are hidden.
 - **Security:** the server listens on 127.0.0.1 only and every request needs a random
   token, so other web pages and other users of the machine can't read your variables.
 
-Each message about a variable carries its version number, so an edit made against an
-old version is refused rather than applied to a value the window hasn't shown.
+Each message about a variable carries its version number, and an edit of a cell carries
+the value the window showed, so an edit is refused rather than applied to a value the
+window hasn't shown.
 
 Requires Julia 1.12 or later.

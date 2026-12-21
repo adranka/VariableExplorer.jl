@@ -50,6 +50,7 @@ function handleMessage(msg) {
       else {
         const err = new Error(msg.error);
         err.gone = !!msg.gone;
+        err.busy = !!msg.busy;
         p.reject(err);
       }
       break;
@@ -294,7 +295,7 @@ class Tab {
     this.nameEl = el('span', { class: 'name' }, title);
     this.typeEl = el('span', { class: 'type' });
     this.sizeEl = el('span', { class: 'muted' });
-    this.banner = el('div', { class: 'banner', hidden: '' }, `${name} no longer exists. Showing its last contents.`);
+    this.banner = el('div', { class: 'banner', hidden: '' }, `${title} no longer exists. Showing its last contents.`);
     this.content = el('div', { class: 'content' });
     this.viewEl = el('span', { class: 'muted' });
     this.exportBtn = el('button', { title: 'Save to a file', onclick: () => exportValue(this.target()) }, 'Export…');
@@ -344,6 +345,11 @@ class Tab {
       this.render(d);
     } catch (err) {
       if (err.gone) this.setGone(true);
+      else if (err.busy) {
+        // The update after the command loads the tab again.
+        this.stale = true;
+        if (!this.desc) this.showError('Julia is running a command. This tab loads when it finishes.');
+      }
       else if (!this.desc) this.showError(err.message);
       else if (err.message === 'not connected' || err.message === 'disconnected') this.stale = true;
       else this.showError(err.message);
@@ -480,6 +486,7 @@ class Tab {
       const res = await request('set_cell', {
         name: this.name, path: this.path, row, col,
         value: e.newValue == null ? '' : String(e.newValue), version: this.desc.version,
+        old: this.editedValue,
       });
       this.desc.version = res.version;
       if (this.view) this.gridApi.refreshInfiniteCache();   // the row may move or leave the view
@@ -557,7 +564,10 @@ class Tab {
             this.viewEl.textContent = res.total != null && res.total !== d.nrows ? `${res.total} of ${d.nrows} rows shown` : '';
             params.successCallback(rows, total);
           })
-          .catch(() => params.failCallback());
+          .catch((err) => {
+            if (err.busy) toast('Julia is running a command. These rows load when it finishes.');
+            params.failCallback();
+          });
       },
     };
 
@@ -580,6 +590,9 @@ class Tab {
       initialState: isTable && this.gridState ? this.gridState : undefined,
       // Edits go to Julia, which changes the value; the grid's rows only mirror it.
       readOnlyEdit: true,
+      // What the user saw when they started typing. Julia refuses the edit if the cell
+      // holds something else by now.
+      onCellEditingStarted: (e) => { this.editedValue = e.value; },
       onCellEditRequest: (e) => this.editCell(e, colIndex, rowfirst, isTable),
       stopEditingWhenCellsLoseFocus: true,
       onCellKeyDown: (e) => {

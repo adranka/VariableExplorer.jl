@@ -8,6 +8,7 @@ const MAX_TEXT_CHARS = 5_000_000
 const MAX_CELL_CHARS = 500
 const MAX_TREE_CHILDREN = 1000
 const MAX_INLINE_ARRAY = 12
+const MAX_INLINE_TUPLE = 32
 
 """
     viewkind(x) -> Symbol
@@ -23,7 +24,7 @@ function viewkind(x)
         Tables.istable(x) && return :table
         return ndims(x) <= 2 ? :grid : :text
     end
-    _istable(x) && return :table
+    _istable(x) && !_isragged(x) && return :table
     x isa Union{AbstractDict,NamedTuple,Tuple,Pair} && return :tree
     T = typeof(x)
     isstructtype(T) && fieldcount(T) > 0 && return :tree
@@ -35,6 +36,10 @@ _istable(x) = try
 catch
     false
 end
+
+# Tables.jl counts any named tuple or dictionary of vectors as a table, even when the
+# vectors differ in length. A table view would hide the end of the longer ones.
+_isragged(@nospecialize(x)) = x isa Union{NamedTuple,AbstractDict} && !allequal(length(v) for v in values(x))
 
 """
     showvariable(name::Symbol, value) -> Bool
@@ -62,7 +67,7 @@ function sizestring(@nospecialize(x))
     elseif x isa AbstractString
         n = length(x)
         return n == 1 ? "1 char" : "$n chars"
-    elseif _istable(x)
+    elseif _istable(x) && !_isragged(x)
         info = table_dims(x)
         info === nothing && return ""
         return "$(info[1])×$(info[2])"
@@ -70,7 +75,7 @@ function sizestring(@nospecialize(x))
         n = length(x)
         return n == 1 ? "1 entry" : "$n entries"
     elseif x isa Union{Tuple,NamedTuple}
-        return string(length(x))
+        return string(nfields(x))
     end
     return ""
 end
@@ -84,10 +89,11 @@ function preview(@nospecialize(x))
     s = try
         if x isa AbstractArray && (length(x) > MAX_INLINE_ARRAY || ndims(x) > 2)
             summary(x)
-        elseif !(x isa AbstractArray) && !(x isa AbstractString) && _istable(x) && !(x isa NamedTuple)
+        elseif !(x isa AbstractArray) && !(x isa AbstractString) && _istable(x) && !_isragged(x) && !(x isa NamedTuple)
             summary(x)
         else
-            sprint(show, x; context = (:compact => true, :limit => true, :displaysize => (10, 200)))
+            # More than enough for the preview, even if line breaks are then collapsed.
+            _show_start(x, 4000)
         end
     catch err
         "<error showing value: $(typeof(err))>"
@@ -95,8 +101,87 @@ function preview(@nospecialize(x))
     return _truncate(replace(s, r"\s*\n\s*" => " "), MAX_PREVIEW_CHARS)
 end
 
+"""
+The type, size, preview and viewer of a value, as the variable list and trees show them.
+A value whose methods throw gets placeholders, so that it can't take the others down.
+"""
+function listinfo(@nospecialize(x))
+    return Dict{String,Any}(
+        "type" => _attempt(typestring, x, "?"),
+        "size" => _attempt(sizestring, x, ""),
+        "preview" => _attempt(preview, x, "<error showing value>"),
+        "kind" => _attempt(v -> string(viewkind(v)), x, "text"),
+    )
+end
+
+_attempt(f, @nospecialize(x), fallback::String) = try
+    String(f(x))
+catch err
+    @debug "VariableExplorer: can't describe a value" f exception = (err, catch_backtrace())
+    fallback
+end
+
+"An `IO` that keeps the first `limit` bytes and then throws, to stop whatever is printing."
+mutable struct _LimitedIO <: IO
+    buf::IOBuffer
+    limit::Int
+    full::Bool
+end
+
+struct _LimitReached <: Exception end
+
+function Base.unsafe_write(io::_LimitedIO, p::Ptr{UInt8}, n::UInt)
+    room = io.limit - position(io.buf)
+    unsafe_write(io.buf, p, min(n, UInt(room)))
+    n <= room && return Int(n)
+    io.full = true
+    throw(_LimitReached())
+end
+Base.write(io::_LimitedIO, b::UInt8) = write(io, Ref(b))
+
+"""
+What `show` prints for `x`, up to about `limit` bytes and then `…`. Printing stops there,
+so a huge string costs no more than a short one, also inside a struct or tuple.
+"""
+function _show_start(@nospecialize(x), limit::Integer)
+    io = _LimitedIO(IOBuffer(), limit, false)
+    try
+        _show_value(IOContext(io, :compact => true, :limit => true, :displaysize => (10, 200)), x)
+    catch
+        io.full || rethrow()
+    end
+    s = String(take!(io.buf))
+    io.full || return s
+    # The limit can fall inside a character.
+    return String(s[1:prevind(s, end)]) * "…"
+end
+
+# `show` is compiled for each tuple type, which takes seconds for a tuple of hundreds of
+# mixed types and minutes for thousands. So print the elements of a long one separately.
+function _show_value(io::IO, @nospecialize(x))
+    _haslongtuple(x) || return show(io, x)
+    print(io, '(')
+    for i in 1:nfields(x)
+        i > 1 && print(io, ", ")
+        if x isa NamedTuple
+            Base.show_sym(io, fieldname(typeof(x), i))
+            print(io, " = ")
+        end
+        _show_value(io, getfield(x, i))
+    end
+    print(io, nfields(x) == 1 ? ",)" : ")")
+    return
+end
+
+# Compiling `show` for a tuple also covers the tuples stored inside it.
+_haslongtuple(@nospecialize(x)) = x isa Union{Tuple,NamedTuple} &&
+    (_islongtuple(x) || any(i -> _haslongtuple(getfield(x, i)), 1:nfields(x)))
+
+_islongtuple(@nospecialize(x)) = x isa Union{Tuple,NamedTuple} && nfields(x) > MAX_INLINE_TUPLE
+
 function _truncate(s::AbstractString, n::Integer)
-    length(s) <= n && return String(s)
+    # Not `length(s) <= n`, which reads all of a long string.
+    isempty(Iterators.drop(s, n)) && return String(s)
     return String(first(s, n - 1)) * "…"
 end
 
@@ -128,9 +213,14 @@ function cellvalue(@nospecialize(v))
     elseif v isa Union{Int8,Int16,Int32,UInt8,UInt16,UInt32}
         return Int64(v)
     elseif v isa Union{Int64,UInt64,Int128,UInt128,BigInt}
-        return abs(v) <= 2^53 ? Int64(v) : string(v)
-    elseif v isa AbstractFloat
+        # JavaScript numbers are exact only up to 2^53.
+        return -2^53 <= v <= 2^53 ? Int64(v) : string(v)
+    elseif v isa Union{Float16,Float32,Float64}
         return isfinite(v) ? Float64(v) : string(v)
+    elseif v isa BigFloat
+        # As text unless a Float64 holds it exactly.
+        f = Float64(v)
+        return isfinite(f) && f == v ? f : string(v)
     elseif v isa AbstractString
         return _truncate(v, MAX_CELL_CHARS)
     elseif v === missing
@@ -146,8 +236,17 @@ function cellvalue(@nospecialize(v))
     return _truncate(replace(s, '\n' => ' '), MAX_CELL_CHARS)
 end
 
-isnumericcolumn(T::Type) = T !== Union{} && nonmissingtype(T) <: Real
-isfloatcolumn(T::Type) = T !== Union{} && nonmissingtype(T) <: AbstractFloat
+isnumericcolumn(T::Type) = _holds(T, Real)
+isfloatcolumn(T::Type) = _holds(T, AbstractFloat)
+
+# Whether the values of a column, apart from `missing` and `nothing`, are all of type `S`.
+function _holds(T::Type, S::Type)
+    P = _plaintype(T)
+    return P !== Union{} && P <: S
+end
+
+# The type without `Missing` and `Nothing`.
+_plaintype(::Type{T}) where {T} = Base.nonnothingtype(nonmissingtype(T))
 
 # ---------------------------------------------------------------------------
 # Grids: vectors and matrices
@@ -190,9 +289,14 @@ end
 # ---------------------------------------------------------------------------
 # Tables: anything Tables.jl supports
 
-"(rows, columns) of a table, or `nothing` when it can't be worked out cheaply."
+"""
+(rows, columns) of a table, or `nothing` when it can't be worked out cheaply. Only tables
+that keep columns are measured: collecting the rows of another source, such as a database
+cursor, could use them up.
+"""
 function table_dims(x)
     try
+        Tables.columnaccess(x) || return nothing
         cols = Tables.columns(x)
         names = Tables.columnnames(cols)
         isempty(names) && return (0, 0)
@@ -246,11 +350,26 @@ end
 # Trees: fields of structs, entries of dictionaries and tuples
 #
 # A path is a list of steps from a variable to a value inside it. Each step is
-# `{"f": i}` (field i), `{"k": i}` (value of the i-th dictionary entry),
+# `{"f": i}` (field i), `{"k": id}` (value of the dictionary entry whose key has that
+# `_keyid`; the order of entries changes as a dictionary grows),
 # `{"i": i}` (element i of a tuple or pair), `{"a": [i]}` or `{"a": [i, j]}` (the
 # element of a vector or matrix at row position i and column position j) or
 # `{"t": [i, j]}` (the cell of a table at row i, in its original order, and column j),
 # all counted from 1. Positions, not indices, so offset arrays work too.
+
+struct EntryGone <: Exception end
+Base.showerror(io::IO, ::EntryGone) = print(io, "this dictionary entry no longer exists")
+
+# Text, because a hash doesn't fit a JavaScript number. An `IdDict` can hold keys that are
+# equal but not identical.
+_keyid(d::AbstractDict, @nospecialize(k)) = string(d isa IdDict ? objectid(k) : hash(k); base = 16)
+
+function _entry(d::AbstractDict, id::AbstractString)
+    for (k, v) in d
+        _keyid(d, k) == id && return v
+    end
+    throw(EntryGone())
+end
 
 function children(@nospecialize(x))
     out = Dict{String,Any}[]
@@ -259,18 +378,17 @@ function children(@nospecialize(x))
         total = length(x)
         for (i, (k, v)) in enumerate(x)
             i > MAX_TREE_CHILDREN && break
-            push!(out, _child(_truncate(cellvalue_string(k), MAX_PREVIEW_CHARS), v, Dict("k" => i)))
+            push!(out, _child(_truncate(cellvalue_string(k), MAX_PREVIEW_CHARS), v, Dict("k" => _keyid(x, k))))
         end
     elseif x isa NamedTuple
-        total = length(x)
-        for (i, k) in enumerate(keys(x))
-            i > MAX_TREE_CHILDREN && break
-            push!(out, _child(string(k), x[i], Dict("i" => i)))
+        total = nfields(x)
+        for i in 1:min(total, MAX_TREE_CHILDREN)
+            push!(out, _child(string(fieldname(typeof(x), i)), getfield(x, i), Dict("i" => i)))
         end
     elseif x isa Union{Tuple,Pair}
-        total = length(x)
+        total = nfields(x)
         for i in 1:min(total, MAX_TREE_CHILDREN)
-            push!(out, _child(string(i), x[i], Dict("i" => i)))
+            push!(out, _child(string(i), getfield(x, i), Dict("i" => i)))
         end
     else
         T = typeof(x)
@@ -291,16 +409,11 @@ end
 cellvalue_string(@nospecialize(k)) = k isa AbstractString ? repr(k) : sprint(show, k; context = :compact => true)
 
 function _child(label, @nospecialize(v), step)
-    kind = viewkind(v)
-    return Dict{String,Any}(
-        "label" => label,
-        "type" => typestring(v),
-        "size" => sizestring(v),
-        "preview" => preview(v),
-        "kind" => string(kind),
-        "expandable" => kind === :tree,
-        "step" => step,
-    )
+    info = listinfo(v)
+    info["label"] = label
+    info["expandable"] = info["kind"] == "tree"
+    info["step"] = step
+    return info
 end
 
 "Follow `path` from `x` to the value it names."
@@ -311,8 +424,7 @@ function resolve_path(@nospecialize(x), path)
         elseif haskey(step, "i")
             x = x[Int(step["i"])]
         elseif haskey(step, "k")
-            i = Int(step["k"])
-            x = last(first(Iterators.drop(x, i - 1)))
+            x = _entry(x, step["k"])
         elseif haskey(step, "a")
             p = Int.(step["a"])
             x = if length(p) == 1 && ndims(x) == 1
@@ -371,7 +483,7 @@ function describe(@nospecialize(x); tablecache = nothing)
         merge!(d, table_info(cols))
         d["namedtuple"] = x isa NamedTuple   # its cells are written `t.col[i]`
     elseif kind === :tree
-        s, truncated = text_content(x)
+        s = _haslongtuple(x) ? _show_start(x, 20_000) : first(text_content(x))
         d["text"] = _truncate(s, 20_000)
         merge!(d, children(x))
     end

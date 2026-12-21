@@ -24,13 +24,18 @@ function editable(mod::Module, name::AbstractString, path, @nospecialize(x))
     kind = viewkind(x)
     kind === :grid && return !(x isa AbstractRange)
     kind === :table && return _columnar(x)
-    kind === :text && return isempty(path) && x isa SCALAR_TYPES && !isconst(mod, Symbol(name))
+    if kind === :text
+        return isempty(path) && x isa SCALAR_TYPES && !_lossytext(x) && !isconst(mod, Symbol(name))
+    end
     return false
 end
 
 # Only a table that keeps its own columns can be edited: the columns of a vector of rows
 # are copies, so an edit to them would be lost.
 _columnar(@nospecialize(x)) = !(x isa AbstractVector) && (x isa NamedTuple || Tables.columnaccess(x))
+
+# The window can't show bytes that aren't valid text, so saving would replace them.
+_lossytext(@nospecialize(x)) = x isa AbstractString && !isvalid(x)
 
 "The text an editor starts with for a scalar variable."
 edit_text(@nospecialize(x)) = x isa AbstractString ? String(x) : repr(x)
@@ -72,9 +77,6 @@ function parse_value(::Type{T}, s::AbstractString) where {T}
     end
     return _convert(T, v, t)
 end
-
-# The type without `Missing` and `Nothing`, which "missing" and "nothing" cover.
-_plaintype(::Type{T}) where {T} = Base.nonnothingtype(nonmissingtype(T))
 
 _typename(::Type{T}) where {T} = sprint(show, T; context = :compact => true)
 
@@ -131,15 +133,35 @@ Set the cell at position `row` (counted from 1, in the original order) and colum
 (counted from 0) of a vector, matrix or table to the value `text` stands for.
 """
 function set_cell!(@nospecialize(x), row::Integer, col::Integer, text::AbstractString)
+    a, idx = _cell_location(x, row, col)
+    _store!(a, parse_value(eltype(a), text), idx)
+    return a[idx...]
+end
+
+"""
+Throw an `EditError` unless the cell still holds `shown`, the cell value the window has.
+The variable's version can't tell: an in-place edit of a long array doesn't change it.
+"""
+function check_shown(@nospecialize(x), row::Integer, col::Integer, shown)
+    a, idx = _cell_location(x, row, col)
+    isassigned(a, idx...) || return isequal(shown, "#undef") ? nothing : throw(EditError(_CELL_CHANGED))
+    v = a[idx...]
+    _lossytext(v) && throw(EditError("this text holds bytes that aren't valid UTF-8, so it can't be edited here"))
+    # `==` because JavaScript has one number type: 1.0 comes back as 1.
+    cellvalue(v) == shown || throw(EditError(_CELL_CHANGED))
+    return
+end
+
+const _CELL_CHANGED = "this cell changed since this tab loaded it. The tab now shows its new value."
+
+"The array that stores a cell, and the cell's index in it."
+function _cell_location(@nospecialize(x), row::Integer, col::Integer)
     kind = viewkind(x)
     if kind === :grid
         nc = ndims(x) == 1 ? 1 : size(x, 2)
         (1 <= row <= size(x, 1) && 0 <= col < nc) || throw(EditError("no cell at row $row, column $(col + 1)"))
         i = axes(x, 1)[row]
-        idx = ndims(x) == 1 ? (i,) : (i, axes(x, 2)[col+1])
-        v = parse_value(eltype(x), text)
-        _store!(x, v, idx)
-        return x[idx...]
+        return x, (ndims(x) == 1 ? (i,) : (i, axes(x, 2)[col+1]))
     elseif kind === :table && _columnar(x)
         names = collect(Tables.columnnames(Tables.columns(x)))
         0 <= col < length(names) || throw(EditError("no column $(col + 1)"))
@@ -148,10 +170,7 @@ function set_cell!(@nospecialize(x), row::Integer, col::Integer, text::AbstractS
         Tables.getcolumn(Tables.columns(x), names[col+1]) === c ||
             throw(EditError("this kind of table can't be edited in place"))
         1 <= row <= length(c) || throw(EditError("no row $row"))
-        j = firstindex(c) + row - 1
-        v = parse_value(eltype(c), text)
-        _store!(c, v, (j,))
-        return c[j]
+        return c, (firstindex(c) + row - 1,)
     end
     throw(EditError("this value can't be edited"))
 end

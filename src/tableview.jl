@@ -42,15 +42,26 @@ _filter_rows(col, rows, pred::F) where {F} = filter(i -> pred(_getrow(col, i)), 
 
 function _sort_rows(col, rows, desc::Bool)
     perm = try
-        keys = view(col, rows .+ (firstindex(col) - 1))
+        keys = if isconcretetype(eltype(col)) && isbitstype(eltype(col))
+            view(col, rows .+ (firstindex(col) - 1))
+        else
+            [_blank_to_missing(_getrow(col, i)) for i in rows]
+        end
         _sortperm_blanks_last(keys, desc)
     catch
         # Values that can't be compared with `isless`, such as a column mixing strings
         # and numbers, are sorted by the text the grid shows.
-        _sortperm_blanks_last([_celltext(_getrow(col, i)) for i in rows], desc)
+        keys = map(rows) do i
+            v = _blank_to_missing(_getrow(col, i))
+            ismissing(v) ? missing : _celltext(v)
+        end
+        _sortperm_blanks_last(keys, desc)
     end
     return rows[perm]
 end
+
+# `nothing` can't be compared with other values, but `missing` can.
+_blank_to_missing(v) = v === nothing ? missing : v
 
 # Blank values go last whichever way the column is sorted, as in a spreadsheet.
 function _sortperm_blanks_last(keys, desc::Bool)

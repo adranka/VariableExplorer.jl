@@ -23,37 +23,36 @@ mutable struct Tracker
     requests::Channel{Symbol}
     onchange::Any                # (added, changed, removed, command::Bool) -> nothing
     isactive::Any                # () -> Bool: skip work when nobody is watching
+    isidle::Any                  # () -> Bool: whether values can be read safely
     timer::Union{Nothing,Timer}
     task::Union{Nothing,Task}
     hook::Any
     watching::Threads.Atomic{Bool}
 end
 
-function Tracker(mod::Module; onchange = (args...) -> nothing, isactive = () -> true)
+function Tracker(mod::Module; onchange = (args...) -> nothing, isactive = () -> true, isidle = repl_idle)
     return Tracker(mod, ReentrantLock(), ReentrantLock(), Dict{Symbol,VarEntry}(), 1, 0,
-        Channel{Symbol}(64), onchange, isactive, nothing, nothing, nothing, Threads.Atomic{Bool}(false))
+        Channel{Symbol}(64), onchange, isactive, isidle, nothing, nothing, nothing, Threads.Atomic{Bool}(false))
 end
 
 function fingerprint(@nospecialize(x))
-    shape = if x isa AbstractArray
-        size(x)
-    elseif x isa Union{AbstractDict,AbstractSet}
-        length(x)
-    else
+    shape = try
+        if x isa AbstractArray
+            size(x)
+        elseif x isa Union{AbstractDict,AbstractSet}
+            length(x)
+        end
+    catch
         nothing
     end
     return (objectid(x), typeof(x), shape)
 end
 
 function _varinfo(name::Symbol, @nospecialize(x), version::Int)
-    return Dict{String,Any}(
-        "name" => String(name),
-        "type" => typestring(x),
-        "size" => sizestring(x),
-        "preview" => preview(x),
-        "kind" => string(viewkind(x)),
-        "version" => version,
-    )
+    info = listinfo(x)
+    info["name"] = String(name)
+    info["version"] = version
+    return info
 end
 
 _sameinfo(a, b) = a["type"] == b["type"] && a["size"] == b["size"] && a["preview"] == b["preview"] && a["kind"] == b["kind"]
@@ -76,10 +75,17 @@ function _current_variables(mod::Module)
         catch
             continue
         end
-        showvariable(n, v) || continue
+        _isshown(n, v) || continue
         push!(out, n => v)
     end
     return out
+end
+
+# A `showvariable` method that throws must not hide the other variables.
+_isshown(name::Symbol, @nospecialize(x)) = try
+    showvariable(name, x)::Bool
+catch
+    true
 end
 
 """
@@ -149,7 +155,7 @@ function _lookup(t::Tracker, name::AbstractString)
     s = Symbol(name)
     isdefinedglobal(t.mod, s) || return nothing
     v = getglobal(t.mod, s)
-    showvariable(s, v) || return nothing
+    _isshown(s, v) || return nothing
     return Some(v)
 end
 
@@ -179,6 +185,9 @@ function repl_idle(backend = _repl_backend())
         return true
     end
 end
+
+"Wait up to `timeout` seconds for the running command to end; `true` if none is running."
+wait_idle(t::Tracker, timeout::Real) = t.isidle() || timedwait(t.isidle, timeout; pollint = 0.005) === :ok
 
 function request_scan(t::Tracker, kind::Symbol)
     isopen(t.requests) || return
@@ -263,9 +272,13 @@ function _scanloop(t::Tracker)
             kind = (kind === :command || k === :command) ? :command : (kind === :full || k === :full) ? :full : :poll
         end
         Base.invokelatest(t.isactive) || continue
-        # Reading values while a command changes them is unsafe for some types, so a
-        # timed scan waits until the REPL is idle.
-        kind === :poll && !repl_idle() && continue
+        # Reading values while a command changes them is unsafe. A timed scan is skipped,
+        # as the command's own scan follows; any other scan waits for the REPL.
+        kind === :poll && !t.isidle() && continue
+        while isopen(t.requests) && !t.isidle()
+            sleep(0.005)
+        end
+        isopen(t.requests) || break
         try
             # This loop runs in the world it started in, which can't see globals defined
             # later, so each scan runs in the latest world.

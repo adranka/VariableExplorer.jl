@@ -26,6 +26,26 @@ VE.Tables.columnaccess(::Type{ColTable}) = true
 VE.Tables.columns(t::ColTable) = t.cols
 Base.show(io::IO, t::ColTable) = print(io, "ColTable with ", length(t.cols), " columns")
 
+# A row source that can be read only once, like a database cursor.
+mutable struct Cursor
+    left::Int
+end
+VE.Tables.istable(::Type{Cursor}) = true
+VE.Tables.rowaccess(::Type{Cursor}) = true
+VE.Tables.rows(c::Cursor) = c
+Base.IteratorSize(::Type{Cursor}) = Base.SizeUnknown()
+Base.iterate(c::Cursor, _ = nothing) = c.left == 0 ? nothing : (c.left -= 1; ((a = c.left,), nothing))
+
+# Values whose methods throw.
+struct BadSize <: AbstractVector{Int} end
+Base.size(::BadSize) = error("no size")
+struct BadMethods
+    x::Int
+end
+VE.preview(::BadMethods) = error("no preview")
+VE.viewkind(::BadMethods) = error("no viewkind")
+VE.showvariable(::Symbol, ::BadMethods) = error("no showvariable")
+
 @testset "VariableExplorer.jl" begin
 
 @testset "viewkind" begin
@@ -67,6 +87,34 @@ end
     @test VE.typestring([1]) == "Vector{Int64}"
 end
 
+@testset "previews of big values" begin
+    text = "x"^50_000_000
+    mixed(n) = Tuple(isodd(i) ? i : "s$i" for i in 1:n)
+    named = NamedTuple{Tuple(Symbol("f$i") for i in 1:40)}(mixed(40))
+    VE.preview("warm up"), VE.preview((1, "x")), VE.preview(mixed(40)), VE.preview(named)
+    for x in Any[text, SubString(text, 2), (1, text), (a = text,), Point(1, 2, [text]), Tuple(1:20_000)]
+        p = VE.preview(x)
+        @test length(p) == VE.MAX_PREVIEW_CHARS && endswith(p, '…')
+        @test @allocated(VE.preview(x)) < 1_000_000      # the text alone is 50 MB
+    end
+    # A long tuple is printed by our own code. It must match `show`.
+    for x in Any[mixed(40), named, NamedTuple{Tuple(Symbol("my col $i") for i in 1:40)}(1:40),
+                 (1.5, :a, 'c', nothing, (1,), [1, 2], 1.0f0, ntuple(identity, 40)...),
+                 (mixed(40),), (a = mixed(40),), (1, (b = mixed(40),))]
+        @test VE._show_start(x, 100_000) == sprint(show, x; context = (:compact => true, :limit => true, :displaysize => (10, 200)))
+    end
+    # Compiling `show` for this type would take minutes.
+    long = mixed(3000)
+    @test startswith(VE.preview(long), "(1, \"s2\", 3, ")
+    d = VE.describe(long)
+    @test d["total"] == 3000 && length(d["children"]) == VE.MAX_TREE_CHILDREN
+    @test startswith(d["text"], "(1, \"s2\"") && endswith(d["text"], '…')
+
+    # Cutting never splits a character.
+    @test all(n -> isvalid(VE._show_start("é"^100, n)), 1:20)
+    @test VE._truncate("é"^5, 5) == "é"^5 && VE._truncate("é"^6, 5) == "é"^4 * "…"
+end
+
 @testset "cell values" begin
     @test VE.cellvalue(1) === 1
     @test VE.cellvalue(Int32(3)) === 3
@@ -75,6 +123,15 @@ end
     @test VE.cellvalue(-Inf) == "-Inf"
     @test VE.cellvalue(typemax(Int64)) == string(typemax(Int64))
     @test VE.cellvalue(true) === true
+    @test VE.cellvalue(-2^53) === -2^53
+    @test VE.cellvalue(typemin(Int64)) == string(typemin(Int64))
+    @test VE.cellvalue(typemin(Int128)) == string(typemin(Int128))
+    @test VE.cellvalue(big"1.5") === 1.5
+    @test VE.cellvalue(big"1e400") == string(big"1e400")
+    @test parse(BigFloat, VE.cellvalue(big(pi))) == big(pi)
+    @test VE.cellvalue(big(Inf)) == "Inf"
+    @test VE._json(Dict("a" => "caf\xe9\"x")) == "{\"a\":\"caf\ufffd\\\"x\"}"
+    @test VE._json(["é"]) == "[\"é\"]"
     @test VE.cellvalue(missing) == "missing"
     @test VE.cellvalue("text") == "text"
     @test VE.cellvalue(:sym) == ":sym"
@@ -117,7 +174,14 @@ end
     @test rows([desc(0)]) == [1, 4, 2, 5, 3]         # missing still last
     @test rows([asc(0), desc(1)]) == [5, 2, 4, 1, 3] # ties on n broken by s, descending
     @test rows([asc(1)]) == [4, 2, 5, 3, 1]          # "", "A", "a", "b", "c"
-    @test rows([asc(2)]) isa Vector{Int}             # mixed types fall back to text
+    @test rows([asc(2)])[end] == 5                   # mixed types fall back to text
+    maybe = (n = Union{Nothing,Int}[10, 9, nothing, 100], a = Any[10, 9, nothing, 100])
+    for j in 0:1
+        @test VE.table_rows(maybe, [asc(j)], []) == [2, 1, 4, 3]
+        @test VE.table_rows(maybe, [desc(j)], []) == [4, 1, 2, 3]
+    end
+    @test VE.isnumericcolumn(Union{Nothing,Int}) && VE.isfloatcolumn(Union{Nothing,Missing,Float64})
+    @test !VE.isnumericcolumn(Missing) && !VE.isnumericcolumn(Any) && !VE.isnumericcolumn(Union{})
 
     f(j, m) = Dict("col" => j, "model" => m)
     num(type, a, b = nothing) = Dict("filterType" => "number", "type" => type, "filter" => a, "filterTo" => b)
@@ -266,7 +330,7 @@ end
     c = VE.children(d)
     @test c["children"][1]["label"] == "\"k\""
     @test c["children"][1]["expandable"]
-    inner = VE.resolve_path(d, [Dict("k" => 1), Dict("i" => 2)])
+    inner = VE.resolve_path(d, [c["children"][1]["step"], Dict("i" => 2)])
     @test inner == [1, 2]
 
     # Cells of arrays and tables, by position.
@@ -347,6 +411,164 @@ end
     @test VE.lookup(t, "f") === nothing   # hidden
 end
 
+@testset "values whose methods throw" begin
+    m = Module(:BadTest)
+    Core.eval(m, :(a = 1; bad = $(BadMethods(1)); badsize = $(BadSize()); z = 2; nested = (ok = 1, bad = bad)))
+    events = []
+    t = VE.Tracker(m; onchange = (args...) -> push!(events, args))
+    r = VE.scan!(t)
+    @test sort([a["name"] for a in r.added]) == ["a", "bad", "badsize", "nested", "z"]
+    @test length(events) == 1
+    info = only(a for a in r.added if a["name"] == "bad")
+    @test info["preview"] == "<error showing value>" && info["kind"] == "text"
+    @test isempty(VE.scan!(t; full = true).changed)
+    @test [c["label"] for c in VE.children(m.nested)["children"]] == ["ok", "bad"]
+
+    # A window can still connect, and opening the bad value is an error only for its tab.
+    srv = VE.start_server(t)
+    try
+        HTTP.WebSockets.open("ws://127.0.0.1:$(srv.port)/ws?token=$(srv.token)"; headers = ["Origin" => "http://127.0.0.1:$(srv.port)"]) do ws
+            @test length(JSON.parse(HTTP.WebSockets.receive(ws))["vars"]) == 5
+            for (name, ok) in ("bad" => false, "a" => true)
+                HTTP.WebSockets.send(ws, JSON.json(Dict("id" => 1, "type" => "describe", "name" => name)))
+                @test JSON.parse(HTTP.WebSockets.receive(ws))["ok"] == ok
+            end
+        end
+    finally
+        VE.stop_server(srv)
+    end
+end
+
+@testset "scanning doesn't use up a row source" begin
+    m = Module(:CursorTest)
+    Core.eval(m, :(c = $(Cursor(5)); nested = (c = c, n = 1)))
+    t = VE.Tracker(m)
+    VE.scan!(t; full = true)
+    VE.children(m.nested)
+    @test m.c.left == 5
+    @test VE.sizestring(m.c) == ""
+    @test VE.sizestring(ColTable((a = [1, 2],))) == "2×1"
+end
+
+@testset "dictionary entries are found by key" begin
+    d = Dict("k$i" => [i] for i in 1:3)
+    steps = Dict(c["label"] => c["step"] for c in VE.children(d)["children"])
+    for i in 4:200
+        d["k$i"] = [i]
+    end
+    @test all(VE.resolve_path(d, [steps["\"k$i\""]]) === d["k$i"] for i in 1:3)
+    delete!(d, "k1")
+    @test_throws VE.EntryGone VE.resolve_path(d, [steps["\"k1\""]])
+    # Equal keys of an IdDict are separate entries.
+    id = IdDict([1] => "x", [1] => "y")
+    cs = VE.children(id)["children"]
+    @test sort([VE.resolve_path(id, [c["step"]]) for c in cs]) == ["x", "y"]
+
+    m = Module(:DictTest)
+    Core.eval(m, :(d = $d))
+    srv = VE.start_server(VE.Tracker(m))
+    try
+        ask(step) = VE.handle_message(srv, JSON.json(Dict("id" => 1, "type" => "describe", "name" => "d", "path" => [step])))
+        @test ask(steps["\"k2\""])["ok"]
+        r = ask(steps["\"k1\""])
+        @test !r["ok"] && r["gone"]
+    finally
+        VE.stop_server(srv)
+    end
+end
+
+@testset "vectors of different lengths aren't a table" begin
+    nt = (a = [1], b = [1, 2, 3])
+    @test VE.viewkind(nt) === :tree && VE.sizestring(nt) == "2"
+    @test !VE.istabular(nt)
+    @test [c["size"] for c in VE.children(nt)["children"]] == ["1", "3"]
+    d = Dict(:a => [1], :b => [1, 2, 3])
+    @test VE.viewkind(d) === :tree && VE.sizestring(d) == "2 entries"
+    @test occursin("[1, 2, 3]", VE.preview(d))
+    @test VE.viewkind(Dict(:a => [1, 2], :b => [3, 4])) === :table
+    @test VE.viewkind((a = Int[], b = Int[])) === :table
+end
+
+@testset "edits of cells the window hasn't shown" begin
+    m = Module(:ShownTest)
+    Core.eval(m, :(v = collect(1:100); s = ["ok", "\xff"]; bad = "\xff"))
+    t = VE.Tracker(m)
+    srv = VE.start_server(t)
+    try
+        VE.scan!(t)
+        set(name, row, old, value) = VE.handle_message(srv, JSON.json(Dict("type" => "set_cell", "name" => name,
+            "row" => row, "col" => 0, "old" => old, "value" => value, "version" => VE.version_of(t, name))))
+        m.v[1] = -7                       # the preview, and so the version, stays the same
+        r = set("v", 1, 1, "5")
+        @test !r["ok"] && occursin("changed since", r["error"]) && m.v[1] == -7
+        @test set("v", 1, -7, "5")["ok"] && m.v[1] == 5
+        @test set("s", 1, "ok", "new")["ok"]
+        @test !set("s", 2, "\ufffd", "new")["ok"]
+        @test !VE.editable(m, "bad", [], m.bad)
+    finally
+        VE.stop_server(srv)
+    end
+end
+
+@testset "nothing is read while a command runs" begin
+    m = Module(:BusyTest)
+    Core.eval(m, :(v = [1, 2]))
+    idle = Ref(true)
+    t = VE.Tracker(m; isidle = () -> idle[])
+    srv = VE.start_server(t)
+    t.onchange = (a, c, r, cmd) -> VE.on_tracker_change(srv, a, c, r, cmd)
+    describe = JSON.json(Dict("type" => "describe", "name" => "v"))
+    base = "127.0.0.1:$(srv.port)"
+    t.task = Threads.@spawn VE._scanloop(t)
+    try
+        @test VE.handle_message(srv, describe)["ok"]
+        idle[] = false
+        r = VE.handle_message(srv, describe)
+        @test !r["ok"] && r["busy"]
+        @test HTTP.get("http://$base/data?token=$(srv.token)&name=v"; status_exception = false).status == 503
+        # A window opened meanwhile connects, and gets the variables when the command ends.
+        HTTP.WebSockets.open("ws://$base/ws?token=$(srv.token)"; headers = ["Origin" => "http://$base"]) do ws
+            @test isempty(JSON.parse(HTTP.WebSockets.receive(ws))["vars"])
+            idle[] = true
+            u = JSON.parse(HTTP.WebSockets.receive(ws))
+            @test u["command"] && [a["name"] for a in u["added"]] == ["v"]
+        end
+        # A command that ends quickly only delays the reply.
+        idle[] = false
+        Timer(_ -> idle[] = true, 0.05)
+        @test VE.handle_message(srv, describe)["ok"]
+    finally
+        close(t.requests)
+        VE.stop_server(srv)
+    end
+end
+
+@testset "reopening the window shows edits made meanwhile" begin
+    m = Module(:ReopenTest)
+    Core.eval(m, :(rows = [(a = i,) for i in 1:20]))
+    srv = VE.start_server(VE.Tracker(m))
+    slice = JSON.json(Dict("type" => "slice", "name" => "rows", "r0" => 0, "r1" => 1, "c0" => 0, "c1" => 1))
+    try
+        for value in (1, 999)
+            m.rows[1] = (a = value,)
+            HTTP.WebSockets.open("ws://127.0.0.1:$(srv.port)/ws?token=$(srv.token)"; headers = ["Origin" => "http://127.0.0.1:$(srv.port)"]) do ws
+                HTTP.WebSockets.receive(ws)
+                HTTP.WebSockets.send(ws, slice)
+                @test JSON.parse(HTTP.WebSockets.receive(ws))["data"]["rows"] == [[value]]
+            end
+        end
+    finally
+        VE.stop_server(srv)
+    end
+end
+
+@testset "browser page" begin
+    page = VE._redirect_page("http://127.0.0.1:1/?token=abc")
+    @test occursin("url=http://127.0.0.1:1/?token=abc", read(page, String))
+    @test !occursin("abc", basename(page))
+    Sys.isunix() && @test filemode(dirname(page)) & 0o077 == 0
+end
+
 @testset "REPL hook" begin
     m = Module(:HookTest)
     t = VE.Tracker(m)
@@ -411,18 +633,18 @@ end
             @test r["data"]["rows"] == [[1, "x"], [2, "y"]]
             r = ask(5, Dict("type" => "children", "name" => "p", "path" => []))
             @test r["data"]["children"][1]["label"] == "inner"
-            r = ask(6, Dict("type" => "describe", "name" => "p", "path" => [Dict("i" => 1), Dict("k" => 1)]))
+            r = ask(6, Dict("type" => "describe", "name" => "p", "path" => [Dict("i" => 1), Dict("k" => VE._keyid(Dict(), :k))]))
             @test r["data"]["kind"] == "grid" && r["data"]["nrows"] == 3
             r = ask(7, Dict("type" => "describe", "name" => "gone"))
             @test !r["ok"] && r["gone"]
             # Editing: in place for cells, rebinding for scalars, refused when stale.
             d = ask(8, Dict("type" => "describe", "name" => "M"))["data"]
             @test d["editable"]
-            r = ask(81, Dict("type" => "set_cell", "name" => "M", "row" => 2, "col" => 3, "value" => "99", "version" => d["version"]))
+            r = ask(81, Dict("type" => "set_cell", "name" => "M", "row" => 2, "col" => 3, "value" => "99", "old" => 11, "version" => d["version"]))
             @test r["ok"] && r["data"]["value"] == 99.0 && Core.eval(m, :(M[2, 4])) == 99.0
             r = ask(82, Dict("type" => "set_cell", "name" => "M", "row" => 1, "col" => 0, "value" => "1", "version" => d["version"] - 1))
             @test !r["ok"] && occursin("changed since", r["error"])
-            r = ask(83, Dict("type" => "set_cell", "name" => "M", "row" => 1, "col" => 0, "value" => "x", "version" => VE.version_of(t, "M")))
+            r = ask(83, Dict("type" => "set_cell", "name" => "M", "row" => 1, "col" => 0, "value" => "x", "old" => 1, "version" => VE.version_of(t, "M")))
             @test !r["ok"] && occursin("isn't a valid Float64", r["error"])
             d = ask(84, Dict("type" => "describe", "name" => "s"))["data"]
             @test d["editable"] && d["edittext"] == "hello" && d["editkind"] == "string"
@@ -461,7 +683,7 @@ end
             r = data(Dict("name" => "tbl", "mode" => "export", "title" => "tbl"))
             @test String(r.body) == "a,b\n1,x\n2,y\n"
             @test occursin("filename=\"tbl.csv\"", HTTP.header(r, "Content-Disposition"))
-            r = data(Dict("name" => "p", "path" => JSON.json([Dict("i" => 1), Dict("k" => 1)]), "mode" => "export", "title" => "p.inner[:k]"))
+            r = data(Dict("name" => "p", "path" => JSON.json([Dict("i" => 1), Dict("k" => VE._keyid(Dict(), :k))]), "mode" => "export", "title" => "p.inner[:k]"))
             @test String(r.body) == "1\n2\n3\n" && occursin("p.inner_k.csv", HTTP.header(r, "Content-Disposition"))
             r = data(Dict("name" => "tbl", "mode" => "julia", "sort" => JSON.json(view["sort"])))
             @test String(r.body) == "(a = [2, 1], b = [\"y\", \"x\"])"

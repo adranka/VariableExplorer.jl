@@ -7,7 +7,10 @@
 # and a `path` to a value inside it; each gets a reply with the same `id`. The server
 # also pushes `update` messages when variables change. Replies carry the variable's
 # `version`; `set_cell` and `set_value` messages, which edit a value, carry the version
-# they were made against and are refused if the variable has changed since.
+# they were made against and are refused if the variable has changed since. `set_cell` also
+# carries the value the window showed, which must still be there. While the REPL runs a
+# command, requests that read a value are refused with `busy`; the `update` that follows
+# the command tells the window to ask again.
 #
 # Copying and exporting go over plain HTTP instead (`/data`), so that a big value can be
 # streamed to a file without passing through a WebSocket message.
@@ -122,13 +125,18 @@ end
 # WebSocket sessions
 
 function _send(ws, msg)
-    HTTP.WebSockets.send(ws, JSON.json(msg))
+    HTTP.WebSockets.send(ws, _json(msg))
 end
+
+# Strings in Julia can hold bytes that aren't valid UTF-8, and a browser closes the
+# connection when it receives some.
+_json(msg) = _validtext(JSON.json(msg))
+_validtext(s::String) = isvalid(s) ? s : map(c -> isvalid(c) ? c : '\ufffd', s)
 
 function broadcast_message(srv::ExplorerServer, msg)
     clients = @lock srv.lock copy(srv.clients)
     isempty(clients) && return
-    text = JSON.json(msg)
+    text = _json(msg)
     for ws in clients
         try
             HTTP.WebSockets.send(ws, text)
@@ -168,8 +176,14 @@ end
 function session(srv::ExplorerServer, ws)
     @lock srv.lock push!(srv.clients, ws)
     try
-        # The tracker skips work while no window is open, so catch up first.
-        Base.invokelatest(scan!, srv.tracker; full = true)
+        # The tracker skips work while no window is open, so catch up first. Edits made
+        # meanwhile didn't clear the cache either.
+        @lock srv.lock empty!(srv.tablecache)
+        if wait_idle(srv.tracker, IDLE_TIMEOUT)
+            Base.invokelatest(scan!, srv.tracker; full = true)
+        else
+            request_scan(srv.tracker, :command)   # runs once the command ends
+        end
         _send(ws, hello_message(srv))
         for raw in ws
             reply = handle_message(srv, raw)
@@ -186,6 +200,15 @@ struct VariableGone <: Exception
 end
 Base.showerror(io::IO, e::VariableGone) = print(io, "variable `", e.name, "` no longer exists")
 
+struct Busy <: Exception end
+Base.showerror(io::IO, ::Busy) = print(io, "Julia is running a command. Try again when it finishes.")
+
+# Most commands end within moments, so wait this long before refusing a request.
+const IDLE_TIMEOUT = 0.25
+
+# Reading or changing a value while a command uses it is unsafe.
+_require_idle(srv::ExplorerServer) = wait_idle(srv.tracker, IDLE_TIMEOUT) || throw(Busy())
+
 function handle_message(srv::ExplorerServer, raw)
     msg = try
         JSON.parse(raw isa AbstractString ? raw : String(raw))
@@ -198,8 +221,8 @@ function handle_message(srv::ExplorerServer, raw)
         data = Base.invokelatest(dispatch, srv, string(get(msg, "type", "")), msg)
         return Dict{String,Any}("type" => "reply", "id" => id, "ok" => true, "data" => data)
     catch err
-        gone = err isa VariableGone
-        return Dict{String,Any}("type" => "reply", "id" => id, "ok" => false, "gone" => gone,
+        gone = err isa Union{VariableGone,EntryGone}
+        return Dict{String,Any}("type" => "reply", "id" => id, "ok" => false, "gone" => gone, "busy" => err isa Busy,
             "error" => _truncate(sprint(showerror, err), 2000))
     end
 end
@@ -239,8 +262,6 @@ end
 
 function _check_edit(srv::ExplorerServer, name, msg)
     srv.readonly && throw(EditError("the explorer is read-only"))
-    # Changing a value while a command uses it is unsafe, as reading is.
-    repl_idle() || throw(EditError("Julia is running a command. Try again when it finishes."))
     v = get(msg, "version", nothing)
     v == version_of(srv.tracker, name) ||
         throw(EditError("`$name` changed since this tab loaded it. The tab now shows its new value."))
@@ -258,7 +279,9 @@ end
 function dispatch(srv::ExplorerServer, type::String, msg)
     if type == "list"
         return snapshot(srv.tracker)
-    elseif type == "describe"
+    end
+    _require_idle(srv)
+    if type == "describe"
         name, path, x = _target(srv, msg)
         d = describe(x; tablecache = v -> _columns(srv, name, path, v))
         d["version"] = version_of(srv.tracker, name)
@@ -298,11 +321,13 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         return children(x)
     elseif type == "set_cell"
         # name, path, row (counted from 1 in the original order), col (from 0), the typed
-        # value, and the version the window saw.
+        # value, and the version and cell value (`old`) the window saw.
         name, path, x = _target(srv, msg)
         _check_edit(srv, name, msg)
         editable(srv.tracker.mod, name, path, x) || throw(EditError("`$name` can't be edited here"))
-        v = set_cell!(x, Int(msg["row"]), Int(msg["col"]), string(msg["value"]))
+        row, col = Int(msg["row"]), Int(msg["col"])
+        check_shown(x, row, col, get(msg, "old", nothing))
+        v = set_cell!(x, row, col, string(msg["value"]))
         return _after_edit(srv, name, v)
     elseif type == "set_value"
         # Rebinds a top-level scalar variable: name, the typed value and the version.
@@ -332,9 +357,10 @@ function serve_data(srv::ExplorerServer, stream, query)
             haskey(query, k) && (msg[k] = JSON.parse(query[k]))
         end
         haskey(query, "title") && (msg["title"] = query["title"])
+        _require_idle(srv)
         name, path, x = Base.invokelatest(_target, srv, msg)
     catch err
-        status = err isa VariableGone ? 404 : 400
+        status = err isa Union{VariableGone,EntryGone} ? 404 : err isa Busy ? 503 : 400
         return _respond(stream, status, _truncate(sprint(showerror, err), 2000))
     end
     mode = get(query, "mode", "copy")

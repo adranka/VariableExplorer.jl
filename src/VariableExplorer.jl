@@ -185,21 +185,39 @@ function _open_window!(ex::Explorer)
     return
 end
 
-"Open `url` in the default web browser."
+"""
+Open `url` in the default web browser. Other users of the machine can see the arguments of
+a command, and `url` holds the access token, so the browser gets a file, in a folder only
+this user can read, that redirects to `url`.
+"""
 function open_in_browser(url::AbstractString)
-    cmd = if Sys.isapple()
-        `open $url`
-    elseif Sys.iswindows()
-        `cmd /c start "" $url`
-    else
-        `xdg-open $url`
-    end
     try
+        page = _redirect_page(url)
+        cmd = if Sys.isapple()
+            `open $page`
+        elseif Sys.iswindows()
+            `cmd /c start "" $page`
+        else
+            `xdg-open $page`
+        end
         run(pipeline(cmd; stdout = devnull, stderr = devnull); wait = false)
+        @info "VariableExplorer: opening your browser. If the page doesn't load, open the address that `VariableExplorer.explorer_url()` returns."
     catch
         @info "VariableExplorer: open this address in your browser: $url"
     end
     return
+end
+
+"Write a page that redirects to `url`, and return its path."
+function _redirect_page(url::AbstractString)
+    page = joinpath(mktempdir(; prefix = "VariableExplorer_"), "open.html")
+    write(page, """
+        <!DOCTYPE html>
+        <meta charset="utf-8">
+        <meta http-equiv="refresh" content="0;url=$url">
+        <title>Variable Explorer</title>
+        """)
+    return page
 end
 
 # With a single interactive thread, the REPL and the server share it, so the window

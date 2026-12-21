@@ -25,6 +25,9 @@ Then work in the REPL as usual. Each tab shows a variable in the way that suits 
 | Structs, dictionaries, tuples, named tuples | A tree of fields or entries. Double-click an entry to open it in its own tab |
 | Anything else | Its printed value |
 
+A named tuple or dictionary of vectors is shown as a table if the vectors have the same
+length, and as a tree otherwise.
+
 Open tabs refresh after each command, so in-place edits such as `v[1] = 99` show up too.
 Press Ctrl+W to close a tab.
 
@@ -42,6 +45,9 @@ keep it responsive:
 ```
 julia --threads=auto,2
 ```
+
+Values are never read while a command is changing them, so tabs and rows that aren't
+loaded yet appear when the command finishes.
 
 ## Changing how a type is shown
 
@@ -67,9 +73,9 @@ By default functions, modules and types are hidden.
 - **Security:** the server listens on 127.0.0.1 only and every request needs a random
   token, so other web pages and other users of the machine can't read your variables.
 
-The explorer is read-only for now. The messages between Julia and the window already
-carry a version number for each variable, so editing can be added later without
-changing the protocol.
+Each message about a variable carries its version number, and an edit of a cell carries
+the value the window showed, so an edit is refused rather than applied to a value the
+window hasn't shown.
 
 Requires Julia 1.12 or later.
 
