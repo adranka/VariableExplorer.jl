@@ -172,6 +172,42 @@ end
 
 const _CELL_CHANGED = "this cell changed since this tab loaded it. The tab now shows its new value."
 
+# ---------------------------------------------------------------------------
+# Undoing cell edits
+
+const MAX_UNDO = 1000
+
+"A cell edit that can be undone. `tab` is the path of the tab it was made in, as JSON."
+struct CellEdit
+    name::String
+    tab::String
+    root::UInt       # `objectid` of the variable's value, to notice that it was replaced
+    path::Any
+    row::Int
+    col::Int
+    old::Any         # `Some(value)`, or `nothing` if the cell was `#undef`
+    new::Any
+end
+
+"The value of a cell as `Some(value)`, or `nothing` if it is `#undef`."
+function cell_content(@nospecialize(x), row::Integer, col::Integer)
+    a, idx = _cell_location(x, row, col)
+    return isassigned(a, idx...) ? Some(a[idx...]) : nothing
+end
+
+"""
+Put back the value that the cell of `x` had before the edit `e`, and return it. Refused if
+the cell no longer holds what the edit stored.
+"""
+function undo_cell!(@nospecialize(x), e::CellEdit)
+    e.old === nothing && throw(EditError("can't undo: the cell was #undef before the edit"))
+    a, idx = _cell_location(x, e.row, e.col)
+    isassigned(a, idx...) && isequal(a[idx...], e.new) ||
+        throw(EditError("can't undo: the cell changed after the edit"))
+    _store!(a, something(e.old), idx)
+    return a[idx...]
+end
+
 "The array that stores a cell, and the cell's index in it."
 function _cell_location(@nospecialize(x), row::Integer, col::Integer)
     kind = viewkind(x)

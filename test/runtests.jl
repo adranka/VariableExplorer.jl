@@ -619,6 +619,73 @@ end
     end
 end
 
+@testset "undoing cell edits" begin
+    m = Module(:UndoTest)
+    Core.eval(m, :(v = [0.1, 2.0]; A = zeros(Int, 2, 2, 2); t = (a = [1, 2], b = ["x", "y"]); u = Vector{Any}(undef, 1); d = Dict("k" => (w = v,))))
+    t = VE.Tracker(m)
+    srv = VE.start_server(t)
+    t.onchange = (a, c, r, cmd) -> VE.on_tracker_change(srv, a, c, r, cmd)
+    send(msg) = VE.handle_message(srv, JSON.json(msg))
+    function set(name, row, col, old, value; path = [], tab = path)
+        r = send(Dict("type" => "set_cell", "name" => name, "path" => path, "tab" => tab, "row" => row, "col" => col,
+            "old" => old, "value" => value, "version" => VE.version_of(t, name)))
+        @test r["ok"]
+        return r["data"]
+    end
+    undo(name; path = []) = send(Dict("type" => "undo", "name" => name, "path" => path))
+    try
+        VE.scan!(t)
+        @test !undo("v")["ok"]
+        @test set("v", 1, 0, 0.1, "5")["undo"] == 1
+        @test set("v", 1, 0, 5, "6")["undo"] == 2
+        set("t", 2, 1, "y", "new")
+        r = undo("v")["data"]                             # only edits of its own tab
+        @test r["value"] == 5.0 && r["undo"] == 1 && r["row"] == 1 && r["col"] == 0
+        @test r["version"] == VE.version_of(t, "v")
+        @test send(Dict("type" => "describe", "name" => "v"))["data"]["undo"] == 1
+        @test undo("v")["ok"] && m.v == [0.1, 2.0]
+        @test !undo("v")["ok"]
+        @test undo("t")["ok"] && m.t.b == ["x", "y"]
+
+        # A slice belongs to the tab of its array.
+        slice = [Dict("s" => [1, 1, 2], "r" => 2, "c" => 1)]
+        set("A", 2, 0, 0, "7"; path = slice, tab = [])
+        @test m.A[1, 2, 2] == 7
+        r = undo("A")["data"]
+        @test iszero(m.A) && r["path"][1]["s"] == [1, 1, 2]
+
+        # Edits inside other values, from their own tab.
+        inner = [Dict("k" => VE._keyid(m.d, "k")), Dict("i" => 1)]
+        set("d", 2, 0, 2, "9"; path = inner)
+        @test !undo("d")["ok"] && undo("d"; path = inner)["ok"] && m.v[2] == 2.0
+
+        # Refused, and dropped, if undoing would overwrite something else.
+        set("v", 1, 0, 0.1, "5")
+        m.v[1] = 8
+        r = undo("v")
+        @test !r["ok"] && occursin("cell changed", r["error"]) && m.v[1] == 8
+        @test occursin("nothing to undo", undo("v")["error"])
+        set("v", 1, 0, 8, "5")
+        Core.eval(m, :(v = [5.0, 5.0]))
+        @test occursin("was replaced", undo("v")["error"])
+        set("u", 1, 0, "#undef", "1")
+        @test occursin("#undef", undo("u")["error"])
+
+        set("t", 1, 0, 1, "3")
+        srv.readonly = true
+        @test !undo("t")["ok"] && m.t.a[1] == 3
+        srv.readonly = false
+        VE.on_tracker_change(srv, [], [], ["t"], false)   # the variable is gone
+        @test isempty(srv.undo)
+        for i in 1:VE.MAX_UNDO+5
+            VE._record_edit(srv, VE.CellEdit("x", "[]", UInt(0), [], i, 0, Some(1), 2))
+        end
+        @test length(srv.undo) == VE.MAX_UNDO && srv.undo[1].row == 6
+    finally
+        VE.stop_server(srv)
+    end
+end
+
 @testset "nothing is read while a command runs" begin
     m = Module(:BusyTest)
     Core.eval(m, :(v = [1, 2]))

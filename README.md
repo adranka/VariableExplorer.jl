@@ -80,6 +80,9 @@ had typed `x = …` in the REPL.
 - A value keeps its column's type: `2` typed into a `Vector{Float64}` is stored as
   `2.0`, and `2.5` typed into a `Vector{Int}` is refused. A number variable keeps its
   type when the new value fits it, and otherwise takes the type of what you typed.
+- **Undo** on the tab, or Ctrl+Z, takes back the tab's last cell edit, and pressing it
+  again the ones before. It is refused if the cell changed or the variable was replaced
+  after the edit. Edits of single variables, made with **Edit**, can't be undone.
 - Edits are refused while a REPL command runs, and if the variable changed after the tab
   loaded it.
 - Constants, ranges, values inside structs and dictionaries, and vectors of rows (such

@@ -290,6 +290,12 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     closeTab(activeKey);
   }
+  // In a text field or cell editor, Ctrl+Z undoes typing.
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && activeKey &&
+      !e.target.closest('input, textarea') && !tabs.get(activeKey).undoBtn.hidden) {
+    e.preventDefault();
+    tabs.get(activeKey).undo();
+  }
 });
 
 function el(tag, attrs = {}, ...children) {
@@ -337,12 +343,13 @@ class Tab {
     this.content = el('div', { class: 'content' });
     this.viewEl = el('span', { class: 'muted' });
     this.exportBtn = el('button', { title: 'Save to a file', onclick: () => exportValue(this.target()) }, 'Export…');
+    this.undoBtn = el('button', { title: 'Undo the last cell edit in this tab (Ctrl+Z)', hidden: '', onclick: () => this.undo() }, 'Undo');
     this.editBtn = el('button', { title: 'Change the value', hidden: '', onclick: () => this.startEdit() }, 'Edit');
     const copyBtn = el('button', { title: 'Copy all of it to the clipboard', onclick: () => copyValue(this.target()) }, 'Copy');
     const juliaBtn = el('button', { title: 'Copy Julia code that rebuilds it, to paste into the REPL', onclick: () => copyValue(this.target(), 'julia') }, 'Copy as Julia');
     this.body = el('div', { class: 'tabbody', role: 'tabpanel' },
       el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl, this.viewEl,
-        el('span', { class: 'actions' }, this.editBtn, copyBtn, juliaBtn, this.exportBtn)),
+        el('span', { class: 'actions' }, this.undoBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn)),
       this.banner, this.content);
     document.getElementById('tabbodies').append(this.body);
     this.load();
@@ -428,6 +435,7 @@ class Tab {
     this.sizeEl.textContent = d.size;
     this.exportBtn.textContent = exportLabel(isGridKind(d.kind));
     this.editBtn.hidden = !(d.editable && d.kind === 'text');
+    this.undoBtn.hidden = !d.undo;
     const sameShape = prev && prev.kind === d.kind && (d.kind === 'grid' || d.kind === 'table') &&
       prev.nrows === d.nrows && prev.ncols === d.ncols && JSON.stringify(prev.dims) === JSON.stringify(d.dims) &&
       JSON.stringify(prev.columns) === JSON.stringify(d.columns) && prev.rowfirst === d.rowfirst && prev.colfirst === d.colfirst;
@@ -604,10 +612,11 @@ class Tab {
     try {
       const res = await request('set_cell', {
         name: this.name, path: this.editedPath, row, col,
-        value: e.newValue == null ? '' : String(e.newValue), version: this.desc.version,
+        tab: this.path, value: e.newValue == null ? '' : String(e.newValue), version: this.desc.version,
         old: this.editedValue,
       });
       this.desc.version = res.version;
+      this.undoBtn.hidden = !res.undo;
       if (JSON.stringify(this.editedPath) !== JSON.stringify(this.gridPath())) return;   // another slice is shown now
       if (this.view) this.gridApi.refreshInfiniteCache();   // the row may move or leave the view
       else {
@@ -618,6 +627,41 @@ class Tab {
       toast(err.message, true);
       if (/changed since/.test(err.message)) this.markStale();
     }
+  }
+
+  // Undo the last cell edit made in this tab, and show the cell.
+  async undo() {
+    let res;
+    try {
+      res = await request('undo', { name: this.name, path: this.path });
+    } catch (err) {
+      toast(err.message, true);
+      if (!err.busy) this.markStale();   // the edit was dropped, so the button may go
+      return;
+    }
+    const d = this.desc;
+    if (!isGridKind(d.kind) || !this.gridApi) { this.markStale(); return; }
+    d.version = res.version;
+    this.undoBtn.hidden = !res.undo;
+    // Go to the slice and the page of columns the cell is in.
+    const step = this.slice && res.path[res.path.length - 1];
+    const page = Math.floor(res.col / COLUMN_PAGE) * COLUMN_PAGE;
+    if ((step && JSON.stringify(res.path) !== JSON.stringify(this.gridPath())) || page !== this.colStart) {
+      if (step) this.slice = { pos: step.s, r: step.r - 1, c: step.c - 1 };
+      this.applySlice(d);
+      this.colStart = page;
+      this.clear();
+      this.renderGrid(d);
+    } else {
+      this.gridApi.refreshInfiniteCache();
+    }
+    const isTable = d.kind === 'table';
+    const colId = isTable ? 'col:' + d.columns[res.col].name : 'c' + res.col;
+    if (!this.view) this.gridApi.ensureIndexVisible(res.row - 1);
+    this.gridApi.ensureColumnVisible(colId);
+    const rowfirst = isTable ? 1 : d.rowfirst;
+    const cell = this.cellPath({ column: { getColId: () => colId }, data: { _r: res.row + rowfirst - 1 } }, new Map([[colId, res.col]]), rowfirst, isTable);
+    toast(`Undid the edit of ${cell.title}: back to ${res.value === '' ? 'empty text' : res.value}`);
   }
 
   renderGrid(d) {
@@ -665,7 +709,7 @@ class Tab {
       colIndex.set(colId, j);
       if (isFloat) floatCols.add(colId);
       const def = {
-        editable: d.editable && !READONLY ? (p) => !(typeof p.value === 'string' && p.value.endsWith('…')) : false,
+        editable: d.editable && !READONLY ? (p) => !!p.data && !(typeof p.value === 'string' && p.value.endsWith('…')) : false,
         cellEditor: 'agTextCellEditor',
         cellDataType: false,
         headerName: isTable ? col.name : String(d.colfirst + j),

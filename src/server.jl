@@ -32,13 +32,14 @@ mutable struct ExplorerServer
     lock::ReentrantLock
     tablecache::Dict{String,Any}
     readonly::Bool
+    undo::Vector{CellEdit}       # oldest first
 end
 
 const PROTOCOL_VERSION = 1
 
 function start_server(tracker::Tracker; port::Integer = 0, readonly::Bool = false)
     token = Random.randstring(Random.RandomDevice(), 32)
-    srv = ExplorerServer(nothing, 0, token, tracker, HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), readonly)
+    srv = ExplorerServer(nothing, 0, token, tracker, HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), readonly, CellEdit[])
     srv.http = HTTP.listen!("127.0.0.1", port) do stream
         handle_stream(srv, stream)
     end
@@ -152,6 +153,8 @@ function on_tracker_change(srv::ExplorerServer, added, changed, removed, command
     if command || !isempty(changed) || !isempty(removed)
         @lock srv.lock empty!(srv.tablecache)
     end
+    # The old values kept for undo must not outlive their variable.
+    isempty(removed) || @lock srv.lock filter!(e -> !(e.name in removed), srv.undo)
     broadcast_message(srv, Dict{String,Any}(
         "type" => "update",
         "added" => added,
@@ -276,6 +279,36 @@ function _after_edit(srv::ExplorerServer, name, v)
     return Dict{String,Any}("value" => cellvalue(v), "version" => version_of(srv.tracker, name))
 end
 
+function _record_edit(srv::ExplorerServer, e::CellEdit)
+    @lock srv.lock begin
+        push!(srv.undo, e)
+        length(srv.undo) > MAX_UNDO && popfirst!(srv.undo)
+    end
+    return
+end
+
+_undo_count(srv::ExplorerServer, name, tab) =
+    @lock srv.lock count(e -> e.name == name && e.tab == tab, srv.undo)
+
+"Undo the last edit made in a tab. An edit that can't be undone is dropped."
+function _undo!(srv::ExplorerServer, name::String, tab::String)
+    srv.readonly && throw(EditError("the explorer is read-only"))
+    e = @lock srv.lock begin
+        i = findlast(e -> e.name == name && e.tab == tab, srv.undo)
+        i === nothing ? nothing : popat!(srv.undo, i)
+    end
+    e === nothing && throw(EditError("nothing to undo in this tab"))
+    found = lookup(srv.tracker, name)
+    found === nothing && throw(VariableGone(name))
+    root = something(found)
+    objectid(root) == e.root || throw(EditError("can't undo: `$name` was replaced after the edit"))
+    v = undo_cell!(resolve_path(root, e.path), e)
+    reply = _after_edit(srv, name, v)
+    # Where the edit was, so that the window can show it.
+    merge!(reply, Dict{String,Any}("path" => e.path, "row" => e.row, "col" => e.col, "undo" => _undo_count(srv, name, tab)))
+    return reply
+end
+
 function dispatch(srv::ExplorerServer, type::String, msg)
     if type == "list"
         return snapshot(srv.tracker)
@@ -285,6 +318,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         name, path, x = _target(srv, msg)
         d = describe(x; tablecache = v -> _columns(srv, name, path, v), from = Int(get(msg, "from", 0)))
         d["version"] = version_of(srv.tracker, name)
+        d["undo"] = _undo_count(srv, name, JSON.json(path))
         d["editable"] = !srv.readonly && editable(srv.tracker.mod, name, path, x)
         if d["editable"] && d["kind"] == "text"
             d["edittext"] = edit_text(x)
@@ -322,14 +356,23 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         return children(x, Int(get(msg, "from", 0)))
     elseif type == "set_cell"
         # name, path, row (counted from 1 in the original order), col (from 0), the typed
-        # value, and the version and cell value (`old`) the window saw.
+        # value, the version and cell value (`old`) the window saw, and the path of the tab.
         name, path, x = _target(srv, msg)
         _check_edit(srv, name, msg)
         editable(srv.tracker.mod, name, path, x) || throw(EditError("`$name` can't be edited here"))
         row, col = Int(msg["row"]), Int(msg["col"])
         check_shown(x, row, col, get(msg, "old", nothing))
+        root = objectid(something(lookup(srv.tracker, name)))
+        old = cell_content(x, row, col)
         v = set_cell!(x, row, col, string(msg["value"]))
-        return _after_edit(srv, name, v)
+        tab = JSON.json(get(msg, "tab", path))
+        _record_edit(srv, CellEdit(name, tab, root, path, row, col, old, v))
+        reply = _after_edit(srv, name, v)
+        reply["undo"] = _undo_count(srv, name, tab)
+        return reply
+    elseif type == "undo"
+        # name and the path of the tab whose last cell edit to undo.
+        return _undo!(srv, string(msg["name"]), JSON.json(something(get(msg, "path", nothing), Any[])))
     elseif type == "set_value"
         # Rebinds a top-level scalar variable: name, the typed value and the version.
         name, path, x = _target(srv, msg)
