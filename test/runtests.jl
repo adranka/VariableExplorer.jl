@@ -196,6 +196,64 @@ end
     @test !VE.parses_as_julia("[1, 2")
 end
 
+@testset "editing" begin
+    pv = VE.parse_value
+    @test pv(Float64, "2") === 2.0
+    @test pv(Int, "2.0") === 2
+    @test pv(Union{Missing,Float64}, " missing ") === missing
+    @test pv(Float64, "-Inf") === -Inf
+    @test pv(String, " as typed \"quotes\" ") == " as typed \"quotes\" "
+    @test pv(Symbol, ":b") === :b && pv(Symbol, "b") === :b
+    @test pv(Char, "x") === 'x' && pv(Char, "'y'") === 'y'
+    @test pv(Any, "3") === 3 && pv(Any, "hello there") == "hello there" && pv(Any, ":q") === :q
+    @test pv(Bool, "true") === true
+    @test pv(ComplexF64, "1+2im") == 1 + 2im
+    @test pv(Rational{Int}, "1//2") == 1 // 2
+    @test_throws VE.EditError pv(Int, "2.5")
+    @test_throws VE.EditError pv(Int, "abc")
+    @test_throws VE.EditError pv(Float64, "missing")      # the vector can't hold missing
+    # Nothing is evaluated.
+    @test_throws VE.EditError pv(Float64, "sqrt(2)")
+    @test_throws VE.EditError pv(Int, "run(`touch /tmp/x`)")
+    @test pv(Any, "run(`touch /tmp/x`)") == "run(`touch /tmp/x`)"   # stored as text
+
+    v = [1.0, 2.0, 3.0]
+    alias = v
+    @test VE.set_cell!(v, 2, 0, "20") === 20.0
+    @test alias == [1.0, 20.0, 3.0]                       # in place
+    A = zeros(Int, 2, 3)
+    VE.set_cell!(A, 2, 2, "7")
+    @test A[2, 3] == 7
+    @test_throws VE.EditError VE.set_cell!(A, 3, 0, "1")
+    @test_throws VE.EditError VE.set_cell!(1:3, 1, 0, "5")
+    t = (a = [1, 2], b = ["x", "y"])
+    VE.set_cell!(t, 1, 1, "new")
+    @test t.b == ["new", "y"]
+    ct = ColTable((a = [1, 2],))
+    VE.set_cell!(ct, 2, 0, "9")
+    @test ct.cols.a == [1, 9]
+    @test_throws VE.EditError VE.set_cell!([(a = 1,)], 1, 0, "2")   # rows are immutable
+
+    m = Module(:EditTest)
+    Core.eval(m, :(x = 1.0; n = 1; s = "text"; sym = :a; c = 'c'; z = nothing; const K = 3))
+    @test VE.set_variable!(m, "x", m.x, "2") === 2.0      # keeps its type
+    @test VE.set_variable!(m, "n", m.n, "2.5") === 2.5    # or takes the typed one
+    @test VE.set_variable!(m, "s", m.s, "two\nlines") == "two\nlines"
+    @test VE.set_variable!(m, "sym", m.sym, ":b") === :b
+    @test VE.set_variable!(m, "z", m.z, "4") === 4
+    @test m.x === 2.0 && m.n === 2.5 && m.s == "two\nlines" && m.sym === :b && m.z === 4
+    @test_throws VE.EditError VE.set_variable!(m, "K", m.K, "4")
+    @test_throws VE.EditError VE.set_variable!(m, "x", m.x, "abc")
+
+    @test VE.editable(m, "x", [], 1.0)
+    @test !VE.editable(m, "K", [], 3)
+    @test !VE.editable(m, "x", [Dict("f" => 1)], 1.0)    # inside a struct
+    @test VE.editable(m, "v", [], [1, 2]) && !VE.editable(m, "r", [], 1:3)
+    @test VE.editable(m, "t", [], t) && !VE.editable(m, "rows", [], [(a = 1,)])
+    @test !VE.editable(m, "d", [], Dict(1 => 2))
+    @test VE.edit_text(:a) == ":a" && VE.edit_text("raw") == "raw" && VE.edit_text('c') == "'c'"
+end
+
 @testset "trees" begin
     p = Point(1, 2, ["a"])
     c = VE.children(p)
@@ -324,7 +382,7 @@ end
             end
             hello = next_of_type("hello")
             @test sort([v["name"] for v in hello["vars"]]) == ["M", "p", "s", "tbl"]
-            @test hello["readonly"] == true
+            @test hello["readonly"] == false
 
             ask(id, msg) = (HTTP.WebSockets.send(ws, JSON.json(merge(Dict("id" => id), msg))); r = next_of_type("reply"); @test r["id"] == id; r)
 
@@ -342,8 +400,24 @@ end
             @test r["data"]["kind"] == "grid" && r["data"]["nrows"] == 3
             r = ask(7, Dict("type" => "describe", "name" => "gone"))
             @test !r["ok"] && r["gone"]
-            r = ask(8, Dict("type" => "set_cell", "name" => "M"))
-            @test !r["ok"] && occursin("not supported", r["error"])
+            # Editing: in place for cells, rebinding for scalars, refused when stale.
+            d = ask(8, Dict("type" => "describe", "name" => "M"))["data"]
+            @test d["editable"]
+            r = ask(81, Dict("type" => "set_cell", "name" => "M", "row" => 2, "col" => 3, "value" => "99", "version" => d["version"]))
+            @test r["ok"] && r["data"]["value"] == 99.0 && Core.eval(m, :(M[2, 4])) == 99.0
+            r = ask(82, Dict("type" => "set_cell", "name" => "M", "row" => 1, "col" => 0, "value" => "1", "version" => d["version"] - 1))
+            @test !r["ok"] && occursin("changed since", r["error"])
+            r = ask(83, Dict("type" => "set_cell", "name" => "M", "row" => 1, "col" => 0, "value" => "x", "version" => VE.version_of(t, "M")))
+            @test !r["ok"] && occursin("isn't a valid Float64", r["error"])
+            d = ask(84, Dict("type" => "describe", "name" => "s"))["data"]
+            @test d["editable"] && d["edittext"] == "hello" && d["editkind"] == "string"
+            r = ask(85, Dict("type" => "set_value", "name" => "s", "value" => "bye", "version" => d["version"]))
+            @test r["ok"] && Core.eval(m, :s) == "bye"
+            @test VE.version_of(t, "s") > d["version"]        # the list was rescanned
+            Core.eval(m, :(s = "hello"))
+            VE.scan!(t)
+            next_of_type("update")
+            @test !ask(86, Dict("type" => "describe", "name" => "p", "path" => []))["data"]["editable"]
             r = ask(9, Dict("type" => "bogus"))
             @test !r["ok"]
 
@@ -395,6 +469,22 @@ end
             VE.scan!(t; command = true)
             u = next_of_type("update")
             @test [c["name"] for c in u["changed"]] == ["s"] && u["command"]
+        end
+    finally
+        VE.stop_server(srv)
+    end
+
+    # A read-only explorer refuses edits.
+    srv = VE.start_server(t; readonly = true)
+    try
+        HTTP.WebSockets.open("ws://127.0.0.1:$(srv.port)/ws?token=$(srv.token)"; headers = ["Origin" => "http://127.0.0.1:$(srv.port)"]) do ws
+            hello = JSON.parse(HTTP.WebSockets.receive(ws))
+            @test hello["readonly"] == true
+            HTTP.WebSockets.send(ws, JSON.json(Dict("id" => 1, "type" => "describe", "name" => "M")))
+            @test JSON.parse(HTTP.WebSockets.receive(ws))["data"]["editable"] == false
+            HTTP.WebSockets.send(ws, JSON.json(Dict("id" => 2, "type" => "set_cell", "name" => "M", "row" => 1, "col" => 0, "value" => "5", "version" => VE.version_of(t, "M"))))
+            r = JSON.parse(HTTP.WebSockets.receive(ws))
+            @test !r["ok"] && occursin("read-only", r["error"])
         end
     finally
         VE.stop_server(srv)

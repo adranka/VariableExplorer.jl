@@ -19,6 +19,7 @@ export variable_explorer, close_variable_explorer
 include("viewers.jl")
 include("tableview.jl")
 include("export.jl")
+include("edit.jl")
 include("tracker.jl")
 include("server.jl")
 
@@ -35,7 +36,7 @@ const EXPLORER_LOCK = ReentrantLock()
 const THREAD_HINT_SHOWN = Ref(false)
 
 """
-    variable_explorer(mod::Module = Main; browser = false, poll_interval = 0.5)
+    variable_explorer(mod::Module = Main; browser = false, readonly = false, poll_interval = 0.5)
 
 Open the variable explorer window for the variables in `mod`.
 
@@ -44,21 +45,24 @@ every REPL command. Double-click a variable to open a tab with all of it: text f
 strings, a grid for vectors and matrices, a table for DataFrames and other tables,
 and a tree of fields for structs and dictionaries.
 
+Cells of vectors, matrices and tables can be edited in place, and number, string,
+symbol and character variables changed. With `readonly = true` nothing can be edited.
+
 The window is an Electron window. With `browser = true`, or if Electron can't start,
 the explorer opens in your web browser instead.
 
 Calling it again brings the window back if it was closed. `close_variable_explorer()`
 stops it.
 """
-function variable_explorer(mod::Module = Main; browser::Bool = false, poll_interval::Real = 0.5)
+function variable_explorer(mod::Module = Main; browser::Bool = false, readonly::Bool = false, poll_interval::Real = 0.5)
     ex = @lock EXPLORER_LOCK begin
         ex = EXPLORER[]
-        if ex !== nothing && ex.mod !== mod
+        if ex !== nothing && (ex.mod !== mod || ex.server.readonly != readonly)
             _shutdown!(ex)
             ex = nothing
         end
         if ex === nothing
-            ex = _start_explorer(mod, poll_interval)
+            ex = _start_explorer(mod, poll_interval, readonly)
             EXPLORER[] = ex
         end
         ex
@@ -91,9 +95,9 @@ access token, so don't share it.
 """
 explorer_url() = (ex = EXPLORER[]; ex === nothing ? nothing : server_url(ex.server))
 
-function _start_explorer(mod::Module, poll_interval::Real)
+function _start_explorer(mod::Module, poll_interval::Real, readonly::Bool = false)
     tracker = Tracker(mod)
-    server = start_server(tracker)
+    server = start_server(tracker; readonly)
     tracker.onchange = (a, c, r, cmd) -> on_tracker_change(server, a, c, r, cmd)
     tracker.isactive = () -> hasclients(server)
     start!(tracker; poll_interval)

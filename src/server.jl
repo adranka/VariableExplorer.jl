@@ -6,7 +6,8 @@
 # Messages from the window are JSON objects with an `id`, a `type`, a variable `name`
 # and a `path` to a value inside it; each gets a reply with the same `id`. The server
 # also pushes `update` messages when variables change. Replies carry the variable's
-# `version` so that a later `set_cell` message can refuse to edit stale data.
+# `version`; `set_cell` and `set_value` messages, which edit a value, carry the version
+# they were made against and are refused if the variable has changed since.
 #
 # Copying and exporting go over plain HTTP instead (`/data`), so that a big value can be
 # streamed to a file without passing through a WebSocket message.
@@ -27,13 +28,14 @@ mutable struct ExplorerServer
     clients::Vector{HTTP.WebSockets.WebSocket}
     lock::ReentrantLock
     tablecache::Dict{String,Any}
+    readonly::Bool
 end
 
 const PROTOCOL_VERSION = 1
 
-function start_server(tracker::Tracker; port::Integer = 0)
+function start_server(tracker::Tracker; port::Integer = 0, readonly::Bool = false)
     token = Random.randstring(Random.RandomDevice(), 32)
-    srv = ExplorerServer(nothing, 0, token, tracker, HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}())
+    srv = ExplorerServer(nothing, 0, token, tracker, HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), readonly)
     srv.http = HTTP.listen!("127.0.0.1", port) do stream
         handle_stream(srv, stream)
     end
@@ -158,7 +160,7 @@ function hello_message(srv::ExplorerServer)
         "protocol" => PROTOCOL_VERSION,
         "module" => string(srv.tracker.mod),
         "julia" => string(VERSION),
-        "readonly" => true,
+        "readonly" => srv.readonly,
         "vars" => snapshot(srv.tracker),
     )
 end
@@ -235,6 +237,24 @@ function _view_rows(srv::ExplorerServer, name, path, x, cols, msg)
     return rows
 end
 
+function _check_edit(srv::ExplorerServer, name, msg)
+    srv.readonly && throw(EditError("the explorer is read-only"))
+    # Changing a value while a command uses it is unsafe, as reading is.
+    repl_idle() || throw(EditError("Julia is running a command. Try again when it finishes."))
+    v = get(msg, "version", nothing)
+    v == version_of(srv.tracker, name) ||
+        throw(EditError("`$name` changed since this tab loaded it. The tab now shows its new value."))
+    return
+end
+
+function _after_edit(srv::ExplorerServer, name, v)
+    # Sorted and filtered rows may have moved.
+    @lock srv.lock empty!(srv.tablecache)
+    # Update the list and other tabs now, rather than at the next timed scan.
+    Base.invokelatest(scan!, srv.tracker; full = true)
+    return Dict{String,Any}("value" => cellvalue(v), "version" => version_of(srv.tracker, name))
+end
+
 function dispatch(srv::ExplorerServer, type::String, msg)
     if type == "list"
         return snapshot(srv.tracker)
@@ -242,6 +262,11 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         name, path, x = _target(srv, msg)
         d = describe(x; tablecache = v -> _columns(srv, name, path, v))
         d["version"] = version_of(srv.tracker, name)
+        d["editable"] = !srv.readonly && editable(srv.tracker.mod, name, path, x)
+        if d["editable"] && d["kind"] == "text"
+            d["edittext"] = edit_text(x)
+            d["editkind"] = x isa AbstractString ? "string" : "line"
+        end
         return d
     elseif type == "slice"
         name, path, x = _target(srv, msg)
@@ -272,8 +297,21 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         name, path, x = _target(srv, msg)
         return children(x)
     elseif type == "set_cell"
-        # Reserved for editing: name, path, row, col, value and the version it applies to.
-        throw(ArgumentError("editing is not supported yet"))
+        # name, path, row (counted from 1 in the original order), col (from 0), the typed
+        # value, and the version the window saw.
+        name, path, x = _target(srv, msg)
+        _check_edit(srv, name, msg)
+        editable(srv.tracker.mod, name, path, x) || throw(EditError("`$name` can't be edited here"))
+        v = set_cell!(x, Int(msg["row"]), Int(msg["col"]), string(msg["value"]))
+        return _after_edit(srv, name, v)
+    elseif type == "set_value"
+        # Rebinds a top-level scalar variable: name, the typed value and the version.
+        name, path, x = _target(srv, msg)
+        _check_edit(srv, name, msg)
+        editable(srv.tracker.mod, name, path, x) && isempty(path) && viewkind(x) === :text ||
+            throw(EditError("`$name` can't be edited here"))
+        v = set_variable!(srv.tracker.mod, name, x, string(msg["value"]))
+        return _after_edit(srv, name, v)
     end
     throw(ArgumentError("unknown message type `$type`"))
 end

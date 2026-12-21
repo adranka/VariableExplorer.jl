@@ -8,6 +8,7 @@ const COLUMN_PAGE = 100;   // columns per page for wide matrices and tables
 const BLOCK_SIZE = 100;    // rows per request
 
 let ws = null;
+let READONLY = true;   // until Julia says otherwise
 let nextId = 1;
 const pending = new Map();
 
@@ -55,6 +56,7 @@ function handleMessage(msg) {
     }
     case 'hello':
       document.getElementById('module').textContent = `· ${msg.module}`;
+      READONLY = !!msg.readonly;
       setVariables(msg.vars);
       for (const tab of tabs.values()) tab.markStale();
       break;
@@ -296,11 +298,12 @@ class Tab {
     this.content = el('div', { class: 'content' });
     this.viewEl = el('span', { class: 'muted' });
     this.exportBtn = el('button', { title: 'Save to a file', onclick: () => exportValue(this.target()) }, 'Export…');
+    this.editBtn = el('button', { title: 'Change the value', hidden: '', onclick: () => this.startEdit() }, 'Edit');
     const copyBtn = el('button', { title: 'Copy all of it to the clipboard', onclick: () => copyValue(this.target()) }, 'Copy');
     const juliaBtn = el('button', { title: 'Copy Julia code that rebuilds it, to paste into the REPL', onclick: () => copyValue(this.target(), 'julia') }, 'Copy as Julia');
     this.body = el('div', { class: 'tabbody', role: 'tabpanel' },
       el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl, this.viewEl,
-        el('span', { class: 'actions' }, copyBtn, juliaBtn, this.exportBtn)),
+        el('span', { class: 'actions' }, this.editBtn, copyBtn, juliaBtn, this.exportBtn)),
       this.banner, this.content);
     document.getElementById('tabbodies').append(this.body);
     this.load();
@@ -351,6 +354,9 @@ class Tab {
   }
 
   render(d) {
+    // Don't throw away what the user is typing. If the value changed meanwhile, saving
+    // is refused because the version is old, and the tab then reloads.
+    if (this.editing) return;
     const prev = this.desc;
     // Nothing to redraw if only the version moved (for example after an in-place edit
     // the text view can't see), unless it is a grid, whose rows may have changed.
@@ -362,6 +368,7 @@ class Tab {
     this.typeEl.textContent = d.type;
     this.sizeEl.textContent = d.size;
     this.exportBtn.textContent = exportLabel(d.kind);
+    this.editBtn.hidden = !(d.editable && d.kind === 'text');
     const sameShape = prev && prev.kind === d.kind && (d.kind === 'grid' || d.kind === 'table') &&
       prev.nrows === d.nrows && prev.ncols === d.ncols &&
       JSON.stringify(prev.columns) === JSON.stringify(d.columns) && prev.rowfirst === d.rowfirst && prev.colfirst === d.colfirst;
@@ -399,8 +406,71 @@ class Tab {
   renderText(d) {
     const pre = el('pre', { class: 'text', tabindex: '0' });
     pre.textContent = d.text;
+    if (d.editable) pre.addEventListener('dblclick', () => { if (!window.getSelection().toString()) this.startEdit(); });
     this.content.append(pre);
     if (d.truncated) this.content.append(el('div', { class: 'banner' }, 'Too long to show in full: only the start is shown.'));
+  }
+
+  // Edit a number, string, symbol or character variable. Julia rebinds it.
+  startEdit() {
+    const d = this.desc;
+    if (!d || !d.editable || d.kind !== 'text' || this.editing) return;
+    this.editing = true;
+    this.editBtn.hidden = true;
+    const multiline = d.editkind === 'string';
+    const input = multiline
+      ? el('textarea', { class: 'editor', spellcheck: 'false', 'aria-label': `New value of ${this.title}` })
+      : el('input', { class: 'editor line', spellcheck: 'false', 'aria-label': `New value of ${this.title}` });
+    input.value = d.edittext;
+    const done = () => {
+      this.editing = false;
+      this.desc = null;   // draw it again whatever comes back
+      this.load();
+    };
+    const save = async () => {
+      try {
+        await request('set_value', { name: this.name, value: input.value, version: d.version });
+        toast(`Changed ${this.title}`);
+        done();
+      } catch (err) {
+        toast(err.message, true);
+        if (/changed since/.test(err.message)) done();
+      }
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); done(); }
+      else if (e.key === 'Enter' && (!multiline || e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); }
+    });
+    const hint = multiline ? 'Ctrl+Enter to save, Esc to cancel' : 'Enter to save, Esc to cancel';
+    const bar = el('div', { class: 'editbar' },
+      el('button', { class: 'primary', onclick: save }, 'Save'),
+      el('button', { onclick: done }, 'Cancel'),
+      el('span', { class: 'muted' }, multiline ? `${hint}. The text is saved as typed, without quotes.` : `${hint}. Type a value, such as 2.5, :name or missing.`));
+    this.clear();
+    this.content.append(bar, input);
+    input.focus();
+    if (!multiline) input.select();
+  }
+
+  // A grid cell was edited. Julia sets it in place and sends back the stored value.
+  async editCell(e, colIndex, rowfirst, isTable) {
+    const col = colIndex.get(e.column.getColId());
+    const row = isTable ? e.data._r : e.data._r - rowfirst + 1;
+    try {
+      const res = await request('set_cell', {
+        name: this.name, path: this.path, row, col,
+        value: e.newValue == null ? '' : String(e.newValue), version: this.desc.version,
+      });
+      this.desc.version = res.version;
+      if (this.view) this.gridApi.refreshInfiniteCache();   // the row may move or leave the view
+      else {
+        e.node.setData({ ...e.data, [e.colDef.field]: res.value });
+        this.gridApi.flashCells({ rowNodes: [e.node], columns: [e.column] });
+      }
+    } catch (err) {
+      toast(err.message, true);
+      if (/changed since/.test(err.message)) this.markStale();
+    }
   }
 
   renderGrid(d) {
@@ -429,6 +499,9 @@ class Tab {
       colIndex.set(colId, j);
       if (isFloat) floatCols.add(colId);
       const def = {
+        editable: d.editable && !READONLY ? (p) => !(typeof p.value === 'string' && p.value.endsWith('…')) : false,
+        cellEditor: 'agTextCellEditor',
+        cellDataType: false,
         headerName: isTable ? col.name : String(d.colfirst + j),
         headerTooltip: isTable ? `${col.name} :: ${col.eltype}` : `column ${d.colfirst + j} :: ${d.eltype}`,
         field: 'c' + j,
@@ -485,7 +558,12 @@ class Tab {
       tooltipShowDelay: 400,
       overlayNoRowsTemplate: '<span class="muted">Empty</span>',
       initialState: isTable && this.gridState ? this.gridState : undefined,
+      // Edits go to Julia, which changes the value; the grid's rows only mirror it.
+      readOnlyEdit: true,
+      onCellEditRequest: (e) => this.editCell(e, colIndex, rowfirst, isTable),
+      stopEditingWhenCellsLoseFocus: true,
       onCellKeyDown: (e) => {
+        if (e.api.getEditingCells().length) return;
         // Ctrl+C copies the focused cell, unless some text is selected.
         if (isCopyKey(e.event) && !window.getSelection().toString()) {
           e.event.preventDefault();

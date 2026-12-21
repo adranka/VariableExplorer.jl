@@ -1,0 +1,200 @@
+# Editing values from the window.
+#
+# A cell of a vector, matrix or table column is set in place, so every reference to the
+# same array sees the change. A top-level number, string, symbol or character variable
+# is rebound, as if you had typed `x = …` in the REPL.
+#
+# What the user types is parsed as a literal (`2.5`, `missing`, `:sym`, `"text"`) and
+# never evaluated, so the window can't run code.
+
+struct EditError <: Exception
+    msg::String
+end
+Base.showerror(io::IO, e::EditError) = print(io, e.msg)
+
+const SCALAR_TYPES = Union{Number,AbstractString,Symbol,AbstractChar,Missing,Nothing}
+
+"""
+    editable(mod, name, path, x) -> Bool
+
+Whether the tab showing `x`, found at `path` inside the variable `name` of `mod`, lets
+the user edit it.
+"""
+function editable(mod::Module, name::AbstractString, path, @nospecialize(x))
+    kind = viewkind(x)
+    kind === :grid && return !(x isa AbstractRange)
+    kind === :table && return _columnar(x)
+    kind === :text && return isempty(path) && x isa SCALAR_TYPES && !isconst(mod, Symbol(name))
+    return false
+end
+
+# Only a table that keeps its own columns can be edited: the columns of a vector of rows
+# are copies, so an edit to them would be lost.
+_columnar(@nospecialize(x)) = !(x isa AbstractVector) && (x isa NamedTuple || Tables.columnaccess(x))
+
+"The text an editor starts with for a scalar variable."
+edit_text(@nospecialize(x)) = x isa AbstractString ? String(x) : repr(x)
+
+# ---------------------------------------------------------------------------
+# Parsing what was typed
+
+"""
+    parse_value(T, s) -> value
+
+Turn the text `s` into a value that can be stored where values of type `T` go. Text for
+a string column is taken as typed, without quotes; anything else is parsed as a
+literal. Throws an `EditError` when `s` isn't a value of type `T`.
+"""
+function parse_value(::Type{T}, s::AbstractString) where {T}
+    t = strip(s)
+    t == "missing" && Missing <: T && return missing
+    t == "nothing" && Nothing <: T && return nothing
+    S = _plaintype(T)
+    if S <: AbstractString
+        return _convert(T, String(s), t)
+    elseif S <: AbstractChar && length(s) == 1
+        return _convert(T, first(s), t)
+    elseif S <: Symbol
+        return Symbol(startswith(t, ':') ? t[nextind(t, 1):end] : t)
+    elseif S <: Number && isconcretetype(S)
+        v = try
+            tryparse(S, t)
+        catch
+            nothing
+        end
+        v === nothing || return v
+    end
+    v = _literal(t)
+    if v === _NOT_LITERAL
+        # In a column that can hold any value, text that isn't a literal is a string.
+        String <: T && return String(s)
+        throw(EditError("`$t` isn't a valid $(_typename(S))"))
+    end
+    return _convert(T, v, t)
+end
+
+# The type without `Missing` and `Nothing`, which "missing" and "nothing" cover.
+_plaintype(::Type{T}) where {T} = Base.nonnothingtype(nonmissingtype(T))
+
+_typename(::Type{T}) where {T} = sprint(show, T; context = :compact => true)
+
+function _convert(::Type{T}, v, t) where {T}
+    v isa T && return v
+    try
+        return convert(T, v)
+    catch
+        throw(EditError("`$t` can't be converted to $(_typename(_plaintype(T)))"))
+    end
+end
+
+struct _NotLiteral end
+const _NOT_LITERAL = _NotLiteral()
+
+"The value of a literal such as `2.5`, `-3`, `1//2`, `\"text\"`, `:sym`, `'c'` or `missing`."
+function _literal(t::AbstractString)
+    ex = try
+        Meta.parse(t; raise = false)
+    catch
+        return _NOT_LITERAL
+    end
+    return _literal_value(ex)
+end
+
+function _literal_value(ex)
+    ex isa Union{Number,AbstractString,AbstractChar} && return ex
+    ex isa QuoteNode && ex.value isa Symbol && return ex.value
+    if ex isa Symbol
+        ex === :missing && return missing
+        ex === :nothing && return nothing
+        ex === :Inf && return Inf
+        ex === :NaN && return NaN
+        return _NOT_LITERAL
+    end
+    if Meta.isexpr(ex, :call, 2) && ex.args[1] in (:-, :+)
+        v = _literal_value(ex.args[2])
+        v isa Number && return ex.args[1] === :- ? -v : v
+    end
+    if Meta.isexpr(ex, :call, 3) && ex.args[1] === :(//)
+        a, b = _literal_value(ex.args[2]), _literal_value(ex.args[3])
+        a isa Integer && b isa Integer && !iszero(b) && return a // b
+    end
+    return _NOT_LITERAL
+end
+
+# ---------------------------------------------------------------------------
+# Changing values
+
+"""
+    set_cell!(x, row, col, text) -> new value
+
+Set the cell at position `row` (counted from 1, in the original order) and column `col`
+(counted from 0) of a vector, matrix or table to the value `text` stands for.
+"""
+function set_cell!(@nospecialize(x), row::Integer, col::Integer, text::AbstractString)
+    kind = viewkind(x)
+    if kind === :grid
+        nc = ndims(x) == 1 ? 1 : size(x, 2)
+        (1 <= row <= size(x, 1) && 0 <= col < nc) || throw(EditError("no cell at row $row, column $(col + 1)"))
+        i = axes(x, 1)[row]
+        idx = ndims(x) == 1 ? (i,) : (i, axes(x, 2)[col+1])
+        v = parse_value(eltype(x), text)
+        _store!(x, v, idx)
+        return x[idx...]
+    elseif kind === :table && _columnar(x)
+        names = collect(Tables.columnnames(Tables.columns(x)))
+        0 <= col < length(names) || throw(EditError("no column $(col + 1)"))
+        c = Tables.getcolumn(Tables.columns(x), names[col+1])
+        # Make sure the column is the table's own storage, not a copy made for us.
+        Tables.getcolumn(Tables.columns(x), names[col+1]) === c ||
+            throw(EditError("this kind of table can't be edited in place"))
+        1 <= row <= length(c) || throw(EditError("no row $row"))
+        j = firstindex(c) + row - 1
+        v = parse_value(eltype(c), text)
+        _store!(c, v, (j,))
+        return c[j]
+    end
+    throw(EditError("this value can't be edited"))
+end
+
+function _store!(a, v, idx)
+    try
+        a[idx...] = v
+    catch err
+        throw(EditError("can't change it: " * sprint(showerror, err)))
+    end
+    return
+end
+
+"""
+    set_variable!(mod, name, x, text) -> new value
+
+Rebind the scalar variable `name` (now `x`) to the value `text` stands for. Strings,
+symbols and characters stay what they are; a number keeps its type when the new value
+fits it, and otherwise takes the type of what was typed, as `x = 2.5` would.
+"""
+function set_variable!(mod::Module, name::AbstractString, @nospecialize(x), text::AbstractString)
+    sym = Symbol(name)
+    isconst(mod, sym) && throw(EditError("`$name` is a constant"))
+    v = if x isa AbstractString
+        String(text)
+    elseif x isa Union{Symbol,AbstractChar}
+        parse_value(typeof(x), text)
+    elseif x isa Number
+        try
+            parse_value(typeof(x), text)
+        catch err
+            err isa EditError || rethrow()
+            lit = _literal(strip(text))
+            lit isa Number || rethrow()
+            lit
+        end
+    else
+        parse_value(Any, text)
+    end
+    try
+        setglobal!(mod, sym, v)
+    catch err
+        throw(EditError("can't change `$name`: " * sprint(showerror, err)))
+    end
+    return v
+end

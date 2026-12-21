@@ -37,6 +37,27 @@ under the headers filters: type text to match, or for a number column a value su
 Julia sorts and filters every row, not only the ones on screen. The row numbers on the
 left stay those of the original table, and the tab shows how many rows pass.
 
+### Editing values
+
+Double-click a cell of a vector, matrix or table, or start typing on it, then press
+Enter. The cell is changed in place, so every other reference to the same array or
+DataFrame sees the change. For a number, string, symbol or character variable, click
+**Edit** on its tab (or double-click the value); the variable is then rebound, as if you
+had typed `x = …` in the REPL.
+
+- What you type is read as a literal: `2.5`, `-1e3`, `1//2`, `missing`, `:name`, `'c'`.
+  It is never evaluated, so the window can't run code. In a string column, text is
+  stored as typed, without quotes.
+- A value keeps its column's type: `2` typed into a `Vector{Float64}` is stored as
+  `2.0`, and `2.5` typed into a `Vector{Int}` is refused. A number variable keeps its
+  type when the new value fits it, and otherwise takes the type of what you typed.
+- Edits are refused while a REPL command runs, and if the variable changed after the tab
+  loaded it.
+- Constants, ranges, values inside structs and dictionaries, and vectors of rows (such
+  as a `Vector` of named tuples, whose rows are immutable) can't be edited.
+
+`variable_explorer(readonly = true)` turns editing off.
+
 ### Copying and exporting
 
 - **Copy** puts a whole value on the clipboard. Vectors, matrices and tables are copied
@@ -97,8 +118,7 @@ By default functions, modules and types are hidden.
 - **Security:** the server listens on 127.0.0.1 only and every request needs a random
   token, so other web pages and other users of the machine can't read your variables.
 
-The explorer is read-only for now. The messages between Julia and the window already
-carry a version number for each variable, so editing can be added later without
-changing the protocol.
+Each message about a variable carries its version number, so an edit made against an
+old version is refused rather than applied to a value the window hasn't shown.
 
 Requires Julia 1.12 or later.
