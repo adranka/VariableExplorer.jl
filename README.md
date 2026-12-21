@@ -149,9 +149,13 @@ had typed `x = …` in the REPL.
   anything else. The window asks where to save it, starting in Julia's working
   directory.
 
+Drag over cells to select a block of them, as in a spreadsheet, or Shift+click or press
+Shift and an arrow key to extend it. Drag over the row numbers to select whole rows, and
+press Ctrl+A to select everything. Ctrl+C copies the selected cells, without column names.
+
 Copy and Export are buttons on each tab, and in the right-click menu of a variable in the
 list or of an entry in a tree. Ctrl+C on a selected variable copies it, Ctrl+Shift+C
-copies it as Julia code, and Ctrl+C on a grid cell copies that cell. A sorted or filtered table is copied and exported as it is
+copies it as Julia code, and Ctrl+C in a grid copies the selected cells. A sorted or filtered table is copied and exported as it is
 shown. Numbers keep full precision, whatever the grid shows. Values of more than 5
 million cells are too big to copy: export them instead.
 

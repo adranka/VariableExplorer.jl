@@ -291,6 +291,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     closeTab(activeKey);
   }
+  if (e.target === document.body && activeKey) tabs.get(activeKey).selection?.keydown(e);
   // In a text field or cell editor, Ctrl+Z undoes typing.
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && activeKey &&
       !e.target.closest('input, textarea') && !tabs.get(activeKey).undoBtn.hidden) {
@@ -808,6 +809,20 @@ class Tab {
     };
 
     const host = el('div', { class: 'grid' });
+    const selection = this.selection = new CellSelection(host, () => copySelection());
+    for (const def of columnDefs) def.cellClassRules = { selected: (p) => selection.isBlock() && selection.has(p.rowIndex, def.colId) };
+    // The selected block, for Julia to copy: it may hold rows that aren't loaded here.
+    const copySelection = () => {
+      const { r0, r1, cols } = selection.box;
+      const range = { r0, r1: r1 + 1 };
+      // Whole rows of a wide matrix have more columns than this page of them.
+      if (!selection.range.whole || ncols <= pageSize) range.cols = [...cols].map((id) => colIndex.get(id));
+      copyValue({ ...this.target(), range });
+    };
+    const selectionSize = () => {
+      const { r0, r1, cols } = selection.box;
+      return `${formatCount(r1 - r0 + 1)}×${formatCount(selection.range.whole ? ncols : cols.size)}`;
+    };
     host.addEventListener('contextmenu', (ev) => {
       const header = ev.target.closest('.ag-header-cell');
       if (!header || ev.target.closest('.ag-floating-filter')) return;
@@ -820,7 +835,7 @@ class Tab {
     this.gridRow = el('div', { class: 'gridrow' }, host);
     this.content.append(this.gridRow);
     if (this.summary) this.openSummary(this.summary.col);
-    this.gridApi = createGrid(host, {
+    selection.api = this.gridApi = createGrid(host, {
       columnDefs: pivot ? nestHeaders(columnDefs, (def) => (colIndex.has(def.colId) ? d.columns[colIndex.get(def.colId)].heads : [''])) : columnDefs,
       defaultColDef: { resizable: true, sortable: false, minWidth: 50, floatingFilter: isTable && !pivot, suppressMovable: !!pivot },
       rowClassRules: pivot ? { 'pivot-total': (p) => !!p.data && !!p.data._ids && p.data._ids.length < pivot.layout.rows.length } : undefined,
@@ -830,7 +845,6 @@ class Tab {
       maxBlocksInCache: 200,
       infiniteInitialRowCount: Math.min(d.nrows, BLOCK_SIZE),
       datasource,
-      enableCellTextSelection: true,
       suppressFieldDotNotation: true,
       tooltipShowDelay: 400,
       overlayNoRowsTemplate: '<span class="muted">Empty</span>',
@@ -844,8 +858,8 @@ class Tab {
       stopEditingWhenCellsLoseFocus: true,
       onCellKeyDown: (e) => {
         if (e.api.getEditingCells().length) return;
-        // Ctrl+C copies the focused cell, unless some text is selected.
-        if (isCopyKey(e.event) && !window.getSelection().toString()) {
+        // Ctrl+C copies the focused cell. The selection takes it first if it has more.
+        if (isCopyKey(e.event)) {
           e.event.preventDefault();
           copyText(cellText(e), 'Copied the cell');
         }
@@ -863,7 +877,9 @@ class Tab {
           ...(open ? [{ label: 'Open in new tab', action: () => openTab(this.name, open.path, open.title) }] : []),
           ...(open ? [{ label: 'Summary and plots of the column', action: () => this.openSummary(colIndex.get(e.column.getColId())) }] : []),
           ...(canFormat(e.column.getColId()) ? [{ label: 'Number format…', action: () => formatMenu(e.event, e.column.getColId()) }] : []),
-          { label: 'Copy cell', hint: 'Ctrl+C', action: () => copyText(cellText(e), 'Copied the cell') },
+          selection.isBlock()
+            ? { label: `Copy ${selectionSize()} cells`, hint: 'Ctrl+C', action: copySelection }
+            : { label: 'Copy cell', hint: 'Ctrl+C', action: () => copyText(cellText(e), 'Copied the cell') },
           { label: t.view ? 'Copy all rows shown' : 'Copy all', action: () => copyValue(t) },
           { label: t.view ? 'Copy rows shown as Julia code' : 'Copy all as Julia code', action: () => copyValue(t, 'julia') },
           { label: t.view ? 'Export rows shown…' : exportLabel(true), action: () => exportValue(t) },
@@ -883,7 +899,10 @@ class Tab {
     this.gridState = { sort: { sortModel: sortModel || [] }, filter: { filterModel: filterModel || {} } };
     const before = JSON.stringify(this.view);
     this.view = sort.length || filter.length ? { sort, filter } : null;
-    if (JSON.stringify(this.view) !== before) this.loadSummary();
+    if (JSON.stringify(this.view) !== before) {
+      this.selection.clear();   // other rows are in those places now
+      this.loadSummary();
+    }
     return this.view;
   }
 
@@ -1306,6 +1325,7 @@ function dataUrl(t, mode, extra = {}) {
     q.set('sort', JSON.stringify(t.view.sort));
     q.set('filter', JSON.stringify(t.view.filter));
   }
+  if (t.range) q.set('range', JSON.stringify(t.range));
   return `/data?${q}`;
 }
 
@@ -1316,8 +1336,8 @@ async function copyValue(t, mode = 'copy') {
     const res = await fetch(dataUrl(t, mode));
     const text = await res.text();
     if (!res.ok) throw new Error(text);
-    const what = mode === 'julia' ? `${t.title} as Julia code` : t.title;
-    await copyText(text, `Copied ${what}${t.view ? ', as sorted and filtered' : ''}`);
+    const what = t.range ? 'the selected cells' : mode === 'julia' ? `${t.title} as Julia code` : t.title;
+    await copyText(text, `Copied ${what}${t.view && !t.range ? ', as sorted and filtered' : ''}`);
   } catch (err) {
     toast(err.message, true);
   } finally {

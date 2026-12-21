@@ -242,6 +242,23 @@ end
     @test VE._content_disposition("α.csv") == "attachment; filename=\"_.csv\"; filename*=UTF-8''%CE%B1.csv"
 end
 
+@testset "copying a block of cells" begin
+    block(x, r0, r1, cols = nothing; kw...) = sprint(io -> VE.write_range(io, x, Dict("r0" => r0, "r1" => r1, "cols" => cols); kw...))
+    M = [1 2 3; 4 5 6; 7 8 9]
+    @test block(M, 0, 2, [0]) == "1\n4\n"
+    @test block(M, 1, 3, [1, 2]) == "5\t6\n8\t9\n"
+    @test block(M, 2, 9) == "7\t8\t9\n"                                    # rows past the end
+    @test block([1.5, missing, 3.0], 0, 3) == "1.5\n\n3.0\n"
+    @test block(JLArray(M), 1, 3, [0, 2]) == "4\t6\n7\t9\n"
+    @test block(view(M, 2:3, :), 0, 1) == "4\t5\t6\n"
+    @test block(Vector{Any}(undef, 1), 0, 1) == "#undef\n"
+    t = (a = [1, 2, 3], b = ["x", "y\tz", "w"], c = JLArray([7, 8, 9]))
+    @test block(t, 0, 2, [1, 0]; cols = t) == "x\t1\n\"y\tz\"\t2\n"        # in the order shown
+    @test block(t, 0, 2, [0, 2]; cols = t, rows = [3, 1]) == "3\t9\n1\t7\n"
+    @test_throws "no longer exist" block(M, 0, 1, [3])
+    @test VE.range_cells(M, Dict("r0" => 0, "r1" => 2)) == 6
+end
+
 @testset "copy as Julia code" begin
     jl(x; kw...) = (io = IOBuffer(); VE.write_julia(io, x; kw...); String(take!(io)))
     roundtrip(x) = eval(Meta.parse(jl(x)))
@@ -1119,6 +1136,9 @@ end
             @test r.status == 200 && startswith(String(r.body), "1.0\t4.0\t7.0\t10.0\n")
             r = data(Dict("name" => "tbl", "sort" => JSON.json(view["sort"])))
             @test String(r.body) == "a\tb\n2\ty\n1\tx\n"
+            r = data(Dict("name" => "M", "range" => JSON.json(Dict("r0" => 0, "r1" => 2, "cols" => [0]))))
+            @test r.status == 200 && String(r.body) == "1.0\n2.0\n"
+            @test data(Dict("name" => "s", "range" => "{}")).status == 400
             r = data(Dict("name" => "s"))
             @test String(r.body) == "hello"
             r = data(Dict("name" => "tbl", "mode" => "export", "title" => "tbl"))

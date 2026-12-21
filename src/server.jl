@@ -20,6 +20,7 @@ const ASSETS = normpath(joinpath(@__DIR__, "..", "assets"))
 const STATIC_FILES = Dict(
     "/app.js" => ("app.js", "text/javascript; charset=utf-8"),
     "/pivot.js" => ("pivot.js", "text/javascript; charset=utf-8"),
+    "/select.js" => ("select.js", "text/javascript; charset=utf-8"),
     "/style.css" => ("style.css", "text/css; charset=utf-8"),
     "/vendor/ag-grid-community.min.js" => ("vendor/ag-grid-community.min.js", "text/javascript; charset=utf-8"),
 )
@@ -430,14 +431,15 @@ end
 #
 # GET /data?token=…&name=…&path=…&mode=copy|julia|export, with `sort` and `filter` as
 # in a `slice` message so that a table is copied or exported as the window shows it.
-# `path`, `sort` and `filter` are JSON. A copy is tab-separated or plain text, a Julia
+# `path`, `sort` and `filter` are JSON, as is `range`, the block of cells to copy (see
+# `write_range`). A copy is tab-separated or plain text, a Julia
 # copy is code that rebuilds the value, and an export is a CSV or text file download.
 
 function serve_data(srv::ExplorerServer, stream, query)
     local name, path, x, msg
     try
         msg = Dict{String,Any}("name" => query["name"])
-        for k in ("path", "sort", "filter")
+        for k in ("path", "sort", "filter", "range")
             haskey(query, k) && (msg[k] = JSON.parse(query[k]))
         end
         haskey(query, "title") && (msg["title"] = query["title"])
@@ -461,6 +463,15 @@ function _serve_value(srv::ExplorerServer, stream, name, path, x, msg, mode::Str
         if tabular && viewkind(x) === :table
             cols = _columns(srv, name, path, x)
             rows = _view_rows(srv, name, path, x, cols, msg)
+        end
+        range = get(msg, "range", nothing)
+        if range !== nothing
+            mode == "copy" && tabular || return _respond(stream, 400, "only cells can be copied as a range")
+            ncells = range_cells(x, range; rows, cols)
+            ncells > MAX_COPY_CELLS && return _respond(stream, 413, "The selection is too big to copy ($ncells cells).")
+            write_range(body, x, range; rows, cols)
+            body.size > MAX_COPY_BYTES && return _respond(stream, 413, "The selection is too big to copy ($(Base.format_bytes(body.size))).")
+            return _respond(stream, 200, take!(body))
         end
         if !download
             # The clipboard holds the whole copy in memory, as does the page on its way.

@@ -105,6 +105,53 @@ function _write_table(io::IO, cols, delim::Char, rows)
     return
 end
 
+"The columns of a vector, matrix or table, and the numbers of the rows and columns in `range`."
+function _range_parts(x, range, rows, cols)
+    if viewkind(x) === :grid
+        nr, nc = size(x, 1), size(x, 2)
+        column = j -> ndims(x) == 1 ? x : view(x, :, axes(x, 2)[j])
+    else
+        names = collect(Tables.columnnames(cols))
+        nc = length(names)
+        nr = rows !== nothing ? length(rows) : nc == 0 ? 0 : length(Tables.getcolumn(cols, first(names)))
+        column = j -> Tables.getcolumn(cols, names[j])
+    end
+    picked = get(range, "cols", nothing)
+    js = picked === nothing ? collect(1:nc) : Int[Int(j) + 1 for j in picked]
+    all(j -> 1 <= j <= nc, js) || throw(ArgumentError("the selection has columns that no longer exist"))
+    return column, clamp(Int(range["r0"]), 0, nr)+1:clamp(Int(range["r1"]), 0, nr), js
+end
+
+range_cells(x, range; rows = nothing, cols = nothing) = ((_, is, js) = _range_parts(x, range, rows, cols); length(is) * length(js))
+
+"""
+    write_range(io, x, range; rows = nothing, cols = nothing)
+
+Write a block of cells of a vector, matrix or table as tab-separated text, without column
+names. `range` has the rows `r0:r1-1`, counted from 0 in the order shown, and the list of
+columns `cols`, by default all.
+"""
+function write_range(io::IO, x, range; rows = nothing, cols = nothing)
+    column, is, js = _range_parts(x, range, rows, cols)
+    rows === nothing || (is = rows[is])
+    columns = map(js) do j
+        col = column(j)
+        isremote(col) || return col
+        # Only the rows asked for, if they are next to each other.
+        return is isa AbstractUnitRange ? hostread(col, axes(col, 1)[is]) : hostcopy(col)[is]
+    end
+    remote = [isremote(column(j)) for j in js]
+    for (r, i) in enumerate(is)
+        for (k, col) in enumerate(columns)
+            k > 1 && write(io, '\t')
+            at = remote[k] ? r : firstindex(col) + i - 1
+            write_field(io, isassigned(col, at) ? col[at] : "#undef", '\t')
+        end
+        write(io, '\n')
+    end
+    return
+end
+
 "Write any value as text: a string as it is, anything else as `show` prints it, in full."
 function write_text(io::IO, @nospecialize(x))
     if x isa AbstractString
