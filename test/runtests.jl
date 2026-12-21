@@ -542,6 +542,82 @@ end
     @test String(take!(io)) == "[1 2; 3 4; 5 6]"
 end
 
+@testset "column summaries" begin
+    s = VE.column_summary([3, 1, missing, 2, 1])
+    @test s["kind"] == "number" && s["rows"] == 5 && s["missing"] == 1 && s["distinct"] == 3
+    @test s["min"] == 1 && s["max"] == 3 && s["mean"] == 1.75 && s["median"] == 1.5
+    @test s["q1"] == 1 && s["q3"] == 2.25 && s["std"] ≈ sqrt(11 / 12)
+    @test s["line"] == [[1, 3], [2, 1], [3, nothing], [4, 2], [5, 1]] && s["linegroup"] == 1
+    @test s["histogram"]["edges"] == 1:4 && s["histogram"]["last"] == 1:3 && s["histogram"]["counts"] == [2, 1, 1]
+    @test VE.column_summary([3, 1, missing, 2, 1], [1, 4])["mean"] == 2.5      # only some rows
+    @test VE.column_summary(Any[1, 2.5, nothing])["kind"] == "number"
+
+    s = VE.column_summary([1.0, NaN, Inf, 3.0])
+    @test s["nonfinite"] == 2 && s["mean"] == 2.0 && s["max"] == 3.0
+    @test VE.column_summary([NaN])["kind"] == "number"
+    s = VE.column_summary([5.0])
+    @test !haskey(s, "std") && s["histogram"]["counts"] == [1]
+    ids = [typemax(Int64), typemax(Int64) - 1]
+    s = VE.column_summary(ids)
+    @test s["distinct"] == 2 && s["max"] == string(typemax(Int64))             # exact
+    @test VE.column_summary([-1e308, 1e308])["histogram"] === nothing
+    @test ids == [typemax(Int64), typemax(Int64) - 1]                          # not sorted in place
+
+    # Every value is in one bin, and the edges enclose them all.
+    for x in ([0.1i for i in 1:100], [-5.0, 5.0], 1e-9 .* (1:50), 1e15 .+ (1:9), rand(1000), collect(1:7), [1.0, 1.0 + eps()])
+        h = VE.column_summary(x)["histogram"]
+        @test sum(h["counts"]) == length(x) && length(h["edges"]) == length(h["counts"]) + 1
+        @test h["edges"][1] <= minimum(x) && maximum(x) <= h["edges"][end] && length(h["counts"]) <= 26
+    end
+
+    # A long line keeps its spikes.
+    x = zeros(100_000)
+    x[54_321] = 9
+    s = VE.column_summary(x)
+    @test [54_321, 9.0] in s["line"] && length(s["line"]) <= VE.MAX_LINE_POINTS && s["linegroup"] > 1
+    @test issorted(first.(s["line"]))
+
+    s = VE.column_summary(1:VE.MAX_SUMMARY_ROWS+1000)                          # sampled
+    @test s["sampled"] == VE.MAX_SUMMARY_ROWS && s["min"] == 1 && s["max"] == s["rows"]
+    @test s["line"][end] == [s["rows"], s["rows"]]                             # real positions
+
+    s = VE.column_summary(["b", "a", "b", missing, ""])
+    @test s["kind"] == "category" && s["distinct"] == 3 && s["missing"] == 1
+    @test s["top"][1] == Dict("value" => "b", "count" => 2) && s["top"][2]["value"] == ""
+    @test !haskey(VE.column_summary(["a", "b"]), "top")                        # all different
+    @test VE.column_summary([true, false, true])["top"][1]["value"] == "true"
+    @test VE.column_summary([1 + 2im, 1 + 2im])["kind"] == "category"
+    s = VE.column_summary(string.(repeat(1:50, 2)))
+    @test length(s["top"]) == VE.MAX_TOP_VALUES && s["distinct"] == 50
+
+    s = VE.column_summary([Date(2024, 1, 1), Date(2024, 3, 1), Date(2024, 1, 2)])
+    @test s["kind"] == "time" && s["min"] == "2024-01-01" && s["median"] == "2024-01-02"
+    @test sum(s["histogram"]["counts"]) == 3 && s["histogram"]["edges"][1] == "2024-01-01"
+    @test s["histogram"]["last"][end] >= "2024-03-01"
+    @test sum(VE.column_summary([DateTime(2024), DateTime(2024)])["histogram"]["counts"]) == 2
+    @test VE.column_summary(Any[Date(2024), DateTime(2025)])["kind"] == "time"
+
+    @test VE.column_summary([missing, missing])["kind"] == "empty"
+    @test VE.column_summary(Int[])["kind"] == "empty"
+    @test VE.column_summary(Vector{Any}(undef, 2))["missing"] == 2
+
+    m = Module(:SummaryTest)
+    Core.eval(m, :(t = (a = [1, 2, 3], b = ["x", "y", "x"]); M = [1 2; 3 4; 5 9]; v = [1, 2]; odd = fill(NaN, 3)))
+    srv = VE.start_server(VE.Tracker(m))
+    try
+        ask(msg) = (r = JSON.parse(VE._json(VE.handle_message(srv, JSON.json(merge(Dict("type" => "summary"), msg))))); r["ok"] ? r["data"] : r["error"])
+        @test ask(Dict("name" => "M", "col" => 1))["mean"] == 5
+        @test ask(Dict("name" => "v", "col" => 0))["max"] == 2
+        @test ask(Dict("name" => "odd", "col" => 0))["nonfinite"] == 3
+        only_x = [Dict("col" => 1, "model" => Dict("type" => "equals", "filter" => "x"))]
+        r = ask(Dict("name" => "t", "col" => 0, "filter" => only_x))
+        @test r["rows"] == 2 && r["mean"] == 2
+        @test ask(Dict("name" => "t", "col" => 7)) == "ArgumentError: no column 7"
+    finally
+        VE.stop_server(srv)
+    end
+end
+
 @testset "pages of trees" begin
     d = Dict(i => -i for i in 1:2500)
     pages = [VE.children(d, from) for from in (0, 1000, 2000)]

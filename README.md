@@ -46,6 +46,19 @@ under the headers filters: type text to match, or for a number column a value su
 Julia sorts and filters every row, not only the ones on screen. The row numbers on the
 left stay those of the original table, and the tab shows how many rows pass.
 
+### Statistics and quick plots
+
+Click **Summary** on the tab of a vector, matrix or table, or right-click a column and
+choose **Summary and plots**. A panel beside the grid shows the column's statistics and:
+
+- for numbers, a histogram and a line of the values in row order;
+- for dates, a histogram;
+- for anything else, the most common values.
+
+Click another column to see its summary. Only rows that pass the tab's filters count, and
+the panel updates after every command. Columns of more than 10 million rows are estimated
+from evenly spaced rows.
+
 ### Formatting numbers
 
 Right-click the header of a number column, or one of its cells, to pick how its numbers

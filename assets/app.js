@@ -323,6 +323,7 @@ class Tab {
     this.colStart = 0;
     this.slice = null;           // what an array with over 2 dimensions shows: { pos, r, c }
     this.formats = new Map();    // number formats the user picked, by column
+    this.summary = null;         // the column summarized beside the grid: { col, name }
     this.pages = new Map();      // first entry shown of a tree's lists, by path
     this.expanded = new Set();   // tree entries the user opened, kept across refreshes
 
@@ -343,13 +344,14 @@ class Tab {
     this.content = el('div', { class: 'content' });
     this.viewEl = el('span', { class: 'muted' });
     this.exportBtn = el('button', { title: 'Save to a file', onclick: () => exportValue(this.target()) }, 'Export…');
+    this.summaryBtn = el('button', { title: 'Statistics and plots of a column', hidden: '', onclick: () => this.toggleSummary() }, 'Summary');
     this.undoBtn = el('button', { title: 'Undo the last cell edit in this tab (Ctrl+Z)', hidden: '', onclick: () => this.undo() }, 'Undo');
     this.editBtn = el('button', { title: 'Change the value', hidden: '', onclick: () => this.startEdit() }, 'Edit');
     const copyBtn = el('button', { title: 'Copy all of it to the clipboard', onclick: () => copyValue(this.target()) }, 'Copy');
     const juliaBtn = el('button', { title: 'Copy Julia code that rebuilds it, to paste into the REPL', onclick: () => copyValue(this.target(), 'julia') }, 'Copy as Julia');
     this.body = el('div', { class: 'tabbody', role: 'tabpanel' },
       el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl, this.viewEl,
-        el('span', { class: 'actions' }, this.undoBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn)),
+        el('span', { class: 'actions' }, this.undoBtn, this.summaryBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn)),
       this.banner, this.content);
     document.getElementById('tabbodies').append(this.body);
     this.load();
@@ -436,11 +438,14 @@ class Tab {
     this.exportBtn.textContent = exportLabel(isGridKind(d.kind));
     this.editBtn.hidden = !(d.editable && d.kind === 'text');
     this.undoBtn.hidden = !d.undo;
+    this.summaryBtn.hidden = !isGridKind(d.kind) || !d.ncols;
+    if (this.summary && !this.findSummaryColumn(d)) this.summary = null;
     const sameShape = prev && prev.kind === d.kind && (d.kind === 'grid' || d.kind === 'table') &&
       prev.nrows === d.nrows && prev.ncols === d.ncols && JSON.stringify(prev.dims) === JSON.stringify(d.dims) &&
       JSON.stringify(prev.columns) === JSON.stringify(d.columns) && prev.rowfirst === d.rowfirst && prev.colfirst === d.colfirst;
     if (sameShape && this.gridApi && !this.gridApi.isDestroyed()) {
       this.gridApi.refreshInfiniteCache();
+      this.loadSummary();
       return;
     }
     const scroller = this.content.querySelector('.text, .tree');
@@ -511,6 +516,7 @@ class Tab {
         if (Number.isInteger(p) && p !== s.pos[k]) {
           s.pos[k] = p;
           this.gridApi.purgeInfiniteCache();
+          this.loadSummary();
         }
         show();
       };
@@ -623,6 +629,7 @@ class Tab {
         e.node.setData({ ...e.data, [e.colDef.field]: res.value });
         this.gridApi.flashCells({ rowNodes: [e.node], columns: [e.column] });
       }
+      this.loadSummary();
     } catch (err) {
       toast(err.message, true);
       if (/changed since/.test(err.message)) this.markStale();
@@ -654,6 +661,7 @@ class Tab {
       this.renderGrid(d);
     } else {
       this.gridApi.refreshInfiniteCache();
+      this.loadSummary();
     }
     const isTable = d.kind === 'table';
     const colId = isTable ? 'col:' + d.columns[res.col].name : 'c' + res.col;
@@ -688,17 +696,18 @@ class Tab {
       const col = isTable ? d.columns[colIndex.get(colId)] : d;
       return !!col && col.numeric && !/\bBool\b/.test(col.eltype);
     };
-    const formatMenu = (ev, colId) => {
+    const formatMenu = (ev, colId, others = []) => {
       const key = formatKey(colId);
       const current = this.formats.get(key) || 'default';
-      showMenu(ev, NUMBER_FORMATS.map((f) => ({
+      showMenu(ev, others.concat(NUMBER_FORMATS.map((f) => ({
         label: `${f.id === current ? '✓ ' : ''}${f.label}`,
         hint: f.example,
         action: () => {
           this.formats.set(key, f.id);
           this.gridApi.refreshCells({ force: true });
+          this.drawSummary();
         },
-      })));
+      }))));
     };
     const floatCols = new Set();
     for (let j = c0; j < c1; j++) {
@@ -761,9 +770,14 @@ class Tab {
       const header = ev.target.closest('.ag-header-cell');
       if (!header || ev.target.closest('.ag-floating-filter')) return;
       const colId = header.getAttribute('col-id');
-      if (canFormat(colId)) formatMenu(ev, colId);
+      if (!colIndex.has(colId)) return;
+      const items = [{ label: 'Summary and plots', action: () => this.openSummary(colIndex.get(colId)) }];
+      if (canFormat(colId)) formatMenu(ev, colId, items);
+      else showMenu(ev, items);
     });
-    this.content.append(host);
+    this.gridRow = el('div', { class: 'gridrow' }, host);
+    this.content.append(this.gridRow);
+    if (this.summary) this.openSummary(this.summary.col);
     this.gridApi = createGrid(host, {
       columnDefs,
       defaultColDef: { resizable: true, sortable: false, minWidth: 50, floatingFilter: isTable },
@@ -792,11 +806,17 @@ class Tab {
           copyText(cellText(e), 'Copied the cell');
         }
       },
+      // The open summary follows the focused column.
+      onCellFocused: (e) => {
+        const col = e.column && colIndex.get(typeof e.column === 'string' ? e.column : e.column.getColId());
+        if (this.summary && col != null && col !== this.summary.col) this.openSummary(col);
+      },
       onCellContextMenu: (e) => {
         const t = this.target();
         const open = e.column.getColId() === '_r' ? null : this.cellPath(e, colIndex, rowfirst, isTable);
         showMenu(e.event, [
           ...(open ? [{ label: 'Open in new tab', action: () => openTab(this.name, open.path, open.title) }] : []),
+          ...(open ? [{ label: 'Summary and plots of the column', action: () => this.openSummary(colIndex.get(e.column.getColId())) }] : []),
           ...(canFormat(e.column.getColId()) ? [{ label: 'Number format…', action: () => formatMenu(e.event, e.column.getColId()) }] : []),
           { label: 'Copy cell', hint: 'Ctrl+C', action: () => copyText(cellText(e), 'Copied the cell') },
           { label: t.view ? 'Copy all rows shown' : 'Copy all', action: () => copyValue(t) },
@@ -816,8 +836,108 @@ class Tab {
     const filter = Object.entries(filterModel || {}).filter(([id]) => colIndex.has(id))
       .map(([id, model]) => ({ col: colIndex.get(id), model }));
     this.gridState = { sort: { sortModel: sortModel || [] }, filter: { filterModel: filterModel || {} } };
+    const before = JSON.stringify(this.view);
     this.view = sort.length || filter.length ? { sort, filter } : null;
+    if (JSON.stringify(this.view) !== before) this.loadSummary();
     return this.view;
+  }
+
+  // -- Column summary: statistics and quick plots beside the grid
+
+  // The summarized column may have moved, if the table gained columns, or gone.
+  findSummaryColumn(d) {
+    const s = this.summary;
+    if (d.kind === 'table') s.col = d.columns.findIndex((c) => c.name === s.name);
+    return isGridKind(d.kind) && s.col >= 0 && s.col < d.ncols;
+  }
+
+  toggleSummary() {
+    if (this.summary) { this.closeSummary(); return; }
+    const cell = this.gridApi.getFocusedCell();
+    const field = cell && cell.column.getColDef().field;   // 'c' and the column index
+    this.openSummary(field && field !== '_r' ? Number(field.slice(1)) : this.colStart);
+  }
+
+  openSummary(col) {
+    const d = this.desc;
+    const name = d.kind === 'table' ? d.columns[col].name : null;
+    const old = this.summary;
+    // Keep showing the same column's last summary until the new one arrives.
+    this.summary = { col, name, data: old && old.name === name && (name !== null || old.col === col) ? old.data : null };
+    if (!this.panel || !this.panel.isConnected) {
+      this.panel = el('aside', { class: 'summary', 'aria-label': 'Column summary' });
+      this.gridRow.append(this.panel);
+      this.drawSummary();
+    }
+    this.loadSummary();
+  }
+
+  closeSummary() {
+    this.summary = null;
+    if (this.panel) this.panel.remove();
+    this.panel = null;
+    hideChartTip();
+  }
+
+  async loadSummary() {
+    const s = this.summary;
+    if (!s || !this.panel) return;
+    const turn = this.summaryTurn = (this.summaryTurn || 0) + 1;
+    let data;
+    try {
+      data = await request('summary', { name: this.name, path: this.gridPath(), col: s.col, ...(this.view || {}) });
+    } catch (err) {
+      data = { error: err.busy ? 'Julia is running a command. The summary updates when it finishes.' : err.message };
+    }
+    if (turn !== this.summaryTurn || !this.summary) return;   // a newer request is on its way
+    s.data = data;
+    this.drawSummary();
+  }
+
+  drawSummary() {
+    const s = this.summary;
+    if (!s || !s.data || !this.panel) return;
+    const d = this.desc, r = s.data;
+    const isTable = d.kind === 'table';
+    const col = isTable ? d.columns[s.col] : d;
+    const title = isTable ? col.name : d.ndims === 1 ? this.title : `Column ${d.colfirst + s.col}`;
+    hideChartTip();
+    const scroll = this.panel.scrollTop;
+    this.panel.replaceChildren(el('header', {}, el('h2', {}, title), el('span', { class: 'muted' }, col.eltype),
+      el('button', { title: 'Close the summary', 'aria-label': 'Close the summary', onclick: () => this.closeSummary() }, '×')));
+    if (r.error) { this.panel.append(el('p', { class: 'muted' }, r.error)); return; }
+    if (r.rows !== d.nrows) this.panel.append(el('p', { class: 'muted' }, `Of the ${formatCount(r.rows)} rows that pass the filters.`));
+    if (r.sampled) this.panel.append(el('p', { class: 'muted' }, `Estimated from ${formatCount(r.sampled)} evenly spaced rows.`));
+
+    const fmt = this.formats.get(isTable ? 'col:' + col.name : '*');
+    const num = (v, isFloat = true) => (r.kind === 'number' ? formatAs(fmt, v, isFloat) : String(v));
+    const table = el('table');
+    const row = (label, text, full) => table.append(el('tr', {}, el('th', { scope: 'row' }, label), el('td', full ? { title: full } : {}, text)));
+    const stat = (label, key, isFloat) => { if (r[key] != null) row(label, num(r[key], isFloat), fullValue(r[key], isFloat)); };
+    row('Rows', formatCount(r.rows));
+    row('Missing', formatCount(r.missing));
+    if (r.nonfinite) row('NaN or infinite', formatCount(r.nonfinite));
+    if (r.distinct != null) row('Distinct', formatCount(r.distinct));
+    stat('Mean', 'mean');
+    stat('Std. deviation', 'std');
+    stat('Minimum', 'min', col.float);
+    stat('25%', 'q1');
+    stat('Median', 'median');
+    stat('75%', 'q3');
+    stat('Maximum', 'max', col.float);
+    this.panel.append(table);
+
+    if (r.histogram) {
+      const label = (e) => (r.kind === 'number' ? num(e, col.float) : e.replace('T00:00:00', ''));
+      this.panel.append(el('h3', {}, 'Distribution'), histogramChart(r.histogram, label), histogramTable(r.histogram, label));
+    }
+    if (r.line && r.line.filter((p) => p[1] != null).length > 1) {
+      this.panel.append(el('h3', {}, 'Values in row order'), lineChart(r.line, r.rows, num, this.view ? 'position' : 'row'));
+      if (r.linegroup > 1) this.panel.append(el('p', { class: 'muted' }, `The smallest and largest of every ${formatCount(r.linegroup)} rows.`));
+    }
+    if (r.top) this.panel.append(el('h3', {}, r.distinct > r.top.length ? 'Most common values' : 'Values'), barChart(r));
+    else if (r.kind === 'category') this.panel.append(el('p', { class: 'muted' }, 'Every value is different.'));
+    this.panel.scrollTop = scroll;
   }
 
   columnPager(d, c0, c1) {
@@ -954,6 +1074,157 @@ class Tab {
     this.body.remove();
   }
 }
+
+// ---------------------------------------------------------------------------
+// Quick plots, drawn as SVG. Each shows one series, so none needs a legend.
+
+const CHART = { width: 290, height: 130, top: 8, bottom: 20 };
+
+function svgEl(tag, attrs = {}, text) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function formatCount(n) { return n.toLocaleString('en-US'); }
+
+// Two to five round numbers from at most `lo` to at least `hi`.
+function niceTicks(lo, hi, whole = false) {
+  if (lo === hi) { const pad = Math.abs(lo) / 10 || 1; lo -= pad; hi += pad; }
+  const raw = (hi - lo) / 3;
+  const p = 10 ** Math.floor(Math.log10(raw));
+  let step = p * [1, 2, 5, 10].find((m) => m * p >= raw * 0.999);
+  if (whole) step = Math.max(1, step);
+  const ticks = [];
+  for (let k = Math.floor(lo / step); ; k++) {
+    ticks.push(Number((k * step).toPrecision(12)));
+    if (k * step >= hi || ticks.length > 8) return ticks;
+  }
+}
+
+// An empty chart with horizontal gridlines at `ticks`, and its scales.
+function chartFrame(ticks, format, label) {
+  const { width, height, top, bottom } = CHART;
+  const texts = ticks.map(format);
+  const left = Math.min(110, Math.max(...texts.map((t) => t.length)) * 6.4 + 8);
+  const lo = ticks[0], hi = ticks[ticks.length - 1];
+  const y = (v) => top + (height - top - bottom) * (1 - (v - lo) / (hi - lo));
+  const svg = svgEl('svg', { viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': label });
+  ticks.forEach((t, k) => {
+    svg.append(svgEl('line', { class: 'gridline', x1: left, x2: width, y1: y(t), y2: y(t) }));
+    svg.append(svgEl('text', { x: left - 6, y: y(t) + 4, 'text-anchor': 'end' }, texts[k]));
+  });
+  return { svg, left, right: width, y, base: height - bottom };
+}
+
+function axisEnds(f, first, last) {
+  f.svg.append(svgEl('text', { x: f.left, y: CHART.height - 4 }, first));
+  f.svg.append(svgEl('text', { x: f.right, y: CHART.height - 4, 'text-anchor': 'end' }, last));
+}
+
+function binLabel(h, k, label) {
+  const a = label(h.edges[k]), b = label(h.last ? h.last[k] : h.edges[k + 1]);
+  return a === b ? a : `${a} to ${b}`;
+}
+
+function histogramChart(h, label) {
+  const n = h.counts.length;
+  const ticks = niceTicks(0, Math.max(...h.counts), true);
+  const f = chartFrame(ticks, (t) => (t >= 10000 ? formatAs('metric', t, false) : formatCount(t)), `Histogram with ${n} bins`);
+  const band = (f.right - f.left) / n;
+  const w = Math.min(band - 2, n === 1 ? 24 : Infinity);
+  h.counts.forEach((c, k) => {
+    const x = f.left + k * band + (band - w) / 2, y = f.y(c), r = Math.min(4, w / 2, f.base - y);
+    const hit = svgEl('rect', { class: 'hit', x: f.left + k * band, y: CHART.top, width: band, height: f.base - CHART.top });
+    hit.addEventListener('pointermove', (e) => showChartTip(e, `${formatCount(c)} ${c === 1 ? 'value' : 'values'}`, binLabel(h, k, label)));
+    hit.addEventListener('pointerleave', hideChartTip);
+    f.svg.append(hit);
+    if (c) f.svg.append(svgEl('path', { class: 'mark', 'pointer-events': 'none', d: `M${x},${f.base}V${y + r}q0,${-r} ${r},${-r}h${w - 2 * r}q${r},0 ${r},${r}V${f.base}z` }));
+  });
+  const first = label(h.edges[0]), last = label(h.last ? h.last[n - 1] : h.edges[n]);
+  axisEnds(f, first, first === last ? '' : last);
+  return f.svg;
+}
+
+function histogramTable(h, label) {
+  const table = el('table');
+  h.counts.forEach((c, k) => table.append(el('tr', {}, el('th', { scope: 'row' }, binLabel(h, k, label)), el('td', {}, formatCount(c)))));
+  return el('details', {}, el('summary', {}, 'Counts as a table'), table);
+}
+
+function lineChart(points, rows, num, unit) {
+  const drawn = points.filter((p) => p[1] != null);
+  const values = drawn.map((p) => p[1]);
+  const f = chartFrame(niceTicks(Math.min(...values), Math.max(...values)), (t) => num(t), `Line of ${drawn.length} values in row order`);
+  const left = f.left + 4, right = f.right - 5;
+  const x = (i) => left + (right - left) * (i - 1) / (rows - 1);
+  let path = '';
+  points.forEach((p, k) => {
+    if (p[1] == null) return;
+    const start = k === 0 || points[k - 1][1] == null;
+    path += `${start ? 'M' : 'L'}${x(p[0]).toFixed(2)},${f.y(p[1]).toFixed(2)}`;
+    // A value between two missing ones is a line of no length, which its round ends show.
+    if (start && (k === points.length - 1 || points[k + 1][1] == null)) path += 'h0';
+  });
+  f.svg.append(svgEl('path', { class: 'line', d: path }));
+  axisEnds(f, '1', formatCount(rows));
+  const cross = svgEl('line', { class: 'crosshair', y1: CHART.top, y2: f.base, visibility: 'hidden' });
+  const dot = svgEl('circle', { class: 'dot', r: 4, visibility: 'hidden' });
+  const hit = svgEl('rect', { class: 'hit', x: f.left, y: 0, width: f.right - f.left, height: f.base });
+  hit.addEventListener('pointermove', (e) => {
+    const box = f.svg.getBoundingClientRect();
+    const at = (e.clientX - box.left) * CHART.width / box.width;
+    const p = drawn.reduce((a, b) => (Math.abs(x(b[0]) - at) < Math.abs(x(a[0]) - at) ? b : a));
+    cross.setAttribute('x1', x(p[0]));
+    cross.setAttribute('x2', x(p[0]));
+    dot.setAttribute('cx', x(p[0]));
+    dot.setAttribute('cy', f.y(p[1]));
+    for (const m of [cross, dot]) m.setAttribute('visibility', 'visible');
+    showChartTip(e, num(p[1]), `${unit} ${formatCount(p[0])}`);
+  });
+  hit.addEventListener('pointerleave', () => {
+    for (const m of [cross, dot]) m.setAttribute('visibility', 'hidden');
+    hideChartTip();
+  });
+  f.svg.append(cross, dot, hit);
+  return f.svg;
+}
+
+function barChart(r) {
+  const most = r.top[0].count;
+  const bars = el('div', { class: 'bars' });
+  let rest = (r.sampled || r.rows) - r.missing;
+  const total = rest;
+  for (const { value, count } of r.top) {
+    rest -= count;
+    const bar = el('div', { class: 'bar' });
+    bar.style.width = `${100 * count / most}%`;
+    const label = value === '' ? '(empty text)' : value;
+    const cells = [el('span', { class: 'label', title: label }, label), el('div', {}, bar), el('span', { class: 'count' }, formatCount(count))];
+    for (const c of cells) {
+      c.addEventListener('pointermove', (e) => showChartTip(e, `${formatCount(count)} (${(100 * count / total).toFixed(1)}%)`, label));
+      c.addEventListener('pointerleave', hideChartTip);
+    }
+    bars.append(...cells);
+  }
+  if (!rest) return bars;
+  const others = r.distinct - r.top.length;
+  return el('div', {}, bars, el('p', { class: 'muted' }, `${formatCount(others)} other ${others === 1 ? 'value' : 'values'}: ${formatCount(rest)} rows`));
+}
+
+let chartTip = null;
+
+function showChartTip(e, value, label) {
+  if (!chartTip) document.body.append(chartTip = el('div', { class: 'charttip', role: 'status' }));
+  chartTip.replaceChildren(el('b', {}, value), el('span', {}, label));
+  chartTip.hidden = false;
+  const box = chartTip.getBoundingClientRect();
+  chartTip.style.left = `${Math.max(4, Math.min(e.clientX + 12, innerWidth - box.width - 4))}px`;
+  chartTip.style.top = `${Math.max(4, e.clientY - box.height - 10)}px`;
+}
+
+function hideChartTip() { if (chartTip) chartTip.hidden = true; }
 
 function sameDescription(a, b) {
   const strip = (d) => JSON.stringify({ ...d, version: 0 });

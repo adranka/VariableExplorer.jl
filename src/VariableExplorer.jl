@@ -13,12 +13,15 @@ import JSON
 import Random
 import REPL
 import Tables
+import Dates
 using Dates: Date, DateTime, Time
+using Statistics: mean, quantile, std
 
 export variable_explorer, close_variable_explorer
 
 include("viewers.jl")
 include("tableview.jl")
+include("summary.jl")
 include("export.jl")
 include("edit.jl")
 include("tracker.jl")

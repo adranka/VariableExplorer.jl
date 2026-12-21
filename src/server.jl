@@ -347,6 +347,20 @@ function dispatch(srv::ExplorerServer, type::String, msg)
             throw(ArgumentError("`$name` is not shown as a grid"))
         end
         return reply
+    elseif type == "summary"
+        # Statistics and plots of column `col` (from 0), of the rows that pass the filters.
+        name, path, x = _target(srv, msg)
+        col = Int(msg["col"])
+        if viewkind(x) === :table
+            cols = _columns(srv, name, path, x)
+            names = Tables.columnnames(cols)
+            0 <= col < length(names) || throw(ArgumentError("no column $col"))
+            rows = _view_rows(srv, name, path, x, cols, msg)
+            return column_summary(Tables.getcolumn(cols, collect(names)[col+1]), rows)
+        elseif viewkind(x) === :grid && ndims(x) <= 2
+            return column_summary(ndims(x) == 2 ? view(x, :, axes(x, 2)[col+1]) : vec(x))
+        end
+        throw(ArgumentError("`$name` is not shown as a grid"))
     elseif type == "export_info"
         name, path, x = _target(srv, msg)
         title = string(something(get(msg, "title", nothing), name))

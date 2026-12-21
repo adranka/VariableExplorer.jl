@@ -37,6 +37,19 @@ Press Ctrl+W to close a tab.
 `variable_explorer(browser = true)` opens the explorer in your web browser instead of a
 window, and `variable_explorer(MyModule)` shows the variables of another module.
 
+### Statistics and quick plots
+
+Click **Summary** on the tab of a vector, matrix or table, or right-click a column and
+choose **Summary and plots**. A panel beside the grid shows the column's statistics and:
+
+- for numbers, a histogram and a line of the values in row order;
+- for dates, a histogram;
+- for anything else, the most common values.
+
+Click another column to see its summary. Only rows that pass the tab's filters count, and
+the panel updates after every command. Columns of more than 10 million rows are estimated
+from evenly spaced rows.
+
 ### Formatting numbers
 
 Right-click the header of a number column, or one of its cells, to pick how its numbers
