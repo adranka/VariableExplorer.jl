@@ -201,6 +201,9 @@ pre.text.nowrap { white-space: pre; word-break: normal; }
   border-bottom: 1px solid var(--border);
   flex: none;
 }
+.slicer { flex-wrap: wrap; column-gap: 14px; }
+.slicer .dim { display: inline-flex; align-items: center; gap: 4px; }
+.slicer select { font: inherit; padding: 2px 4px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg); }
 .colpager button, .info button {
   border: 1px solid var(--border);
   background: var(--bg-pane);

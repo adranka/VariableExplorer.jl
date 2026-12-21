@@ -22,6 +22,7 @@ Then work in the REPL as usual. Each tab shows a variable in the way that suits 
 | --- | --- |
 | Strings | The full text |
 | Vectors and matrices | A grid of values, loaded as you scroll; wide matrices page through 100 columns at a time |
+| Arrays with 3 or more dimensions | A grid of one slice. Pick the dimensions to use as rows and columns, and the index in each of the others |
 | DataFrames and other [Tables.jl](https://github.com/JuliaData/Tables.jl) tables | A table with column names and types, which you can sort and filter |
 | Structs, dictionaries, sets, tuples, named tuples | A tree of fields, entries or elements. Double-click an entry to open it in its own tab |
 | Anything else | Its printed value |
@@ -89,6 +90,8 @@ had typed `x = …` in the REPL.
   as tab-separated text, so they paste into the cells of Excel, LibreOffice or Google
   Sheets; tables include a header row of column names. Other values are copied as text:
   strings as they are, anything else as the REPL prints it, in full.
+- For an array with 3 or more dimensions, the buttons on its tab copy and export the
+  slice shown. From the variable list, the whole array is copied or exported as text.
 - **Copy as Julia** puts code that rebuilds the value on the clipboard, to paste into
   the REPL: `[1.0 2.0; 3.0 4.0]`, `(a = [1, 2], b = ["x", "y"])`. A DataFrame or other
   table that doesn't print as code is copied as its columns passed to its type, such as

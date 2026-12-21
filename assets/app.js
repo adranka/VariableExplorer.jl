@@ -189,7 +189,7 @@ function initVariableList() {
         { label: 'Open', action: () => openTab(t.name, [], t.title) },
         { label: 'Copy', hint: 'Ctrl+C', action: () => copyValue(t) },
         { label: 'Copy as Julia code', hint: 'Ctrl+Shift+C', action: () => copyValue(t, 'julia') },
-        { label: exportLabel(e.data.kind), action: () => exportValue(t) },
+        { label: exportLabel(e.data.tabular), action: () => exportValue(t) },
       ]);
     },
     preventDefaultOnContextMenu: true,
@@ -315,6 +315,7 @@ class Tab {
     this.desc = null;
     this.gridApi = null;
     this.colStart = 0;
+    this.slice = null;           // what an array with over 2 dimensions shows: { pos, r, c }
     this.formats = new Map();    // number formats the user picked, by column
     this.expanded = new Set();   // tree entries the user opened, kept across refreshes
 
@@ -346,10 +347,24 @@ class Tab {
     this.load();
   }
 
-  // What Copy and Export act on: a table as it is sorted and filtered in this tab.
+  // The path of the matrix in the grid: for an array with over 2 dimensions, a slice.
+  gridPath() {
+    if (!this.slice) return this.path;
+    const { pos, r, c } = this.slice;
+    return [...this.path, { s: [...pos], r: r + 1, c: c + 1 }];
+  }
+
+  // What Copy and Export act on: a table as it is sorted and filtered in this tab, or
+  // the slice shown of an array with over 2 dimensions.
   target() {
     const kind = this.desc ? this.desc.kind : null;
-    return { name: this.name, path: this.path, title: this.title, view: kind === 'table' ? this.view : null };
+    let title = this.title;
+    if (this.slice) {
+      const { pos, r, c } = this.slice;
+      title += `[${pos.map((p, k) => (k === r || k === c ? ':' : p + this.desc.firsts[k] - 1)).join(', ')}]`;
+      if (r > c) title = `permutedims(${title})`;
+    }
+    return { name: this.name, path: this.gridPath(), title, view: kind === 'table' ? this.view : null };
   }
 
   setActive(on) {
@@ -400,6 +415,7 @@ class Tab {
     // is refused because the version is old, and the tab then reloads.
     if (this.editing) return;
     const prev = this.desc;
+    this.applySlice(d);
     // Nothing to redraw if only the version moved (for example after an in-place edit
     // the text view can't see), unless it is a grid, whose rows may have changed.
     if (prev && d.kind !== 'grid' && d.kind !== 'table' && sameDescription(prev, d)) {
@@ -409,10 +425,10 @@ class Tab {
     this.desc = d;
     this.typeEl.textContent = d.type;
     this.sizeEl.textContent = d.size;
-    this.exportBtn.textContent = exportLabel(d.kind);
+    this.exportBtn.textContent = exportLabel(isGridKind(d.kind));
     this.editBtn.hidden = !(d.editable && d.kind === 'text');
     const sameShape = prev && prev.kind === d.kind && (d.kind === 'grid' || d.kind === 'table') &&
-      prev.nrows === d.nrows && prev.ncols === d.ncols &&
+      prev.nrows === d.nrows && prev.ncols === d.ncols && JSON.stringify(prev.dims) === JSON.stringify(d.dims) &&
       JSON.stringify(prev.columns) === JSON.stringify(d.columns) && prev.rowfirst === d.rowfirst && prev.colfirst === d.colfirst;
     if (sameShape && this.gridApi && !this.gridApi.isDestroyed()) {
       this.gridApi.refreshInfiniteCache();
@@ -432,6 +448,68 @@ class Tab {
       restore();
       setTimeout(restore, 150);   // again once re-opened tree entries have loaded
     }
+  }
+
+  // Make `d` describe the slice shown, keeping the user's choice while it still exists.
+  applySlice(d) {
+    if (d.kind !== 'grid' || d.ndims <= 2) { this.slice = null; return; }
+    const old = this.slice && this.slice.pos.length === d.ndims ? this.slice : { pos: d.dims.map(() => 1), r: 0, c: 1 };
+    const { r, c } = old;
+    this.slice = { pos: old.pos.map((p, k) => Math.max(1, Math.min(p, d.dims[k]))), r, c };
+    d.nrows = d.dims.includes(0) ? 0 : d.dims[r];
+    d.ncols = d.dims[c];
+    d.rowfirst = d.firsts[r];
+    d.colfirst = d.firsts[c];
+  }
+
+  // Choose which dimensions are the rows and columns, and the index in each of the others.
+  slicePicker(d) {
+    const s = this.slice;
+    const bar = el('div', { class: 'colpager slicer', role: 'group', 'aria-label': 'Slice' });
+    const redraw = () => {
+      this.applySlice(this.desc);
+      this.colStart = 0;
+      this.clear();
+      this.renderGrid(this.desc);
+    };
+    const dimSelect = (key, other, text) => {
+      const select = el('select', {}, ...d.dims.map((n, k) => el('option', { value: String(k) }, `dim ${k + 1} (${n})`)));
+      select.value = String(s[key]);
+      select.addEventListener('change', () => {
+        const k = Number(select.value);
+        // Choosing the dimension the other one has swaps the two.
+        this.slice = { ...s, [key]: k, [other]: k === s[other] ? s[key] : s[other] };
+        redraw();
+      });
+      return el('label', {}, `${text} `, select);
+    };
+    bar.append(dimSelect('r', 'c', 'Rows'), dimSelect('c', 'r', 'Columns'));
+    d.dims.forEach((n, k) => {
+      if (k === s.r || k === s.c) return;
+      const first = d.firsts[k];
+      const last = first + n - 1;
+      const input = el('input', { type: 'number', min: String(first), max: String(last), 'aria-label': `Index in dimension ${k + 1}` });
+      const prev = el('button', { title: `Previous in dimension ${k + 1}`, onclick: () => go(s.pos[k] - 1) }, '◀');
+      const next = el('button', { title: `Next in dimension ${k + 1}`, onclick: () => go(s.pos[k] + 1) }, '▶');
+      const show = () => {
+        input.value = n ? String(s.pos[k] + first - 1) : '';
+        input.disabled = n === 0;
+        prev.disabled = s.pos[k] <= 1;
+        next.disabled = s.pos[k] >= n;
+      };
+      const go = (pos) => {
+        const p = Math.max(1, Math.min(pos, n));
+        if (Number.isInteger(p) && p !== s.pos[k]) {
+          s.pos[k] = p;
+          this.gridApi.purgeInfiniteCache();
+        }
+        show();
+      };
+      input.addEventListener('change', () => go(parseInt(input.value, 10) - first + 1));
+      show();
+      bar.append(el('span', { class: 'dim' }, `dim ${k + 1} `, prev, input, next, el('span', { class: 'muted' }, first === 1 ? `of ${n}` : `${first}–${last}`)));
+    });
+    return bar;
   }
 
   clear() {
@@ -511,7 +589,11 @@ class Tab {
     }
     const pos = e.data._r - rowfirst + 1;
     if (d.ndims === 1) return { path: [...this.path, { a: [pos] }], title: `${this.title}[${e.data._r}]` };
-    return { path: [...this.path, { a: [pos, j + 1] }], title: `${this.title}[${e.data._r}, ${d.colfirst + j}]` };
+    const at = this.slice ? [...this.slice.pos] : [0, 0];
+    const { r, c } = this.slice || { r: 0, c: 1 };
+    at[r] = pos;
+    at[c] = j + 1;
+    return { path: [...this.path, { a: at }], title: `${this.title}[${at.map((p, k) => p + d.firsts[k] - 1).join(', ')}]` };
   }
 
   // A grid cell was edited. Julia sets it in place and sends back the stored value.
@@ -520,11 +602,12 @@ class Tab {
     const row = isTable ? e.data._r : e.data._r - rowfirst + 1;
     try {
       const res = await request('set_cell', {
-        name: this.name, path: this.path, row, col,
+        name: this.name, path: this.editedPath, row, col,
         value: e.newValue == null ? '' : String(e.newValue), version: this.desc.version,
         old: this.editedValue,
       });
       this.desc.version = res.version;
+      if (JSON.stringify(this.editedPath) !== JSON.stringify(this.gridPath())) return;   // another slice is shown now
       if (this.view) this.gridApi.refreshInfiniteCache();   // the row may move or leave the view
       else {
         e.node.setData({ ...e.data, [e.colDef.field]: res.value });
@@ -543,6 +626,7 @@ class Tab {
     const c0 = this.colStart;
     const c1 = Math.min(ncols, c0 + COLUMN_PAGE);
 
+    if (this.slice) this.content.append(this.slicePicker(d));
     if (ncols > COLUMN_PAGE) this.content.append(this.columnPager(d, c0, c1));
 
     const rowfirst = isTable ? 1 : d.rowfirst;
@@ -603,11 +687,11 @@ class Tab {
       columnDefs.push(def);
     }
 
-    const name = this.name, path = this.path;
+    const name = this.name;
     const datasource = {
       getRows: (params) => {
         const view = isTable ? this.setView(params.sortModel, params.filterModel, colIndex) : null;
-        request('slice', { name, path, r0: params.startRow, r1: params.endRow, c0, c1, ...(view || {}) })
+        request('slice', { name, path: this.gridPath(), r0: params.startRow, r1: params.endRow, c0, c1, ...(view || {}) })
           .then((res) => {
             const rows = res.rows.map((r, k) => {
               const o = { _r: res.index ? res.index[k] : rowfirst + params.startRow + k };
@@ -652,7 +736,7 @@ class Tab {
       readOnlyEdit: true,
       // What the user saw when they started typing. Julia refuses the edit if the cell
       // holds something else by now.
-      onCellEditingStarted: (e) => { this.editedValue = e.value; },
+      onCellEditingStarted: (e) => { this.editedValue = e.value; this.editedPath = this.gridPath(); },
       onCellEditRequest: (e) => this.editCell(e, colIndex, rowfirst, isTable),
       stopEditingWhenCellsLoseFocus: true,
       onCellKeyDown: (e) => {
@@ -672,7 +756,7 @@ class Tab {
           { label: 'Copy cell', hint: 'Ctrl+C', action: () => copyText(cellText(e), 'Copied the cell') },
           { label: t.view ? 'Copy all rows shown' : 'Copy all', action: () => copyValue(t) },
           { label: t.view ? 'Copy rows shown as Julia code' : 'Copy all as Julia code', action: () => copyValue(t, 'julia') },
-          { label: t.view ? 'Export rows shown…' : exportLabel(d.kind), action: () => exportValue(t) },
+          { label: t.view ? 'Export rows shown…' : exportLabel(true), action: () => exportValue(t) },
         ]);
       },
       preventDefaultOnContextMenu: true,
@@ -775,7 +859,7 @@ class Tab {
         { label: 'Open', action: () => openTab(this.name, path, title) },
         { label: 'Copy', action: () => copyValue(t) },
         { label: 'Copy as Julia code', action: () => copyValue(t, 'julia') },
-        { label: exportLabel(child.kind), action: () => exportValue(t) },
+        { label: exportLabel(child.tabular), action: () => exportValue(t) },
       ]);
     });
     if (pathKey && child.expandable && this.expanded.has(pathKey)) {
@@ -817,7 +901,9 @@ function isCopyKey(ev, shift = false) {
 
 function varTarget(name) { return { name, path: [], title: name, view: null }; }
 
-function exportLabel(kind) { return kind === 'grid' || kind === 'table' ? 'Export as CSV…' : 'Export as text…'; }
+function isGridKind(kind) { return kind === 'grid' || kind === 'table'; }
+
+function exportLabel(tabular) { return tabular ? 'Export as CSV…' : 'Export as text…'; }
 
 function dataUrl(t, mode, extra = {}) {
   const q = new URLSearchParams({ token: TOKEN, name: t.name, path: JSON.stringify(t.path), title: t.title, mode, ...extra });

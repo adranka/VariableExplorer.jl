@@ -158,6 +158,7 @@ const _CELL_CHANGED = "this cell changed since this tab loaded it. The tab now s
 function _cell_location(@nospecialize(x), row::Integer, col::Integer)
     kind = viewkind(x)
     if kind === :grid
+        ndims(x) <= 2 || throw(EditError("pick a slice of the array first"))
         nc = ndims(x) == 1 ? 1 : size(x, 2)
         (1 <= row <= size(x, 1) && 0 <= col < nc) || throw(EditError("no cell at row $row, column $(col + 1)"))
         i = axes(x, 1)[row]

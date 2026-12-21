@@ -55,7 +55,8 @@ VE.showvariable(::Symbol, ::BadMethods) = error("no showvariable")
     @test VE.viewkind([1, 2, 3]) === :grid
     @test VE.viewkind(rand(3, 4)) === :grid
     @test VE.viewkind(view(rand(4, 4), 1:2, :)) === :grid
-    @test VE.viewkind(rand(2, 2, 2)) === :text
+    @test VE.viewkind(rand(2, 2, 2)) === :grid
+    @test VE.viewkind(fill((a = 1,), 2, 2)) === :grid      # only a vector of rows is a table
     @test VE.viewkind([(a = 1, b = "x")]) === :table
     @test VE.viewkind((a = [1, 2], b = [3, 4])) === :table
     @test VE.viewkind(Dict("a" => 1)) === :tree
@@ -475,6 +476,36 @@ end
     finally
         VE.stop_server(srv)
     end
+end
+
+@testset "slices of arrays with more dimensions" begin
+    A = reshape(collect(1:120), 2, 3, 4, 5)
+    step(pos, r, c) = Dict("s" => pos, "r" => r, "c" => c)
+    at(x, pos, r, c) = VE.resolve_path(x, [step(pos, r, c)])
+    @test at(A, [1, 1, 2, 3], 1, 2) == A[:, :, 2, 3]
+    @test at(A, [2, 1, 1, 3], 2, 3) == A[2, :, :, 3]
+    @test at(A, [2, 1, 1, 3], 3, 2) == permutedims(A[2, :, :, 3])
+    @test VE.resolve_path(A, [Dict("a" => [2, 3, 4, 5])]) == 120
+    @test_throws ArgumentError at(A, [1, 1, 1], 1, 2)
+    @test_throws ArgumentError at(A, [1, 1, 1, 1], 2, 2)
+    @test_throws BoundsError at(A, [1, 1, 9, 1], 1, 2)
+    @test_throws ArgumentError VE.grid_slice(A, 0, 1, 0, 1)
+    @test_throws VE.EditError VE.set_cell!(A, 1, 0, "1")
+    @test VE.set_cell!(at(A, [1, 1, 2, 3], 3, 1), 4, 1, "-5") == -5   # row 4, column 2
+    @test A[2, 1, 4, 3] == -5                            # the array itself changed
+    info = VE.describe(A)
+    @test info["kind"] == "grid" && info["dims"] == [2, 3, 4, 5] && info["firsts"] == [1, 1, 1, 1]
+    @test size(at(zeros(2, 3, 0), [1, 1, 1], 1, 2)) == (0, 3)
+    undef3 = Array{Any}(undef, 1, 1, 2)
+    @test VE.grid_slice(at(undef3, [1, 1, 2], 1, 2), 0, 1, 0, 1) == [["#undef"]]
+    @test VE.grid_slice(at(undef3, [1, 1, 2], 2, 1), 0, 1, 0, 1) == [["#undef"]]
+    @test VE.viewkind(at(fill((a = 1,), 2, 2, 2), [1, 1, 1], 1, 2)) === :grid
+    @test VE.istabular(at(A, [1, 1, 1, 1], 1, 2)) && !VE.istabular(A)
+    @test !VE.listinfo(A)["tabular"] && VE.listinfo([1])["tabular"]
+    @test VE.export_filename("A[:, :, 2, 3]", [1]) == "A_2_3.csv"
+    io = IOBuffer()
+    VE.write_julia(io, at(A, [1, 1, 1, 1], 2, 1))
+    @test String(take!(io)) == "[1 2; 3 4; 5 6]"
 end
 
 @testset "sets show their elements" begin

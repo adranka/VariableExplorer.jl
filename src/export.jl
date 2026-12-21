@@ -10,7 +10,10 @@ const MAX_COPY_CELLS = 5_000_000
 const MAX_COPY_BYTES = 100_000_000
 
 "Whether `x` is written as delimited text (`true`) or as plain text."
-istabular(@nospecialize(x)) = viewkind(x) in (:grid, :table)
+function istabular(@nospecialize(x))
+    kind = viewkind(x)
+    return kind === :table || (kind === :grid && ndims(x) <= 2)
+end
 
 "The text of one field: full precision, and empty for `missing` and `nothing`."
 function fieldtext(@nospecialize(v))
@@ -116,7 +119,7 @@ end
 
 "A file name for `title`, such as `df.csv` for `df` or `d_key_.txt` for `d[key]`."
 function export_filename(title::AbstractString, @nospecialize(x))
-    base = replace(String(title), r"[\\/:*?\"<>|\[\]\s\x00-\x1f]+" => "_")
+    base = replace(String(title), r"[\\/:*?\"<>|,\[\]\s\x00-\x1f]+" => "_")
     base = strip(base, ['_', '.'])
     isempty(base) && (base = "variable")
     return string(base, istabular(x) ? ".csv" : ".txt")

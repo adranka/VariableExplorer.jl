@@ -13,7 +13,7 @@ const MAX_INLINE_TUPLE = 32
 """
     viewkind(x) -> Symbol
 
-Which viewer shows `x` in a detail tab: `:text`, `:grid` (vectors and matrices),
+Which viewer shows `x` in a detail tab: `:text`, `:grid` (arrays),
 `:table` (anything that supports Tables.jl) or `:tree` (fields of a struct, entries
 of a dictionary, set or tuple). Add a method for your own types to change it.
 """
@@ -21,8 +21,8 @@ function viewkind(x)
     x isa AbstractString && return :text
     x isa Union{Number,AbstractChar,Symbol,Nothing,Missing,Function,Module,Type} && return :text
     if x isa AbstractArray
-        Tables.istable(x) && return :table
-        return ndims(x) <= 2 ? :grid : :text
+        # Only a vector of rows is a table, not a matrix of them.
+        return ndims(x) == 1 && _istable(x) ? :table : :grid
     end
     x isa AbstractSet && return :tree
     _istable(x) && !_isragged(x) && return :table
@@ -112,6 +112,7 @@ function listinfo(@nospecialize(x))
         "size" => _attempt(sizestring, x, ""),
         "preview" => _attempt(preview, x, "<error showing value>"),
         "kind" => _attempt(v -> string(viewkind(v)), x, "text"),
+        "tabular" => _attempt(v -> string(istabular(v)), x, "false") == "true",
     )
 end
 
@@ -250,8 +251,9 @@ end
 _plaintype(::Type{T}) where {T} = Base.nonnothingtype(nonmissingtype(T))
 
 # ---------------------------------------------------------------------------
-# Grids: vectors and matrices
+# Grids: vectors, matrices, and two-dimensional slices of arrays with more dimensions
 
+"What the window needs to show `x`. With more than two dimensions it picks the slice."
 function grid_info(x::AbstractArray)
     nr = size(x, 1)
     nc = ndims(x) == 1 ? 1 : size(x, 2)
@@ -264,11 +266,29 @@ function grid_info(x::AbstractArray)
         "numeric" => isnumericcolumn(eltype(x)),
         "float" => isfloatcolumn(eltype(x)),
         "eltype" => sprint(show, eltype(x); context = :compact => true),
+        "dims" => collect(Int, size(x)),
+        "firsts" => [isempty(ax) ? 1 : Int(first(ax)) for ax in axes(x)],
     )
+end
+
+"""
+The matrix, sharing memory with `x`, whose rows run along dimension `r` and columns along
+dimension `c`. `positions` has a position, counted from 1, for every dimension; those for
+`r` and `c` are ignored.
+"""
+function array_slice(x::AbstractArray, positions, r::Integer, c::Integer)
+    n = ndims(x)
+    length(positions) == n && 1 <= r <= n && 1 <= c <= n && r != c ||
+        throw(ArgumentError("invalid slice of a $n-dimensional array"))
+    isempty(x) && return Matrix{eltype(x)}(undef, 0, size(x, c))
+    inds = ntuple(d -> d == r || d == c ? Colon() : axes(x, d)[Int(positions[d])], n)
+    s = view(x, inds...)
+    return r < c ? s : PermutedDimsArray(s, (2, 1))
 end
 
 "Rows `r0:r1-1` and columns `c0:c1-1` (counted from 0) of a vector or matrix."
 function grid_slice(x::AbstractArray, r0::Integer, r1::Integer, c0::Integer, c1::Integer)
+    ndims(x) <= 2 || throw(ArgumentError("pick a slice of a $(ndims(x))-dimensional array first"))
     nr = size(x, 1)
     nc = ndims(x) == 1 ? 1 : size(x, 2)
     r0, r1 = clamp(r0, 0, nr), clamp(r1, 0, nr)
@@ -354,8 +374,9 @@ end
 # `{"f": i}` (field i), `{"k": id}` (value of the dictionary entry whose key has that
 # `_keyid`; the order of entries changes as a dictionary grows), `{"e": id}` (the element
 # of a set with that `_keyid`),
-# `{"i": i}` (element i of a tuple or pair), `{"a": [i]}` or `{"a": [i, j]}` (the
-# element of a vector or matrix at row position i and column position j) or
+# `{"i": i}` (element i of a tuple or pair), `{"a": [i, j, …]}` (the element
+# of an array at a position in each dimension), `{"s": [i, j, …], "r": r, "c": c}` (a
+# matrix cut from an array with more dimensions, see `array_slice`) or
 # `{"t": [i, j]}` (the cell of a table at row i, in its original order, and column j),
 # all counted from 1. Positions, not indices, so offset arrays work too.
 
@@ -445,13 +466,11 @@ function resolve_path(@nospecialize(x), path)
             x = _element(x, step["e"])
         elseif haskey(step, "a")
             p = Int.(step["a"])
-            x = if length(p) == 1 && ndims(x) == 1
-                x[axes(x, 1)[p[1]]]
-            elseif length(p) == 2 && ndims(x) == 2
-                x[axes(x, 1)[p[1]], axes(x, 2)[p[2]]]
-            else
+            length(p) == ndims(x) ||
                 throw(ArgumentError("a $(ndims(x))-dimensional array has no element $(Tuple(p))"))
-            end
+            x = x[map(getindex, axes(x), Tuple(p))...]
+        elseif haskey(step, "s")
+            x = array_slice(x, step["s"], Int(step["r"]), Int(step["c"]))
         elseif haskey(step, "t")
             i, j = Int.(step["t"])
             if x isa AbstractVector
