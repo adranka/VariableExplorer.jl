@@ -187,6 +187,7 @@ function initVariableList() {
       const t = varTarget(e.data.name);
       showMenu(e.event, [
         { label: 'Open', action: () => openTab(t.name, [], t.title) },
+        ...(e.data.kind === 'table' ? [{ label: 'Pivot table', action: () => openPivot(t.name, [], t.title) }] : []),
         { label: 'Copy', hint: 'Ctrl+C', action: () => copyValue(t) },
         { label: 'Copy as Julia code', hint: 'Ctrl+Shift+C', action: () => copyValue(t, 'julia') },
         { label: exportLabel(e.data.tabular), action: () => exportValue(t) },
@@ -310,10 +311,12 @@ function el(tag, attrs = {}, ...children) {
 }
 
 class Tab {
-  constructor(key, name, path, title) {
+  // `source`, the path and title of a table, makes this the tab of its pivot table.
+  constructor(key, name, path, title, source = null) {
     this.key = key;
     this.name = name;
-    this.path = path;
+    this.pivot = source && new PivotPane(this, source);
+    this.path = source ? this.pivot.path() : path;
     this.title = title;
     this.active = false;
     this.stale = false;
@@ -345,14 +348,15 @@ class Tab {
     this.viewEl = el('span', { class: 'muted' });
     this.exportBtn = el('button', { title: 'Save to a file', onclick: () => exportValue(this.target()) }, 'Export…');
     this.summaryBtn = el('button', { title: 'Statistics and plots of a column', hidden: '', onclick: () => this.toggleSummary() }, 'Summary');
+    this.pivotBtn = el('button', { title: 'Summarize this table in a pivot table', hidden: '', onclick: () => openPivot(this.name, this.path, this.title) }, 'Pivot');
     this.undoBtn = el('button', { title: 'Undo the last cell edit in this tab (Ctrl+Z)', hidden: '', onclick: () => this.undo() }, 'Undo');
     this.editBtn = el('button', { title: 'Change the value', hidden: '', onclick: () => this.startEdit() }, 'Edit');
     const copyBtn = el('button', { title: 'Copy all of it to the clipboard', onclick: () => copyValue(this.target()) }, 'Copy');
     const juliaBtn = el('button', { title: 'Copy Julia code that rebuilds it, to paste into the REPL', onclick: () => copyValue(this.target(), 'julia') }, 'Copy as Julia');
     this.body = el('div', { class: 'tabbody', role: 'tabpanel' },
       el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl, this.viewEl,
-        el('span', { class: 'actions' }, this.undoBtn, this.summaryBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn)),
-      this.banner, this.content);
+        el('span', { class: 'actions' }, this.undoBtn, this.summaryBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn)),
+      this.banner, source ? el('div', { class: 'pivotrow' }, this.content, this.pivot.el) : this.content);
     document.getElementById('tabbodies').append(this.body);
     this.load();
   }
@@ -401,6 +405,7 @@ class Tab {
     this.loading = true;
     this.stale = false;
     try {
+      if (this.pivot) await this.pivot.loadFields();
       const d = await request('describe', { name: this.name, path: this.path, from: this.pageStart(this.path) });
       this.setGone(false);
       this.render(d);
@@ -438,7 +443,10 @@ class Tab {
     this.exportBtn.textContent = exportLabel(isGridKind(d.kind));
     this.editBtn.hidden = !(d.editable && d.kind === 'text');
     this.undoBtn.hidden = !d.undo;
-    this.summaryBtn.hidden = !isGridKind(d.kind) || !d.ncols;
+    // The totals among its rows would count twice in a summary of a pivot table.
+    this.summaryBtn.hidden = !isGridKind(d.kind) || !d.ncols || !!this.pivot;
+    this.pivotBtn.hidden = d.kind !== 'table' || !d.ncols || !!this.pivot;
+    if (this.pivot && this.pivot.isEmpty()) { this.showPivotHint(); return; }
     if (this.summary && !this.findSummaryColumn(d)) this.summary = null;
     const sameShape = prev && prev.kind === d.kind && (d.kind === 'grid' || d.kind === 'table') &&
       prev.nrows === d.nrows && prev.ncols === d.ncols && JSON.stringify(prev.dims) === JSON.stringify(d.dims) &&
@@ -531,6 +539,15 @@ class Tab {
     destroyGrid(this.gridApi);
     this.gridApi = null;
     this.content.replaceChildren();
+  }
+
+  showPivotHint() {
+    this.sizeEl.textContent = '';
+    this.viewEl.textContent = '';
+    this.clear();
+    this.content.append(el('div', { class: 'pivothint' },
+      el('p', {}, `Choose fields of ${this.pivot.source.title} to lay out the pivot table.`),
+      el('p', { class: 'muted' }, 'Drag them to Rows, Columns and Values, or tick them.')));
   }
 
   showError(message) {
@@ -675,15 +692,19 @@ class Tab {
   renderGrid(d) {
     const isTable = d.kind === 'table';
     const ncols = d.ncols;
+    const pivot = this.pivot;
+    // A pivot has at most 1000 columns, and its row labels must stay in view: no pages.
+    const pageSize = pivot ? Math.max(ncols, 1) : COLUMN_PAGE;
     if (this.colStart >= ncols) this.colStart = Math.max(0, Math.floor((ncols - 1) / COLUMN_PAGE) * COLUMN_PAGE);
     const c0 = this.colStart;
-    const c1 = Math.min(ncols, c0 + COLUMN_PAGE);
+    const c1 = Math.min(ncols, c0 + pageSize);
 
     if (this.slice) this.content.append(this.slicePicker(d));
-    if (ncols > COLUMN_PAGE) this.content.append(this.columnPager(d, c0, c1));
+    if (ncols > pageSize) this.content.append(this.columnPager(d, c0, c1));
 
     const rowfirst = isTable ? 1 : d.rowfirst;
-    const columnDefs = [{
+    // The rows of a pivot table are known by their labels, not by a number.
+    const columnDefs = pivot ? [] : [{
       headerName: '', field: '_r', colId: '_r', pinned: 'left', width: 64, minWidth: 40,
       cellClass: 'rowhead', sortable: false, filter: false, resizable: true, suppressMovable: true,
     }];
@@ -691,7 +712,11 @@ class Tab {
     // known by name, so a sort or filter survives the table gaining a column.
     const colIndex = new Map();
     // The columns of a matrix hold the same type and share a format.
-    const formatKey = (colId) => (isTable ? colId : '*');
+    // So do the columns of a pivot table that show the same value.
+    const formatKey = (colId) => {
+      if (pivot && d.columns[colIndex.get(colId)].value) return `value:${d.columns[colIndex.get(colId)].value}`;
+      return isTable ? colId : '*';
+    };
     const canFormat = (colId) => {
       const col = isTable ? d.columns[colIndex.get(colId)] : d;
       return !!col && col.numeric && !/\bBool\b/.test(col.eltype);
@@ -712,7 +737,7 @@ class Tab {
     const floatCols = new Set();
     for (let j = c0; j < c1; j++) {
       const col = isTable ? d.columns[j] : null;
-      const numeric = isTable ? col.numeric : d.numeric;
+      const numeric = isTable ? col.numeric && !col.label : d.numeric;
       const isFloat = isTable ? col.float : d.float;
       const colId = isTable ? 'col:' + col.name : 'c' + j;
       colIndex.set(colId, j);
@@ -721,19 +746,28 @@ class Tab {
         editable: d.editable && !READONLY ? (p) => !!p.data && !(typeof p.value === 'string' && p.value.endsWith('…')) : false,
         cellEditor: 'agTextCellEditor',
         cellDataType: false,
-        headerName: isTable ? col.name : String(d.colfirst + j),
+        headerName: pivot ? col.heads[col.heads.length - 1] : isTable ? col.name : String(d.colfirst + j),
         headerTooltip: isTable ? `${col.name} :: ${col.eltype}` : `column ${d.colfirst + j} :: ${d.eltype}`,
         field: 'c' + j,
         colId,
         type: numeric ? 'rightAligned' : undefined,
         cellClass: numeric ? ['mono', 'ag-right-aligned-cell'] : undefined,
         width: isTable ? 140 : 110,
-        valueFormatter: (p) => (numeric ? formatAs(this.formats.get(formatKey(colId)), p.value, isFloat) : formatNumber(p.value, isFloat)),
+        valueFormatter: (p) => (col && col.share && typeof p.value === 'number' && (this.formats.get(formatKey(colId)) || 'default') === 'default' ? `${(100 * p.value).toFixed(1)}%`
+          : numeric ? formatAs(this.formats.get(formatKey(colId)), p.value, isFloat) : formatNumber(p.value, isFloat)),
         tooltipValueGetter: (p) => fullValue(p.value, isFloat),
       };
       if (isTable) {
         def.sortable = true;
-        def.filter = numeric ? 'agNumberColumnFilter' : 'agTextColumnFilter';
+        if (pivot) {
+          if (col.label) def.pinned = 'left';
+          // An `initialState` would undo the pinning.
+          const sorted = this.gridState ? this.gridState.sort.sortModel : [];
+          const at = sorted.findIndex((s) => s.colId === colId);
+          if (at >= 0) Object.assign(def, { sort: sorted[at].sort, sortIndex: at });
+        }
+        // The filters of a pivot table are part of its layout.
+        def.filter = pivot ? false : numeric ? 'agNumberColumnFilter' : 'agTextColumnFilter';
         def.filterParams = numeric
           ? { inRangeInclusive: true, maxNumConditions: 2, buttons: ['reset'] }
           : { maxNumConditions: 2, buttons: ['reset'] };
@@ -749,6 +783,7 @@ class Tab {
           .then((res) => {
             const rows = res.rows.map((r, k) => {
               const o = { _r: res.index ? res.index[k] : rowfirst + params.startRow + k };
+              if (res.ids) o._ids = res.ids[k];
               for (let m = 0; m < r.length; m++) o['c' + (c0 + m)] = r[m];
               return o;
             });
@@ -765,22 +800,31 @@ class Tab {
 
     const cellText = (p) => (p.value == null ? '' : fullValue(p.value, floatCols.has(p.column.getColId())));
 
+    const showRows = (e) => {
+      if (!e.data) return;
+      const col = d.columns[colIndex.get(e.column.getColId())];
+      const t = pivotCellRows(pivot, e.data._ids, (col && col.ids) || []);
+      openTab(this.name, t.path, t.title);
+    };
+
     const host = el('div', { class: 'grid' });
     host.addEventListener('contextmenu', (ev) => {
       const header = ev.target.closest('.ag-header-cell');
       if (!header || ev.target.closest('.ag-floating-filter')) return;
       const colId = header.getAttribute('col-id');
       if (!colIndex.has(colId)) return;
-      const items = [{ label: 'Summary and plots', action: () => this.openSummary(colIndex.get(colId)) }];
+      const items = pivot ? [] : [{ label: 'Summary and plots', action: () => this.openSummary(colIndex.get(colId)) }];
       if (canFormat(colId)) formatMenu(ev, colId, items);
-      else showMenu(ev, items);
+      else if (items.length) showMenu(ev, items);
     });
     this.gridRow = el('div', { class: 'gridrow' }, host);
     this.content.append(this.gridRow);
     if (this.summary) this.openSummary(this.summary.col);
     this.gridApi = createGrid(host, {
-      columnDefs,
-      defaultColDef: { resizable: true, sortable: false, minWidth: 50, floatingFilter: isTable },
+      columnDefs: pivot ? nestHeaders(columnDefs, (def) => (colIndex.has(def.colId) ? d.columns[colIndex.get(def.colId)].heads : [''])) : columnDefs,
+      defaultColDef: { resizable: true, sortable: false, minWidth: 50, floatingFilter: isTable && !pivot, suppressMovable: !!pivot },
+      rowClassRules: pivot ? { 'pivot-total': (p) => !!p.data && !!p.data._ids && p.data._ids.length < pivot.layout.rows.length } : undefined,
+      onCellDoubleClicked: pivot ? showRows : undefined,
       rowModelType: 'infinite',
       cacheBlockSize: BLOCK_SIZE,
       maxBlocksInCache: 200,
@@ -790,7 +834,7 @@ class Tab {
       suppressFieldDotNotation: true,
       tooltipShowDelay: 400,
       overlayNoRowsTemplate: '<span class="muted">Empty</span>',
-      initialState: isTable && this.gridState ? this.gridState : undefined,
+      initialState: isTable && !pivot && this.gridState ? this.gridState : undefined,
       // Edits go to Julia, which changes the value; the grid's rows only mirror it.
       readOnlyEdit: true,
       // What the user saw when they started typing. Julia refuses the edit if the cell
@@ -813,8 +857,9 @@ class Tab {
       },
       onCellContextMenu: (e) => {
         const t = this.target();
-        const open = e.column.getColId() === '_r' ? null : this.cellPath(e, colIndex, rowfirst, isTable);
+        const open = pivot || e.column.getColId() === '_r' ? null : this.cellPath(e, colIndex, rowfirst, isTable);
         showMenu(e.event, [
+          ...(pivot ? [{ label: 'Show the rows behind it', hint: 'Double-click', action: () => showRows(e) }] : []),
           ...(open ? [{ label: 'Open in new tab', action: () => openTab(this.name, open.path, open.title) }] : []),
           ...(open ? [{ label: 'Summary and plots of the column', action: () => this.openSummary(colIndex.get(e.column.getColId())) }] : []),
           ...(canFormat(e.column.getColId()) ? [{ label: 'Number format…', action: () => formatMenu(e.event, e.column.getColId()) }] : []),

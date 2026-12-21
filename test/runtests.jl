@@ -695,6 +695,118 @@ end
     end
 end
 
+@testset "pivot tables" begin
+    t = (region = ["N", "S", "N", "S", "N", missing], date = Date.([2023, 2023, 2024, 2024, 2024, 2024], [1, 2, 3, 4, 3, 1]),
+        sales = [1.5, 2, 3, 4, missing, 6], n = [1, 20, 35, 4, 5, 6])
+    field(col; kw...) = Dict{String,Any}("col" => col, (string(k) => v for (k, v) in kw)...)
+    layout(; kw...) = Dict{String,Any}(string(k) => v for (k, v) in kw)
+    cells(p; kw...) = VE.table_slice(p, 0, 1000, 0, 1000; kw...)
+    pivot(t; kw...) = VE.pivot_table(t, layout(; kw...))
+
+    sales = field("sales"; agg = "sum")
+    p = pivot(t; rows = [field("region")], columns = [field("date"; group = "year")], values = [sales])
+    @test VE.Tables.columnnames(p) == [:region, Symbol("2023"), Symbol("2024"), Symbol("Grand Total")]
+    @test isequal(cells(p), [["N", 1.5, 3.0, 4.5], ["S", 2.0, 4.0, 6.0], ["missing", nothing, 6.0, 6.0], ["Grand Total", 3.5, 13.0, 16.5]])
+    @test VE.pivot_row_ids(p, 0, 9) == [["N"], ["S"], [nothing], []]
+    @test VE.viewkind(p) === :table && VE.sizestring(p) == "4×4" && !VE.editable(Main, "t", [], p)
+    d = VE.describe(p)
+    @test d["columns"][2]["heads"] == ["2023"] && d["columns"][2]["ids"] == ["2023"] && d["columns"][1]["label"]
+    csv = sprint(io -> VE.write_delimited(io, p, ','))
+    @test csv == "region,2023,2024,Grand Total\nN,1.5,3.0,4.5\nS,2.0,4.0,6.0\n,,6.0,6.0\nGrand Total,3.5,13.0,16.5\n"
+    code = eval(Meta.parse(sprint(VE.write_julia, p)))
+    @test isequal(code[Symbol("Grand Total")], [4.5, 6.0, 6.0, 16.5])
+
+    # Subtotals, two values and sorting, which keeps the groups together.
+    p = pivot(t; rows = [field("region"), field("date"; group = "month")], values = [sales, field("n"; agg = "max")])
+    @test VE.Tables.columnnames(p) == [:region, Symbol("date (month)"), Symbol("Sum of sales"), Symbol("Max of n")]
+    @test first.(cells(p)) == ["N", "N", "N Total", "S", "S", "S Total", "missing", "missing Total", "Grand Total"]
+    @test cells(p)[3] == ["N Total", nothing, 4.5, 35]
+    by(col, desc) = cells(p; rows = VE.table_rows(p, [Dict("col" => col, "desc" => desc)], []))
+    @test [r[3] for r in by(3, true)] == [3.0, 1.5, 4.5, 2.0, 4.0, 6.0, 6.0, 6.0, 16.5]
+    @test [r[3] for r in by(2, false)] == [1.5, 3.0, 4.5, 2.0, 4.0, 6.0, 6.0, 6.0, 16.5]
+    @test first.(by(0, true))[[1, 4, 7, 9]] == ["S", "N", "missing", "Grand Total"]       # missing stays last
+    @test VE.table_rows(p, [], []) === nothing
+    @test_throws ArgumentError VE.table_rows(p, [Dict("col" => 9)], [])
+    p = pivot(t; rows = [field("region"), field("date")], subtotals = false, totals = false)
+    @test length(cells(p)) == 5 && eltype(p.table.columns[2]) == Date
+    # The hidden subtotals still sort the groups.
+    @test first(cells(p; rows = VE.table_rows(p, [Dict("col" => 2, "desc" => false)], [])))[1] == "missing"
+
+    # Calculations.
+    one(agg; kw...) = only(cells(pivot((x = [4, 1, missing, 1],); values = [field("x"; agg, kw...)])))[1]
+    @test one.(["sum", "count", "mean", "median", "min", "max", "distinct"]) == [6, 3, 2.0, 1.0, 1, 4, 2]
+    @test one("std") ≈ sqrt(3)
+    @test only(cells(pivot(t))) == [6]                                     # no fields: counts the rows
+    @test only(cells(pivot((x = [missing, nothing],); values = [field("x"; agg = "count"), field("x"; agg = "max")]))) == [0, nothing]
+    @test only(cells(pivot((x = [missing],); values = [field("x"; agg = "sum")]))) == [nothing]
+    @test_throws "doesn't hold only numbers" pivot(t; values = [field("region"; agg = "sum")])
+    @test_throws "can't calculate the max" pivot((x = Any[1, "a"],); values = [field("x"; agg = "max")])
+    @test_throws "no column `gone`" pivot(t; rows = [field("gone")])
+    @test_throws "more than" pivot((x = 1:2000,); columns = [field("x")])
+
+    # Shares of totals.
+    share(show) = cells(pivot((a = ["x", "x", "y"], b = ["p", "q", "p"], v = [1, 3, 4]);
+        rows = [field("a")], columns = [field("b")], values = [field("v"; agg = "sum", show)]))
+    @test share("row") == [["x", 0.25, 0.75, 1.0], ["y", 1.0, nothing, 1.0], ["Grand Total", 5 / 8, 3 / 8, 1.0]]
+    @test share("column") == [["x", 0.2, 1.0, 0.5], ["y", 0.8, nothing, 0.5], ["Grand Total", 1.0, 1.0, 1.0]]
+    @test share("total") == [["x", 1 / 8, 3 / 8, 0.5], ["y", 0.5, nothing, 0.5], ["Grand Total", 5 / 8, 3 / 8, 1.0]]
+
+    # Groups of dates and numbers.
+    labels(x, group; kw...) = [r[1] for r in cells(pivot((x = x,); rows = [field("x"; group, kw...)], totals = false))]
+    dates = [DateTime(2024, 12, 2, 13), DateTime(2024, 1, 7, 9), missing]
+    @test labels(dates, "quarter") == ["2024-Q1", "2024-Q4", "missing"]
+    @test labels(dates, "weekday") == ["Mon", "Sun", "missing"]
+    @test labels(dates, "monthofyear") == ["Jan", "Dec", "missing"]        # in the order of the calendar
+    @test labels(dates, "hour") == [9, 13, "missing"]
+    @test labels([1, 9, 10, 35], "bins"; width = 10) == ["0 to 9", "10 to 19", "30 to 39"]
+    @test labels([0.0, -0.0, 0.31, NaN], "bins"; width = 0.1) == ["0.0 to 0.1", "0.3 to 0.4", "NaN"]
+    @test labels([5, 5], "bins") == ["5"] && labels(Int[], "bins") == []
+    @test_throws "grouped by month" labels([1], "month")
+    @test_throws "into bins" labels(["a"], "bins")
+
+    # Filters, and the items to choose from.
+    items = VE.pivot_items(t, field("region"))
+    @test [(i["id"], i["count"]) for i in items["items"]] == [("N", 3), ("S", 2), (nothing, 1)]
+    @test VE.pivot_items(t, field("region"), "MISS")["total"] == 1
+    count_of(f) = only(only(cells(pivot(t; filters = [f]))))
+    @test count_of(field("region"; exclude = ["N"])) == 3
+    @test count_of(field("region"; only = [nothing, "N"])) == 4
+    @test count_of(field("date"; group = "year", only = ["2023"])) == 2
+    none = pivot(t; rows = [field("region")], columns = [field("n")], filters = [field("region"; only = [])])
+    @test cells(none) == [["Grand Total", nothing]]
+
+    # The rows behind a cell.
+    spec = layout(rows = [field("region")], columns = [field("date"; group = "year")])
+    behind = VE.pivot_details(t, spec, ["N"], ["2024"])
+    @test isequal(behind.columns[3], [3.0, missing]) && behind.columns[4] == [35, 5]
+    @test length(VE.pivot_details(t, spec, [], ["2023"]).columns[1]) == 2
+    @test VE.pivot_details(t, spec, [nothing], []).columns[4] == [6]
+    @test cells(VE.pivot_table((x = JLArray([1, 2, 2]),), layout(rows = [field("x")]))) == [[1, 1], [2, 2], ["Grand Total", 3]]
+
+    m = Module(:PivotTest)
+    Core.eval(m, :(t = $t))
+    srv = VE.start_server(VE.Tracker(m))
+    try
+        ask(type; kw...) = (r = JSON.parse(VE._json(VE.handle_message(srv, JSON.json(merge(Dict("type" => type, "name" => "t"), layout(; kw...)))))); r["ok"] ? r["data"] : r["error"])
+        path = [Dict("p" => layout(rows = [field("region")], values = [sales]))]
+        @test !ask("describe"; path)["editable"]
+        r = ask("slice"; path, r0 = 0, r1 = 2, c0 = 0, c1 = 9, sort = [Dict("col" => 1, "desc" => true)])
+        @test r["rows"] == [["S", 6.0], ["missing", 6.0]] && r["ids"] == [["S"], [nothing]] && r["total"] == 4
+        # Shown again after a change in place, once the cache is emptied.
+        Core.eval(m, :(t.sales[2] = 100))
+        VE.on_tracker_change(srv, [], [], [], true)
+        @test ask("slice"; path, r0 = 1, r1 = 2, c0 = 1, c1 = 2)["rows"] == [[104.0]]
+        d = Dict("d" => Dict("spec" => path[1]["p"], "rows" => ["S"], "columns" => []))
+        @test ask("describe"; path = [d])["nrows"] == 2
+        @test ask("pivot_items"; field = field("region"), search = "s")["total"] == 2
+        @test occursin("no column `zz`", ask("describe"; path = [Dict("p" => layout(rows = [field("zz")]))]))
+        foreach(i -> ask("describe"; path = [Dict("p" => layout(rows = [field("n"; group = "bins", width = i)]))]), 1:20)
+        @test count(startswith("pivot|"), keys(srv.tablecache)) <= VE.MAX_CACHED_PIVOTS
+    finally
+        VE.stop_server(srv)
+    end
+end
+
 @testset "pages of trees" begin
     d = Dict(i => -i for i in 1:2500)
     pages = [VE.children(d, from) for from in (0, 1000, 2000)]

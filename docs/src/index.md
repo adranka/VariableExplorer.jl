@@ -50,6 +50,35 @@ Click another column to see its summary. Only rows that pass the tab's filters c
 the panel updates after every command. Columns of more than 10 million rows are estimated
 from evenly spaced rows.
 
+### Pivot tables
+
+Click **Pivot** on the tab of a table, or right-click it in the variable list and choose
+**Pivot table**. A new tab opens with the table's fields on the right. Tick a field, or
+drag it to an area:
+
+| Area | What it does |
+| --- | --- |
+| Filters | Includes only the rows with the items you tick |
+| Columns | One column for each item |
+| Rows | One row for each item. With more than one field, the later ones are grouped inside the earlier ones |
+| Values | What to calculate for each cell. Without values, rows are counted |
+
+Click a field in an area to change it:
+
+- Values can be a sum, count, distinct count, mean, median, minimum, maximum or standard
+  deviation, shown as such or as a percentage of the row, column or grand total. Missing
+  values are left out.
+- Dates can be grouped by year, quarter, month, day, hour, weekday or month of the year, and
+  numbers into bins of equal width. The same field can be used more than once, such as a
+  date by year in Columns and by month of the year in Rows.
+
+Click a column header to sort: groups stay together, and are ordered by their totals.
+Double-click a cell to see the rows of the table behind it in a new tab. Pivot tables
+update after every command, are copied and exported like any table, and are never written
+to your variables. **Copy as Julia** gives the result as columns, to use in the REPL; turn
+off the totals first if you don't want rows for them. The layout is kept until you close the
+window. Filters set on the table's own tab don't apply to its pivot table.
+
 ### Formatting numbers
 
 Right-click the header of a number column, or one of its cells, to pick how its numbers

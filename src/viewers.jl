@@ -360,6 +360,7 @@ function table_info(cols)
             "eltype" => sprint(show, eltype(col); context = :compact => true),
             "numeric" => isnumericcolumn(eltype(col)),
             "float" => isfloatcolumn(eltype(col)),
+            "time" => _holds(eltype(col), Union{Date,DateTime}),
         )
     end
     return Dict{String,Any}("nrows" => nrows, "ncols" => length(names), "columns" => columns)
@@ -407,7 +408,8 @@ end
 # of an array at a position in each dimension), `{"s": [i, j, …], "r": r, "c": c}` (a
 # matrix cut from an array with more dimensions, see `array_slice`) or
 # `{"t": [i, j]}` (the cell of a table at row i, in its original order, and column j),
-# all counted from 1. Positions, not indices, so offset arrays work too.
+# all counted from 1. `{"p": layout}` is a pivot table of a table, and `{"d": …}` the rows
+# behind one of its cells (see `pivot_step`). Positions, not indices, so offset arrays work too.
 
 struct EntryGone <: Exception end
 Base.showerror(io::IO, ::EntryGone) = print(io, "this entry no longer exists")
@@ -475,8 +477,8 @@ end
 
 _element_at(x, idx...) = isremote(x) ? something(readcell(x, idx...)) : x[idx...]
 
-"Follow `path` from `x` to the value it names."
-function resolve_path(@nospecialize(x), path)
+"Follow `path` from `x` to the value it names. `pivot` makes pivot tables, or finds them in a cache."
+function resolve_path(@nospecialize(x), path; pivot = pivot_step)
     for step in path
         if haskey(step, "f")
             x = getfield(x, Int(step["f"]))
@@ -503,6 +505,8 @@ function resolve_path(@nospecialize(x), path)
                 col = Tables.getcolumn(cols, collect(Tables.columnnames(cols))[j])
                 x = _element_at(col, firstindex(col) + i - 1)
             end
+        elseif haskey(step, "p") || haskey(step, "d")
+            x = pivot(x, step)
         else
             throw(ArgumentError("unknown path step $step"))
         end
@@ -541,6 +545,7 @@ function describe(@nospecialize(x); tablecache = nothing, from::Integer = 0)
         cols = tablecache === nothing ? tablecolumns(x) : tablecache(x)
         merge!(d, table_info(cols))
         d["namedtuple"] = x isa NamedTuple   # its cells are written `t.col[i]`
+        x isa PivotTable && foreach(merge!, d["columns"], x.info)
     elseif kind === :tree
         s = _haslongtuple(x) ? _show_start(x, 20_000) : first(text_content(x))
         d["text"] = _truncate(s, 20_000)

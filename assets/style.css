@@ -366,3 +366,44 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
 .charttip { position: fixed; z-index: 1002; pointer-events: none; padding: 4px 8px; border-radius: 4px; background: var(--bg); border: 1px solid var(--border); box-shadow: 0 2px 8px rgb(0 0 0 / 0.18); }
 .charttip b { display: block; }
 .charttip span { color: var(--muted); }
+
+/* Pivot tables */
+.pivotrow { flex: 1; min-height: 0; display: flex; }
+.pivotrow > .content { min-width: 0; }
+.pivothint { margin: auto; text-align: center; padding: 20px; }
+.pivothint p { margin: 2px; }
+.pivot-total { font-weight: 600; background: var(--bg-pane); }
+.menu { max-height: calc(100vh - 8px); overflow-y: auto; }
+.menu button { flex: none; }
+.pivotpane { flex: none; width: 270px; max-width: 50%; overflow: auto; padding: 10px 12px; border-left: 1px solid var(--border); }
+.pivotpane header, .pivotpane h3 { display: flex; align-items: center; justify-content: space-between; margin: 0; }
+.pivotpane h2 { font-size: 13px; font-weight: 600; margin: 0; }
+.pivotpane h3 { font-size: 12px; font-weight: 600; }
+.pivotpane p { margin: 4px 0; font-size: 12px; }
+.pivotpane ul { list-style: none; margin: 0; padding: 0; }
+.pivotpane .mono { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pivotpane button { border: 1px solid var(--border); background: var(--bg-pane); color: var(--fg); border-radius: 4px; padding: 0 7px; font: inherit; cursor: pointer; }
+.pivotpane button:hover { background: var(--bg-hover); }
+.pivotpane input[type="search"], .pivotpane input[type="number"] { min-width: 0; padding: 2px 6px; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 4px; }
+.pivotpane > input[type="search"] { width: 100%; margin-top: 6px; }
+.pivotpane .fields { max-height: 200px; overflow: auto; margin-top: 6px; border: 1px solid var(--border); border-radius: 4px; }
+.pivotpane .fields li, .pivotpane .items li { padding: 1px 6px; }
+.pivotpane .fields li:hover, .pivotpane .items li:hover { background: var(--bg-hover); }
+.pivotpane .fields label, .pivotpane .items label { display: flex; align-items: center; gap: 6px; }
+.pivotpane .fields .muted, .pivotpane .items li .muted { margin-left: auto; font-size: 12px; white-space: nowrap; }
+.pivotpane .area { margin-top: 8px; padding: 6px; border: 1px solid var(--border); border-radius: 4px; }
+.pivotpane .area > ul { min-height: 24px; margin-top: 4px; }
+.pivotpane .over { outline: 2px solid var(--accent); outline-offset: -1px; }
+.pivotpane .item { margin-top: 3px; border-radius: 4px; background: var(--bg-hover); }
+.pivotpane .item > div:first-child { display: flex; align-items: center; cursor: grab; }
+.pivotpane .item > div:first-child button { border: none; background: transparent; padding: 3px 7px; }
+.pivotpane .item .name { flex: 1; min-width: 0; display: flex; gap: 6px; text-align: left; }
+.pivotpane .item .name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pivotpane .item .chosen { flex: none; margin-left: auto; }
+.pivotpane .item.gone .name span:first-child { text-decoration: line-through; color: var(--danger); }
+.pivotpane .item input[type="number"] { width: 62px; }
+.pivotpane .items { padding: 4px 6px 6px; }
+.pivotpane .items ul { max-height: 180px; overflow: auto; margin-top: 4px; background: var(--bg); border-radius: 4px; }
+.pivotpane .itembar { display: flex; gap: 4px; }
+.pivotpane .itembar input { flex: 1; }
+.pivotpane .options { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 10px; }

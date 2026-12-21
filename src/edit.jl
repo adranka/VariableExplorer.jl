@@ -32,8 +32,8 @@ function editable(mod::Module, name::AbstractString, path, @nospecialize(x))
 end
 
 # Only a table that keeps its own columns can be edited: the columns of a vector of rows
-# are copies, so an edit to them would be lost.
-_columnar(@nospecialize(x)) = !(x isa AbstractVector) && (x isa NamedTuple || Tables.columnaccess(x))
+# are copies, so an edit to them would be lost, as are those of a pivot table.
+_columnar(@nospecialize(x)) = !(x isa Union{AbstractVector,PivotOutput}) && (x isa NamedTuple || Tables.columnaccess(x))
 
 # The window can't show bytes that aren't valid text, so saving would replace them.
 _lossytext(@nospecialize(x)) = x isa AbstractString && !isvalid(x)

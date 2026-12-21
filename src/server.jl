@@ -19,6 +19,7 @@ const ASSETS = normpath(joinpath(@__DIR__, "..", "assets"))
 
 const STATIC_FILES = Dict(
     "/app.js" => ("app.js", "text/javascript; charset=utf-8"),
+    "/pivot.js" => ("pivot.js", "text/javascript; charset=utf-8"),
     "/style.css" => ("style.css", "text/css; charset=utf-8"),
     "/vendor/ag-grid-community.min.js" => ("vendor/ag-grid-community.min.js", "text/javascript; charset=utf-8"),
 )
@@ -236,10 +237,29 @@ function _target(srv::ExplorerServer, msg)
     found === nothing && throw(VariableGone(name))
     path = get(msg, "path", nothing)
     path === nothing && (path = Any[])
-    return name, path, resolve_path(something(found), path)
+    return name, path, resolve_path(something(found), path; pivot = (x, step) -> _pivot(srv, x, step))
+end
+
+const MAX_CACHED_PIVOTS = 8
+
+# Pivot tables are cached until the next command, like the columns of tables. The cache
+# keeps `x`, so that no other table can get its `objectid`.
+function _pivot(srv::ExplorerServer, @nospecialize(x), step)
+    key = string("pivot|", objectid(x), "|", JSON.json(step))
+    cached = @lock srv.lock get(srv.tablecache, key, nothing)
+    cached === nothing || return cached[2]
+    p = pivot_step(x, step)
+    @lock srv.lock begin
+        # Every change of a layout makes another one.
+        old = filter(startswith("pivot|"), keys(srv.tablecache))
+        length(old) >= MAX_CACHED_PIVOTS && foreach(k -> delete!(srv.tablecache, k), old)
+        srv.tablecache[key] = (x, p)
+    end
+    return p
 end
 
 function _columns(srv::ExplorerServer, name, path, x)
+    x isa PivotOutput && return x
     key = string(name, "|", JSON.json(path), "|", objectid(x))
     cached = @lock srv.lock get(srv.tablecache, key, nothing)
     cached === nothing || return cached
@@ -343,6 +363,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
                 reply["index"] = rows[clamp(r0 + 1, 1, length(rows) + 1):clamp(r1, 0, length(rows))]
                 reply["total"] = length(rows)
             end
+            x isa PivotTable && (reply["ids"] = pivot_row_ids(x, r0, r1; rows))
         else
             throw(ArgumentError("`$name` is not shown as a grid"))
         end
@@ -361,6 +382,11 @@ function dispatch(srv::ExplorerServer, type::String, msg)
             return column_summary(ndims(x) == 2 ? view(x, :, axes(x, 2)[col+1]) : vec(x))
         end
         throw(ArgumentError("`$name` is not shown as a grid"))
+    elseif type == "pivot_items"
+        # The items of a `field` of a table, whose text contains `search`, to filter a pivot by.
+        name, path, x = _target(srv, msg)
+        viewkind(x) === :table || throw(ArgumentError("`$name` is not shown as a table"))
+        return pivot_items(_columns(srv, name, path, x), msg["field"], string(get(msg, "search", "")))
     elseif type == "export_info"
         name, path, x = _target(srv, msg)
         title = string(something(get(msg, "title", nothing), name))
