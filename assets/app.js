@@ -1,0 +1,569 @@
+'use strict';
+
+// ---------------------------------------------------------------------------
+// Connection to Julia
+
+const TOKEN = new URLSearchParams(location.search).get('token') || '';
+const COLUMN_PAGE = 100;   // columns per page for wide matrices and tables
+const BLOCK_SIZE = 100;    // rows per request
+
+let ws = null;
+let nextId = 1;
+const pending = new Map();
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws?token=${encodeURIComponent(TOKEN)}`);
+  ws.onopen = () => setStatus('');
+  ws.onmessage = (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+    handleMessage(msg);
+  };
+  ws.onclose = () => {
+    for (const p of pending.values()) p.reject(new Error('disconnected'));
+    pending.clear();
+    setStatus('Disconnected from Julia. Reconnecting…', true);
+    setTimeout(connect, 1500);
+  };
+}
+
+function request(type, body) {
+  return new Promise((resolve, reject) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      reject(new Error('not connected'));
+      return;
+    }
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, type, ...body }));
+  });
+}
+
+function handleMessage(msg) {
+  switch (msg.type) {
+    case 'reply': {
+      const p = pending.get(msg.id);
+      if (!p) return;
+      pending.delete(msg.id);
+      if (msg.ok) p.resolve(msg.data);
+      else {
+        const err = new Error(msg.error);
+        err.gone = !!msg.gone;
+        p.reject(err);
+      }
+      break;
+    }
+    case 'hello':
+      document.getElementById('module').textContent = `· ${msg.module}`;
+      setVariables(msg.vars);
+      for (const tab of tabs.values()) tab.markStale();
+      break;
+    case 'update':
+      applyUpdate(msg);
+      break;
+  }
+}
+
+function setStatus(text, bad = false) {
+  const el = document.getElementById('status');
+  el.textContent = text;
+  el.classList.toggle('bad', bad);
+}
+
+// ---------------------------------------------------------------------------
+// Grid theme, following the system's light or dark setting
+
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+const grids = new Set();
+
+function gridTheme() {
+  return agGrid.themeQuartz
+    .withPart(darkQuery.matches ? agGrid.colorSchemeDark : agGrid.colorSchemeLight)
+    .withParams({ fontSize: 13, headerFontSize: 13, spacing: 5, wrapperBorderRadius: 0, wrapperBorder: false });
+}
+
+darkQuery.addEventListener('change', () => {
+  for (const api of grids) if (!api.isDestroyed()) api.setGridOption('theme', gridTheme());
+});
+
+function createGrid(el, options) {
+  const api = agGrid.createGrid(el, { theme: gridTheme(), ...options });
+  grids.add(api);
+  return api;
+}
+
+function destroyGrid(api) {
+  if (!api) return;
+  grids.delete(api);
+  if (!api.isDestroyed()) api.destroy();
+}
+
+// Numbers are shown with 7 significant digits, in Julia's style (1.0, 1.0e9); the
+// tooltip has the full value.
+function formatNumber(v, isFloat) {
+  if (typeof v !== 'number') return v == null ? '' : String(v);
+  const a = Math.abs(v);
+  if (!isFloat && Number.isInteger(v)) return String(v);
+  if (a !== 0 && (a >= 1e7 || a < 1e-4)) {
+    const [mant, exp] = v.toExponential(6).split('e');
+    let m = mant.replace(/0+$/, '');
+    if (m.endsWith('.')) m += '0';
+    return `${m}e${exp.replace('+', '')}`;
+  }
+  if (Number.isInteger(v)) return v.toFixed(1);
+  return String(Number(v.toPrecision(7)));
+}
+
+function fullValue(v, isFloat) {
+  if (typeof v === 'number' && isFloat && Number.isInteger(v) && Math.abs(v) < 1e15) return v.toFixed(1);
+  return v == null ? '' : String(v);
+}
+
+// ---------------------------------------------------------------------------
+// Variable list
+
+const vars = new Map();
+let varApi = null;
+
+function initVariableList() {
+  varApi = createGrid(document.getElementById('vargrid'), {
+    columnDefs: [
+      { field: 'name', headerName: 'Name', sort: 'asc', comparator: (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }), cellClass: 'mono', width: 110, minWidth: 60 },
+      { field: 'preview', headerName: 'Value', flex: 3, minWidth: 120, cellClass: 'mono', tooltipField: 'preview' },
+      { field: 'size', headerName: 'Size', width: 100, minWidth: 60, cellClass: 'mono' },
+      { field: 'type', headerName: 'Type', flex: 2, minWidth: 90, cellClass: 'mono', tooltipField: 'type' },
+    ],
+    defaultColDef: { resizable: true, sortable: true },
+    getRowId: (p) => p.data.name,
+    rowSelection: { mode: 'singleRow', checkboxes: false, enableClickSelection: true },
+    onRowDoubleClicked: (e) => openTab(e.data.name, [], e.data.name),
+    onCellKeyDown: (e) => { if (e.event.key === 'Enter' && e.data) openTab(e.data.name, [], e.data.name); },
+    overlayNoRowsTemplate: '<span class="muted">No variables yet. Create one in the REPL.</span>',
+    tooltipShowDelay: 600,
+    animateRows: false,
+  });
+  document.getElementById('filter').addEventListener('input', (e) => {
+    varApi.setGridOption('quickFilterText', e.target.value);
+    updateCount();
+  });
+}
+
+function setVariables(list) {
+  vars.clear();
+  for (const v of list) vars.set(v.name, v);
+  varApi.setGridOption('rowData', list);
+  updateCount();
+  for (const tab of tabs.values()) if (!vars.has(tab.name)) tab.setGone(true);
+}
+
+function applyUpdate(msg) {
+  const add = [], update = [], remove = [];
+  for (const v of [...msg.added, ...msg.changed]) {
+    (vars.has(v.name) ? update : add).push(v);
+    vars.set(v.name, v);
+  }
+  for (const name of msg.removed) {
+    if (vars.has(name)) remove.push(vars.get(name));
+    vars.delete(name);
+  }
+  if (add.length || update.length || remove.length) {
+    varApi.applyTransaction({ add, update, remove });
+    const flash = update.map((v) => varApi.getRowNode(v.name)).filter(Boolean);
+    if (flash.length) varApi.flashCells({ rowNodes: flash, columns: ['preview', 'size', 'type'] });
+    updateCount();
+  }
+  const changed = new Set([...msg.added, ...msg.changed].map((v) => v.name));
+  const removed = new Set(msg.removed);
+  for (const tab of tabs.values()) {
+    if (removed.has(tab.name)) tab.setGone(true);
+    // After each command every open tab refreshes, because an in-place edit such as
+    // `v[1] = 99` changes the contents without changing the variable.
+    else if (msg.command || changed.has(tab.name)) tab.markStale();
+  }
+}
+
+function updateCount() {
+  const shown = varApi.getDisplayedRowCount();
+  const total = vars.size;
+  document.getElementById('count').textContent =
+    shown === total ? `${total} variable${total === 1 ? '' : 's'}` : `${shown} of ${total}`;
+}
+
+// ---------------------------------------------------------------------------
+// Tabs
+
+const tabs = new Map();
+let activeKey = null;
+
+function tabKey(name, path) { return name + '\u0000' + JSON.stringify(path); }
+
+function openTab(name, path, title) {
+  const key = tabKey(name, path);
+  let tab = tabs.get(key);
+  if (!tab) {
+    tab = new Tab(key, name, path, title);
+    tabs.set(key, tab);
+  }
+  activateTab(key);
+}
+
+function activateTab(key) {
+  activeKey = key;
+  for (const [k, tab] of tabs) tab.setActive(k === key);
+  document.getElementById('empty').style.display = tabs.size ? 'none' : '';
+  const tab = tabs.get(key);
+  if (tab) tab.button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function closeTab(key) {
+  const tab = tabs.get(key);
+  if (!tab) return;
+  const keys = [...tabs.keys()];
+  const i = keys.indexOf(key);
+  tab.destroy();
+  tabs.delete(key);
+  if (activeKey === key) {
+    const next = keys[i + 1] ?? keys[i - 1];
+    activeKey = null;
+    if (next && tabs.has(next)) activateTab(next);
+  }
+  document.getElementById('empty').style.display = tabs.size ? 'none' : '';
+}
+
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w' && activeKey) {
+    e.preventDefault();
+    closeTab(activeKey);
+  }
+});
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') node.className = v;
+    else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v);
+  }
+  for (const c of children) if (c != null) node.append(c);
+  return node;
+}
+
+class Tab {
+  constructor(key, name, path, title) {
+    this.key = key;
+    this.name = name;
+    this.path = path;
+    this.title = title;
+    this.active = false;
+    this.stale = false;
+    this.loading = false;
+    this.desc = null;
+    this.gridApi = null;
+    this.colStart = 0;
+    this.expanded = new Set();   // tree entries the user opened, kept across refreshes
+
+    this.button = el('button', { class: 'tab', role: 'tab', title },
+      el('span', { class: 'label' }, title),
+      el('span', { class: 'close', title: 'Close (Ctrl+W)', 'aria-label': 'Close tab' }, '×'));
+    this.button.addEventListener('click', (e) => {
+      if (e.target.classList.contains('close')) closeTab(key);
+      else activateTab(key);
+    });
+    this.button.addEventListener('auxclick', (e) => { if (e.button === 1) closeTab(key); });
+    document.getElementById('tabs').append(this.button);
+
+    this.nameEl = el('span', { class: 'name' }, title);
+    this.typeEl = el('span', { class: 'type' });
+    this.sizeEl = el('span', { class: 'muted' });
+    this.banner = el('div', { class: 'banner', hidden: '' }, `${name} no longer exists. Showing its last contents.`);
+    this.content = el('div', { class: 'content' });
+    this.body = el('div', { class: 'tabbody', role: 'tabpanel' },
+      el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl), this.banner, this.content);
+    document.getElementById('tabbodies').append(this.body);
+    this.load();
+  }
+
+  setActive(on) {
+    this.active = on;
+    this.button.classList.toggle('active', on);
+    this.button.setAttribute('aria-selected', on ? 'true' : 'false');
+    this.body.classList.toggle('active', on);
+    if (on && this.stale) this.load();
+  }
+
+  markStale() {
+    this.stale = true;
+    if (this.active) this.load();
+  }
+
+  setGone(gone) {
+    this.gone = gone;
+    this.button.classList.toggle('gone', gone);
+    this.banner.hidden = !gone;
+  }
+
+  async load() {
+    if (this.loading) { this.reloadAfter = true; return; }
+    this.loading = true;
+    this.stale = false;
+    try {
+      const d = await request('describe', { name: this.name, path: this.path });
+      this.setGone(false);
+      this.render(d);
+    } catch (err) {
+      if (err.gone) this.setGone(true);
+      else if (!this.desc) this.showError(err.message);
+      else if (err.message === 'not connected' || err.message === 'disconnected') this.stale = true;
+      else this.showError(err.message);
+    } finally {
+      this.loading = false;
+      if (this.reloadAfter) { this.reloadAfter = false; this.load(); }
+    }
+  }
+
+  render(d) {
+    const prev = this.desc;
+    // Nothing to redraw if only the version moved (for example after an in-place edit
+    // the text view can't see), unless it is a grid, whose rows may have changed.
+    if (prev && d.kind !== 'grid' && d.kind !== 'table' && sameDescription(prev, d)) {
+      this.desc = d;
+      return;
+    }
+    this.desc = d;
+    this.typeEl.textContent = d.type;
+    this.sizeEl.textContent = d.size;
+    const sameShape = prev && prev.kind === d.kind && (d.kind === 'grid' || d.kind === 'table') &&
+      prev.nrows === d.nrows && prev.ncols === d.ncols &&
+      JSON.stringify(prev.columns) === JSON.stringify(d.columns) && prev.rowfirst === d.rowfirst && prev.colfirst === d.colfirst;
+    if (sameShape && this.gridApi && !this.gridApi.isDestroyed()) {
+      this.gridApi.refreshInfiniteCache();
+      return;
+    }
+    const scroller = this.content.querySelector('.text, .tree');
+    const scroll = scroller && prev && prev.kind === d.kind ? [scroller.scrollTop, scroller.scrollLeft] : null;
+    this.clear();
+    if (d.kind === 'grid' || d.kind === 'table') this.renderGrid(d);
+    else if (d.kind === 'tree') this.renderTree(d);
+    else this.renderText(d);
+    if (scroll) {
+      const restore = () => {
+        const el2 = this.content.querySelector('.text, .tree');
+        if (el2) [el2.scrollTop, el2.scrollLeft] = scroll;
+      };
+      restore();
+      setTimeout(restore, 150);   // again once re-opened tree entries have loaded
+    }
+  }
+
+  clear() {
+    destroyGrid(this.gridApi);
+    this.gridApi = null;
+    this.content.replaceChildren();
+  }
+
+  showError(message) {
+    this.clear();
+    this.content.append(el('div', { class: 'error' }, message));
+  }
+
+  renderText(d) {
+    const pre = el('pre', { class: 'text', tabindex: '0' });
+    pre.textContent = d.text;
+    this.content.append(pre);
+    if (d.truncated) this.content.append(el('div', { class: 'banner' }, 'Too long to show in full: only the start is shown.'));
+  }
+
+  renderGrid(d) {
+    const isTable = d.kind === 'table';
+    const ncols = d.ncols;
+    if (this.colStart >= ncols) this.colStart = Math.max(0, Math.floor((ncols - 1) / COLUMN_PAGE) * COLUMN_PAGE);
+    const c0 = this.colStart;
+    const c1 = Math.min(ncols, c0 + COLUMN_PAGE);
+
+    if (ncols > COLUMN_PAGE) this.content.append(this.columnPager(d, c0, c1));
+
+    const rowfirst = isTable ? 1 : d.rowfirst;
+    const columnDefs = [{
+      headerName: '', field: '_r', pinned: 'left', width: 64, minWidth: 40,
+      cellClass: 'rowhead', sortable: false, resizable: true, suppressMovable: true,
+    }];
+    for (let j = c0; j < c1; j++) {
+      const col = isTable ? d.columns[j] : null;
+      const numeric = isTable ? col.numeric : d.numeric;
+      const isFloat = isTable ? col.float : d.float;
+      columnDefs.push({
+        headerName: isTable ? col.name : String(d.colfirst + j),
+        headerTooltip: isTable ? `${col.name} :: ${col.eltype}` : `column ${d.colfirst + j} :: ${d.eltype}`,
+        field: 'c' + j,
+        type: numeric ? 'rightAligned' : undefined,
+        cellClass: numeric ? ['mono', 'ag-right-aligned-cell'] : undefined,
+        width: isTable ? 140 : 110,
+        valueFormatter: (p) => formatNumber(p.value, isFloat),
+        tooltipValueGetter: (p) => fullValue(p.value, isFloat),
+      });
+    }
+
+    const name = this.name, path = this.path;
+    const datasource = {
+      getRows: (params) => {
+        request('slice', { name, path, r0: params.startRow, r1: params.endRow, c0, c1 })
+          .then((res) => {
+            const rows = res.rows.map((r, k) => {
+              const o = { _r: rowfirst + params.startRow + k };
+              for (let m = 0; m < r.length; m++) o['c' + (c0 + m)] = r[m];
+              return o;
+            });
+            params.successCallback(rows, this.desc ? this.desc.nrows : d.nrows);
+          })
+          .catch(() => params.failCallback());
+      },
+    };
+
+    const host = el('div', { class: 'grid' });
+    this.content.append(host);
+    this.gridApi = createGrid(host, {
+      columnDefs,
+      defaultColDef: { resizable: true, sortable: false, minWidth: 50 },
+      rowModelType: 'infinite',
+      cacheBlockSize: BLOCK_SIZE,
+      maxBlocksInCache: 200,
+      infiniteInitialRowCount: Math.min(d.nrows, BLOCK_SIZE),
+      datasource,
+      enableCellTextSelection: true,
+      suppressFieldDotNotation: true,
+      tooltipShowDelay: 400,
+      overlayNoRowsTemplate: '<span class="muted">Empty</span>',
+    });
+  }
+
+  columnPager(d, c0, c1) {
+    const ncols = d.ncols;
+    const label = (j) => (d.kind === 'table' ? j + 1 : d.colfirst + j);
+    const go = (start) => {
+      this.colStart = Math.max(0, Math.min(start, Math.floor((ncols - 1) / COLUMN_PAGE) * COLUMN_PAGE));
+      this.clear();
+      this.renderGrid(this.desc);
+    };
+    const input = el('input', { type: 'number', min: '1', max: String(ncols), 'aria-label': 'Go to column', placeholder: 'column' });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        const j = parseInt(input.value, 10);
+        if (!Number.isNaN(j)) go(Math.floor((j - (d.kind === 'table' ? 1 : d.colfirst)) / COLUMN_PAGE) * COLUMN_PAGE);
+      }
+    });
+    const prev = el('button', { title: 'Previous columns', onclick: () => go(c0 - COLUMN_PAGE) }, '◀');
+    const next = el('button', { title: 'Next columns', onclick: () => go(c0 + COLUMN_PAGE) }, '▶');
+    if (c0 === 0) prev.disabled = true;
+    if (c1 >= ncols) next.disabled = true;
+    return el('div', { class: 'colpager' }, prev, next,
+      el('span', {}, `Columns ${label(c0)}–${label(c1 - 1)} of ${ncols}`), input);
+  }
+
+  renderTree(d) {
+    if (d.text) {
+      const details = el('details', { class: 'repr' }, el('summary', {}, 'Printed value'));
+      const pre = el('pre');
+      pre.textContent = d.text;
+      details.append(pre);
+      this.content.append(details);
+    }
+    const tree = el('div', { class: 'tree', role: 'tree' });
+    tree.append(this.treeList(d, this.path, this.title));
+    this.content.append(tree);
+  }
+
+  treeList(d, path, title) {
+    const ul = el('ul', { role: 'group' });
+    for (const child of d.children) ul.append(this.treeNode(child, path, title));
+    if (d.total > d.children.length) {
+      ul.append(el('li', { class: 'more' }, `… and ${d.total - d.children.length} more`));
+    }
+    return ul;
+  }
+
+  treeNode(child, parentPath, parentTitle) {
+    const li = el('li', { role: 'treeitem' });
+    const path = child.step ? [...parentPath, child.step] : null;
+    const title = child.step ? childTitle(parentTitle, child) : parentTitle;
+    const twisty = el('span', { class: 'twisty' }, child.expandable ? '▸' : '');
+    const row = el('div', { class: 'node', title: path ? 'Double-click to open in a tab' : '' },
+      twisty,
+      el('span', { class: 'key' }, child.label),
+      el('span', { class: 'val' }, el('span', { class: 't' }, child.type + (child.size ? ` (${child.size})` : '')), child.preview));
+    li.append(row);
+    let expanded = false, sub = null;
+    const pathKey = path ? JSON.stringify(path) : null;
+    const toggle = async () => {
+      if (!child.expandable || !path) return;
+      expanded = !expanded;
+      twisty.textContent = expanded ? '▾' : '▸';
+      li.setAttribute('aria-expanded', String(expanded));
+      if (expanded) this.expanded.add(pathKey);
+      else this.expanded.delete(pathKey);
+      if (!expanded) { if (sub) sub.remove(); sub = null; return; }
+      try {
+        const data = await request('children', { name: this.name, path });
+        if (!expanded) return;
+        sub = this.treeList(data, path, title);
+        li.append(sub);
+      } catch (err) {
+        sub = el('div', { class: 'error' }, err.message);
+        li.append(sub);
+      }
+    };
+    twisty.addEventListener('click', toggle);
+    row.addEventListener('dblclick', () => { if (path) openTab(this.name, path, title); });
+    if (pathKey && child.expandable && this.expanded.has(pathKey)) {
+      this.expanded.delete(pathKey);   // toggle() adds it back
+      toggle();
+    }
+    return li;
+  }
+
+  destroy() {
+    this.clear();
+    this.button.remove();
+    this.body.remove();
+  }
+}
+
+function sameDescription(a, b) {
+  const strip = (d) => JSON.stringify({ ...d, version: 0 });
+  return strip(a) === strip(b);
+}
+
+function childTitle(parentTitle, child) {
+  if (child.step.f !== undefined) return `${parentTitle}.${child.label}`;
+  if (child.step.k !== undefined) return `${parentTitle}[${child.label}]`;
+  return /^\d+$/.test(child.label) ? `${parentTitle}[${child.label}]` : `${parentTitle}.${child.label}`;
+}
+
+// ---------------------------------------------------------------------------
+// Resizing the workspace pane
+
+(function initSplitter() {
+  const splitter = document.getElementById('splitter');
+  const pane = document.getElementById('workspace');
+  let startX = 0, startW = 0;
+  const move = (e) => { pane.style.width = `${Math.max(240, startW + e.clientX - startX)}px`; };
+  const up = () => {
+    splitter.classList.remove('dragging');
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+  };
+  splitter.addEventListener('pointerdown', (e) => {
+    startX = e.clientX;
+    startW = pane.getBoundingClientRect().width;
+    splitter.classList.add('dragging');
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
+  splitter.addEventListener('keydown', (e) => {
+    const w = pane.getBoundingClientRect().width;
+    if (e.key === 'ArrowLeft') pane.style.width = `${Math.max(240, w - 20)}px`;
+    if (e.key === 'ArrowRight') pane.style.width = `${w + 20}px`;
+  });
+})();
+
+initVariableList();
+connect();

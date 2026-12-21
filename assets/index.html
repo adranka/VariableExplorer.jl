@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>Variable Explorer</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/ag-grid-community.min.js"></script>
+</head>
+<body>
+<main id="layout">
+  <section id="workspace" aria-label="Workspace">
+    <header class="pane-header">
+      <h1>Workspace <span id="module" class="muted"></span></h1>
+      <span id="status" class="status" role="status"></span>
+    </header>
+    <div class="toolbar">
+      <input id="filter" type="search" placeholder="Filter variables" aria-label="Filter variables" spellcheck="false">
+      <span id="count" class="muted"></span>
+    </div>
+    <div id="vargrid" class="grid"></div>
+  </section>
+  <div id="splitter" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize workspace"></div>
+  <section id="detail" aria-label="Variable contents">
+    <nav id="tabs" role="tablist"></nav>
+    <div id="tabbodies">
+      <div id="empty" class="empty">
+        <p>Double-click a variable to see all of it.</p>
+        <p class="muted">The list updates after every REPL command.</p>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

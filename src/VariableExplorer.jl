@@ -1,5 +1,193 @@
+"""
+    VariableExplorer
+
+A Matlab-style variable explorer for the Julia REPL. Run `variable_explorer()` to open
+a window that lists the variables in `Main` and updates as you work. Double-click a
+variable to see all of it in a tab.
+"""
 module VariableExplorer
 
-# Write your package code here.
+import Electron
+import HTTP
+import JSON
+import Random
+import REPL
+import Tables
+
+export variable_explorer, close_variable_explorer
+
+include("viewers.jl")
+include("tracker.jl")
+include("server.jl")
+
+mutable struct Explorer
+    mod::Module
+    tracker::Tracker
+    server::ExplorerServer
+    app::Union{Nothing,Electron.Application}
+    window::Union{Nothing,Electron.Window}
+end
+
+const EXPLORER = Ref{Union{Nothing,Explorer}}(nothing)
+const EXPLORER_LOCK = ReentrantLock()
+const THREAD_HINT_SHOWN = Ref(false)
+
+"""
+    variable_explorer(mod::Module = Main; browser = false, poll_interval = 0.5)
+
+Open the variable explorer window for the variables in `mod`.
+
+The window lists each variable's name, type, size and a preview, and updates after
+every REPL command. Double-click a variable to open a tab with all of it: text for
+strings, a grid for vectors and matrices, a table for DataFrames and other tables,
+and a tree of fields for structs and dictionaries.
+
+The window is an Electron window. With `browser = true`, or if Electron can't start,
+the explorer opens in your web browser instead.
+
+Calling it again brings the window back if it was closed. `close_variable_explorer()`
+stops it.
+"""
+function variable_explorer(mod::Module = Main; browser::Bool = false, poll_interval::Real = 0.5)
+    ex = @lock EXPLORER_LOCK begin
+        ex = EXPLORER[]
+        if ex !== nothing && ex.mod !== mod
+            _shutdown!(ex)
+            ex = nothing
+        end
+        if ex === nothing
+            ex = _start_explorer(mod, poll_interval)
+            EXPLORER[] = ex
+        end
+        ex
+    end
+    _thread_hint()
+    browser ? open_in_browser(server_url(ex.server)) : _open_window!(ex)
+    return nothing
+end
+
+"""
+    close_variable_explorer()
+
+Close the window and stop tracking variables.
+"""
+function close_variable_explorer()
+    @lock EXPLORER_LOCK begin
+        ex = EXPLORER[]
+        ex === nothing && return nothing
+        _shutdown!(ex)
+        EXPLORER[] = nothing
+    end
+    return nothing
+end
+
+"""
+    explorer_url() -> Union{String,Nothing}
+
+The address of the running explorer, to open it in another browser. It contains the
+access token, so don't share it.
+"""
+explorer_url() = (ex = EXPLORER[]; ex === nothing ? nothing : server_url(ex.server))
+
+function _start_explorer(mod::Module, poll_interval::Real)
+    tracker = Tracker(mod)
+    server = start_server(tracker)
+    tracker.onchange = (a, c, r, cmd) -> on_tracker_change(server, a, c, r, cmd)
+    tracker.isactive = () -> hasclients(server)
+    start!(tracker; poll_interval)
+    return Explorer(mod, tracker, server, nothing, nothing)
+end
+
+function _shutdown!(ex::Explorer)
+    stop!(ex.tracker)
+    if ex.app !== nothing && isopen(ex.app)
+        try
+            close(ex.app)
+        catch
+        end
+    end
+    ex.app = nothing
+    ex.window = nothing
+    stop_server(ex.server)
+    return
+end
+
+const WINDOW_OPTIONS = Dict{String,Any}(
+    "title" => "Variable Explorer",
+    "width" => 1200,
+    "height" => 750,
+    "autoHideMenuBar" => true,
+    "webPreferences" => Dict{String,Any}(
+        # The page is plain web content; it needs no access to Node.
+        "nodeIntegration" => false,
+        "contextIsolation" => true,
+    ),
+)
+
+# Electron.jl's main process quits when its connection to Julia ends. If Julia exits or
+# is killed first, a write on that connection can throw and show an error dialog that
+# keeps Electron open. So also quit when the Julia process is gone, and keep such errors
+# out of dialogs.
+const ELECTRON_WATCHDOG = """
+(() => {
+  if (global.__variableExplorerWatchdog) return true;
+  global.__variableExplorerWatchdog = true;
+  const juliaPid = JULIA_PID;
+  process.on('uncaughtException', (err) => { if (!err || err.code !== 'EPIPE') console.error('VariableExplorer:', err); });
+  setInterval(() => {
+    try { process.kill(juliaPid, 0); } catch (e) { electron.app.exit(0); }
+  }, 1000);
+  return true;
+})()
+"""
+
+function _open_window!(ex::Explorer)
+    url = server_url(ex.server)
+    try
+        if ex.window !== nothing && isopen(ex.window)
+            run(ex.app, "(() => { const w = electron.BrowserWindow.fromId($(ex.window.id)); if (w.isMinimized()) w.restore(); w.show(); w.focus(); })()")
+            return
+        end
+        if ex.app === nothing || !isopen(ex.app)
+            # Electron inherits Julia's stderr when it starts and writes font, GPU and
+            # other warnings to it, which would land in the REPL. Give it devnull.
+            ex.app = redirect_stderr(() -> Electron.Application(), devnull)
+            run(ex.app, replace(ELECTRON_WATCHDOG, "JULIA_PID" => string(getpid())))
+        end
+        ex.window = Electron.Window(ex.app, Electron.URI(url); options = WINDOW_OPTIONS)
+    catch err
+        @warn "VariableExplorer: couldn't open an Electron window, so opening your browser instead." exception = err
+        open_in_browser(url)
+    end
+    return
+end
+
+"Open `url` in the default web browser."
+function open_in_browser(url::AbstractString)
+    cmd = if Sys.isapple()
+        `open $url`
+    elseif Sys.iswindows()
+        `cmd /c start "" $url`
+    else
+        `xdg-open $url`
+    end
+    try
+        run(pipeline(cmd; stdout = devnull, stderr = devnull); wait = false)
+    catch
+        @info "VariableExplorer: open this address in your browser: $url"
+    end
+    return
+end
+
+# With a single interactive thread, the REPL and the server share it, so the window
+# can't answer while a command runs.
+function _thread_hint()
+    THREAD_HINT_SHOWN[] && return
+    THREAD_HINT_SHOWN[] = true
+    if Threads.nthreads(:interactive) < 2
+        @info "VariableExplorer: the window pauses while a command runs. To keep it responsive, start Julia with `julia --threads=auto,2`."
+    end
+    return
+end
 
 end
