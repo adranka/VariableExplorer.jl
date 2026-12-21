@@ -288,6 +288,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         d["editable"] = !srv.readonly && editable(srv.tracker.mod, name, path, x)
         if d["editable"] && d["kind"] == "text"
             d["edittext"] = edit_text(x)
+            d["example"] = x isa SCALAR_TYPES ? "Type a value, such as 2.5, :name or missing." : "Type a value, such as $(edit_text(x))."
             d["editkind"] = x isa AbstractString ? "string" : "line"
         end
         return d

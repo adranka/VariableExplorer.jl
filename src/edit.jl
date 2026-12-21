@@ -5,7 +5,8 @@
 # is rebound, as if you had typed `x = …` in the REPL.
 #
 # What the user types is parsed as a literal (`2.5`, `missing`, `:sym`, `"text"`) and
-# never evaluated, so the window can't run code.
+# never evaluated, so the window can't run code. Types with a `tryparse` method, such as
+# `Date`, are read with that.
 
 struct EditError <: Exception
     msg::String
@@ -25,7 +26,7 @@ function editable(mod::Module, name::AbstractString, path, @nospecialize(x))
     kind === :grid && return !(x isa AbstractRange)
     kind === :table && return _columnar(x)
     if kind === :text
-        return isempty(path) && x isa SCALAR_TYPES && !_lossytext(x) && !isconst(mod, Symbol(name))
+        return isempty(path) && (x isa SCALAR_TYPES || _istextual(x)) && !_lossytext(x) && !isconst(mod, Symbol(name))
     end
     return false
 end
@@ -38,7 +39,7 @@ _columnar(@nospecialize(x)) = !(x isa AbstractVector) && (x isa NamedTuple || Ta
 _lossytext(@nospecialize(x)) = x isa AbstractString && !isvalid(x)
 
 "The text an editor starts with for a scalar variable."
-edit_text(@nospecialize(x)) = x isa AbstractString ? String(x) : repr(x)
+edit_text(@nospecialize(x)) = x isa AbstractString ? String(x) : x isa SCALAR_TYPES ? repr(x) : string(x)
 
 # ---------------------------------------------------------------------------
 # Parsing what was typed
@@ -47,8 +48,8 @@ edit_text(@nospecialize(x)) = x isa AbstractString ? String(x) : repr(x)
     parse_value(T, s) -> value
 
 Turn the text `s` into a value that can be stored where values of type `T` go. Text for
-a string column is taken as typed, without quotes; anything else is parsed as a
-literal. Throws an `EditError` when `s` isn't a value of type `T`.
+a string column is taken as typed, without quotes; types with a `tryparse` method, such as
+`Date`, are read with it; anything else is parsed as a literal. Throws an `EditError` when `s` isn't a value of type `T`.
 """
 function parse_value(::Type{T}, s::AbstractString) where {T}
     t = strip(s)
@@ -61,13 +62,14 @@ function parse_value(::Type{T}, s::AbstractString) where {T}
         return _convert(T, first(s), t)
     elseif S <: Symbol
         return Symbol(startswith(t, ':') ? t[nextind(t, 1):end] : t)
-    elseif S <: Number && isconcretetype(S)
+    elseif isconcretetype(S) && _hastryparse(S)
         v = try
             tryparse(S, t)
         catch
             nothing
         end
         v === nothing || return v
+        S <: Union{Number,AbstractChar} || throw(EditError("`$t` isn't a valid $(_typename(S))$(_example(S))"))
     end
     v = _literal(t)
     if v === _NOT_LITERAL
@@ -77,6 +79,12 @@ function parse_value(::Type{T}, s::AbstractString) where {T}
     end
     return _convert(T, v, t)
 end
+
+# How to type a date or time, whose format isn't obvious.
+_example(::Type) = ""
+_example(::Type{Date}) = ". Type it like 2024-01-31."
+_example(::Type{Time}) = ". Type it like 13:45:00."
+_example(::Type{DateTime}) = ". Type it like 2024-01-31T13:45:00."
 
 _typename(::Type{T}) where {T} = sprint(show, T; context = :compact => true)
 
@@ -134,8 +142,18 @@ Set the cell at position `row` (counted from 1, in the original order) and colum
 """
 function set_cell!(@nospecialize(x), row::Integer, col::Integer, text::AbstractString)
     a, idx = _cell_location(x, row, col)
-    _store!(a, parse_value(eltype(a), text), idx)
+    _store!(a, parse_value(_edittype(a, idx), text), idx)
     return a[idx...]
+end
+
+# The type to read a new value as. A cell of a column that can hold any value keeps its type
+# if that has a `tryparse` method: a `Date` must not turn into a string.
+function _edittype(a, idx)
+    T = eltype(a)
+    isconcretetype(_plaintype(T)) && return T
+    isassigned(a, idx...) || return T
+    v = a[idx...]
+    v isa SCALAR_TYPES || !_hastryparse(typeof(v)) ? T : Union{typeof(v),typeintersect(T, Union{Missing,Nothing})}
 end
 
 """
@@ -197,7 +215,7 @@ function set_variable!(mod::Module, name::AbstractString, @nospecialize(x), text
     isconst(mod, sym) && throw(EditError("`$name` is a constant"))
     v = if x isa AbstractString
         String(text)
-    elseif x isa Union{Symbol,AbstractChar}
+    elseif x isa Union{Symbol,AbstractChar} || !(x isa SCALAR_TYPES)
         parse_value(typeof(x), text)
     elseif x isa Number
         try

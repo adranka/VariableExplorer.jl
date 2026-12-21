@@ -67,13 +67,16 @@ format lasts until you close the tab.
 
 Double-click a cell of a vector, matrix or table, or start typing on it, then press
 Enter. The cell is changed in place, so every other reference to the same array or
-DataFrame sees the change. For a number, string, symbol or character variable, click
+DataFrame sees the change. For a variable that holds a single value, such as a number,
+string, symbol, character or date, click
 **Edit** on its tab (or double-click the value); the variable is then rebound, as if you
 had typed `x = …` in the REPL.
 
 - What you type is read as a literal: `2.5`, `-1e3`, `1//2`, `missing`, `:name`, `'c'`.
   It is never evaluated, so the window can't run code. In a string column, text is
   stored as typed, without quotes.
+- Dates, times, UUIDs, version numbers and other types with a `tryparse` method are typed
+  as they are shown: `2024-01-31`, `2024-01-31T13:45:00`, `13:45:00`.
 - A value keeps its column's type: `2` typed into a `Vector{Float64}` is stored as
   `2.0`, and `2.5` typed into a `Vector{Int}` is refused. A number variable keeps its
   type when the new value fits it, and otherwise takes the type of what you typed.

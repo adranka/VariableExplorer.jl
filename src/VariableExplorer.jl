@@ -13,6 +13,7 @@ import JSON
 import Random
 import REPL
 import Tables
+using Dates: Date, DateTime, Time
 
 export variable_explorer, close_variable_explorer
 
@@ -45,8 +46,8 @@ every REPL command. Double-click a variable to open a tab with all of it: text f
 strings, a grid for vectors and matrices, a table for DataFrames and other tables,
 and a tree of fields for structs and dictionaries.
 
-Cells of vectors, matrices and tables can be edited in place, and number, string,
-symbol and character variables changed. With `readonly = true` nothing can be edited.
+Cells of arrays and tables can be edited in place, and variables that hold a number,
+string, symbol, character, date or other value that can be read from text changed. With `readonly = true` nothing can be edited.
 
 The window is an Electron window. With `browser = true`, or if Electron can't start,
 the explorer opens in your web browser instead.

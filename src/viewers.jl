@@ -27,9 +27,20 @@ function viewkind(x)
     x isa AbstractSet && return :tree
     _istable(x) && !_isragged(x) && return :table
     x isa Union{AbstractDict,NamedTuple,Tuple,Pair} && return :tree
+    _istextual(x) && return :text
     T = typeof(x)
     isstructtype(T) && fieldcount(T) > 0 && return :tree
     return :text
+end
+
+# Types such as `Date`, `UUID` and `VersionNumber`, whose values can be read from text.
+_hastryparse(::Type{T}) where {T} = hasmethod(tryparse, Tuple{Type{T},String})
+
+# Whether `string(x)` says all there is to know about `x`, so that it can stand for it.
+_istextual(@nospecialize(x)) = _hastryparse(typeof(x)) && try
+    isequal(tryparse(typeof(x), string(x)), x)
+catch
+    false
 end
 
 _istable(x) = try
@@ -231,7 +242,11 @@ function cellvalue(@nospecialize(v))
         return "nothing"
     end
     s = try
-        sprint(show, v; context = (:compact => true, :limit => true))
+        if _hastryparse(typeof(v))
+            string(v)       # 2024-01-31 rather than Date("2024-01-31"), and easier to edit
+        else
+            sprint(show, v; context = (:compact => true, :limit => true))
+        end
     catch
         "<error>"
     end

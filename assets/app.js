@@ -565,7 +565,7 @@ class Tab {
     const bar = el('div', { class: 'editbar' },
       el('button', { class: 'primary', onclick: save }, 'Save'),
       el('button', { onclick: done }, 'Cancel'),
-      el('span', { class: 'muted' }, multiline ? `${hint}. The text is saved as typed, without quotes.` : `${hint}. Type a value, such as 2.5, :name or missing.`));
+      el('span', { class: 'muted' }, multiline ? `${hint}. The text is saved as typed, without quotes.` : `${hint}. ${d.example}`));
     this.clear();
     this.content.append(bar, input);
     input.focus();

@@ -1,5 +1,6 @@
 using VariableExplorer
 using Test
+using Dates
 
 const VE = VariableExplorer
 const HTTP = VE.HTTP
@@ -476,6 +477,39 @@ end
     finally
         VE.stop_server(srv)
     end
+end
+
+@testset "editing types with tryparse" begin
+    uuid = Base.UUID(1)
+    for (x, text, new) in ((Date(2024, 1, 2), "2024-02-29", Date(2024, 2, 29)),
+                           (DateTime(2024, 1, 2, 3, 4, 5, 6), "2024-01-31T13:45:00", DateTime(2024, 1, 31, 13, 45)),
+                           (Time(1, 2, 3), "13:45:00", Time(13, 45)),
+                           (v"1.2.3-rc1", "2.0.0", v"2.0.0"),
+                           (uuid, string(Base.UUID(2)), Base.UUID(2)))
+        T = typeof(x)
+        @test VE.viewkind(x) === :text
+        @test VE.cellvalue(x) == string(x) == VE.edit_text(x)
+        @test VE.parse_value(T, VE.edit_text(x)) == x             # unchanged text, same value
+        @test VE.parse_value(Union{Missing,T}, "missing") === missing
+        @test_throws VE.EditError VE.parse_value(T, "nonsense!")
+        for col in (T[x], Union{Missing,T}[x], Any[x], Union{T,Int}[x])
+            @test VE.set_cell!(col, 1, 0, text) == new && col[1] isa T
+            @test_throws VE.EditError VE.set_cell!(col, 1, 0, "nonsense!")
+        end
+        m = Module(:TryparseTest)
+        Core.eval(m, :(x = $x; const C = $x; nested = (a = $x,)))
+        # In a loop, only the latest world sees the globals just made, as in the server.
+        latest = Base.invokelatest
+        @test latest(VE.editable, m, "x", [], x) && !latest(VE.editable, m, "C", [], x)
+        @test latest(VE.set_variable!, m, "x", x, text) == new && latest(getglobal, m, :x) == new
+        @test_throws VE.EditError latest(VE.set_variable!, m, "x", new, "nonsense!")
+    end
+    @test_throws "like 2024-01-31T13:45:00" VE.parse_value(DateTime, "31/01/2024")
+    @test VE.set_cell!(Any[Date(2024)], 1, 0, "missing") === missing
+    @test VE.set_cell!(Any[1], 1, 0, "2024-01-01") == "2024-01-01"    # not a date before
+    t = (d = [Date(2024, 1, 2), Date(2023, 5, 6)],)
+    @test VE.table_rows(t, [], [Dict("col" => 0, "model" => Dict("type" => "startsWith", "filter" => "2023"))]) == [2]
+    @test VE.viewkind(Point(1, 2, String[])) === :tree             # no tryparse
 end
 
 @testset "slices of arrays with more dimensions" begin
