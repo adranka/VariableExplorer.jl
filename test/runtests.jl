@@ -98,6 +98,69 @@ end
     @test VE.table_slice(cols, 0, 2, 1, 2) == [[2.5], [3.5]]
 end
 
+@testset "sorting and filtering tables" begin
+    t = (n = [3, 1, missing, 2, 1], s = ["c", "A", "b", "", "a"], v = Any[1, "x", 2.5, :y, nothing])
+    rows(sortspec, filterspec = []) = VE.table_rows(t, sortspec, filterspec)
+    asc(j) = Dict("col" => j, "desc" => false)
+    desc(j) = Dict("col" => j, "desc" => true)
+    @test rows([]) === nothing
+    @test rows([asc(0)]) == [2, 5, 4, 1, 3]          # stable, missing last
+    @test rows([desc(0)]) == [1, 4, 2, 5, 3]         # missing still last
+    @test rows([asc(0), desc(1)]) == [5, 2, 4, 1, 3] # ties on n broken by s, descending
+    @test rows([asc(1)]) == [4, 2, 5, 3, 1]          # "", "A", "a", "b", "c"
+    @test rows([asc(2)]) isa Vector{Int}             # mixed types fall back to text
+
+    f(j, m) = Dict("col" => j, "model" => m)
+    num(type, a, b = nothing) = Dict("filterType" => "number", "type" => type, "filter" => a, "filterTo" => b)
+    txt(type, a = nothing) = Dict("filterType" => "text", "type" => type, "filter" => a)
+    @test rows([], [f(0, num("greaterThan", 1))]) == [1, 4]
+    @test rows([], [f(0, num("inRange", 3, 2))]) == [1, 4]  # inclusive, either order
+    @test rows([], [f(0, num("notEqual", 1))]) == [1, 4]    # missing matches no comparison
+    @test rows([], [f(0, num("blank", nothing))]) == [3]
+    @test rows([], [f(0, num("equals", nothing))]) == 1:5   # nothing typed yet
+    @test rows([], [f(1, txt("contains", "A"))]) == [2, 5]  # case is ignored
+    @test rows([], [f(1, txt("blank"))]) == [4]
+    @test rows([], [f(1, txt("notBlank"))]) == [1, 2, 3, 5]
+    @test rows([], [f(2, txt("startsWith", ":"))]) == [4]   # matches the shown text
+    either = Dict("filterType" => "text", "operator" => "OR", "conditions" => [txt("equals", "c"), txt("equals", "b")])
+    @test rows([], [f(1, either)]) == [1, 3]
+    @test rows([desc(1)], [f(1, either)]) == [1, 3]
+    @test rows([asc(1)], [f(0, num("lessThan", 3))]) == [4, 2, 5]
+    @test_throws ArgumentError rows([asc(7)])
+
+    cols = VE.Tables.columns(t)
+    @test VE.table_slice(cols, 0, 2, 0, 2; rows = [4, 2]) == [[2, ""], [1, "A"]]
+    @test VE.table_slice(cols, 1, 9, 1, 2; rows = [4, 2]) == [["A"]]
+end
+
+@testset "copy and export" begin
+    tsv(x) = (io = IOBuffer(); VE.write_delimited(io, x, '\t'); String(take!(io)))
+    csv(x; kw...) = (io = IOBuffer(); VE.write_delimited(io, x, ','; kw...); String(take!(io)))
+    @test tsv([1, 2]) == "1\n2\n"
+    @test tsv([1.5 2; 3 4]) == "1.5\t2.0\n3.0\t4.0\n"
+    @test csv([0.1 + 0.2, 1e300]) == "0.30000000000000004\n1.0e300\n"   # full precision
+    @test csv(["a,b", "say \"hi\"", "two\nlines", missing, nothing]) == "\"a,b\"\n\"say \"\"hi\"\"\"\n\"two\nlines\"\n\n\n"
+    @test tsv(["a,b", "say \"hi\"", "\"lead", "tab\there"]) == "a,b\nsay \"hi\"\n\"\"\"lead\"\n\"tab\there\"\n"
+    t = (a = [1, 2, 3], b = ["x", "y", "z"])
+    @test csv(t) == "a,b\n1,x\n2,y\n3,z\n"
+    @test csv(t; rows = [3, 1]) == "a,b\n3,z\n1,x\n"
+    @test csv([(a = 1, b = :s)]) == "a,b\n1,s\n"
+    @test csv(Vector{Any}(undef, 1)) == "#undef\n"
+
+    txt(x) = (io = IOBuffer(); VE.write_text(io, x); String(take!(io)))
+    @test txt("raw\ntext") == "raw\ntext"
+    big = rand(3, 3, 300)
+    @test !occursin("⋮", txt(big))                    # printed in full
+    @test VE.istabular([1, 2]) && VE.istabular(t) && !VE.istabular(big) && !VE.istabular("s")
+
+    @test VE.export_filename("df", t) == "df.csv"
+    @test VE.export_filename("d[\"k\"]", "s") == "d_k.txt"
+    @test VE.export_filename("p.inner", [1]) == "p.inner.csv"
+    @test VE.export_filename("α", 1) == "α.txt"
+    @test VE.export_filename("[]", 1) == "variable.txt"
+    @test VE._content_disposition("α.csv") == "attachment; filename=\"_.csv\"; filename*=UTF-8''%CE%B1.csv"
+end
+
 @testset "trees" begin
     p = Point(1, 2, ["a"])
     c = VE.children(p)
@@ -248,6 +311,31 @@ end
             @test !r["ok"] && occursin("not supported", r["error"])
             r = ask(9, Dict("type" => "bogus"))
             @test !r["ok"]
+
+            # Sorted and filtered table slices carry the original row numbers.
+            view = Dict("sort" => [Dict("col" => 0, "desc" => true)],
+                "filter" => [Dict("col" => 1, "model" => Dict("filterType" => "text", "type" => "notEqual", "filter" => "zz"))])
+            r = ask(10, merge(Dict("type" => "slice", "name" => "tbl", "r0" => 0, "r1" => 10, "c0" => 0, "c1" => 2), view))
+            @test r["data"]["rows"] == [[2, "y"], [1, "x"]]
+            @test r["data"]["index"] == [2, 1] && r["data"]["total"] == 2
+            r = ask(11, Dict("type" => "export_info", "name" => "tbl", "title" => "tbl"))
+            @test r["data"]["filename"] == "tbl.csv" && r["data"]["dir"] == pwd()
+
+            data(q) = HTTP.get("$base/data?" * HTTP.escapeuri(merge(Dict("token" => srv.token), q)); status_exception = false)
+            r = data(Dict("name" => "M"))
+            @test r.status == 200 && startswith(String(r.body), "1.0\t4.0\t7.0\t10.0\n")
+            r = data(Dict("name" => "tbl", "sort" => JSON.json(view["sort"])))
+            @test String(r.body) == "a\tb\n2\ty\n1\tx\n"
+            r = data(Dict("name" => "s"))
+            @test String(r.body) == "hello"
+            r = data(Dict("name" => "tbl", "mode" => "export", "title" => "tbl"))
+            @test String(r.body) == "a,b\n1,x\n2,y\n"
+            @test occursin("filename=\"tbl.csv\"", HTTP.header(r, "Content-Disposition"))
+            r = data(Dict("name" => "p", "path" => JSON.json([Dict("i" => 1), Dict("k" => 1)]), "mode" => "export", "title" => "p.inner[:k]"))
+            @test String(r.body) == "1\n2\n3\n" && occursin("p.inner_k.csv", HTTP.header(r, "Content-Disposition"))
+            @test data(Dict("name" => "gone")).status == 404
+            @test data(Dict("name" => "M", "path" => "not json")).status == 400
+            @test HTTP.get("$base/data?name=M&token=wrong"; status_exception = false).status == 403
 
             # Changes are pushed to the window.
             Core.eval(m, :(newvar = 1))

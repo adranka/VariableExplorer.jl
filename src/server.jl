@@ -7,6 +7,9 @@
 # and a `path` to a value inside it; each gets a reply with the same `id`. The server
 # also pushes `update` messages when variables change. Replies carry the variable's
 # `version` so that a later `set_cell` message can refuse to edit stale data.
+#
+# Copying and exporting go over plain HTTP instead (`/data`), so that a big value can be
+# streamed to a file without passing through a WebSocket message.
 
 const ASSETS = normpath(joinpath(@__DIR__, "..", "assets"))
 
@@ -101,6 +104,9 @@ function handle_stream(srv::ExplorerServer, stream)
         _token_ok(srv, get(query, "token", nothing)) || return _respond(stream, 403, "Forbidden")
         html = read(joinpath(ASSETS, "index.html"), String)
         _respond(stream, 200, html; contenttype = "text/html; charset=utf-8")
+    elseif path == "/data"
+        _token_ok(srv, get(query, "token", nothing)) || return _respond(stream, 403, "Forbidden")
+        serve_data(srv, stream, query)
     elseif haskey(STATIC_FILES, path)
         file, ctype = STATIC_FILES[path]
         _respond(stream, 200, read(joinpath(ASSETS, file)); contenttype = ctype)
@@ -214,6 +220,21 @@ function _columns(srv::ExplorerServer, name, path, x)
     return cols
 end
 
+# The rows of a table after sorting and filtering, cached until the next command so that
+# scrolling doesn't sort again.
+function _view_rows(srv::ExplorerServer, name, path, x, cols, msg)
+    sortspec = something(get(msg, "sort", nothing), Any[])
+    filterspec = something(get(msg, "filter", nothing), Any[])
+    isempty(sortspec) && isempty(filterspec) && return nothing
+    key = string("view|", name, "|", JSON.json(path), "|", objectid(x))
+    spec = JSON.json((sortspec, filterspec))
+    cached = @lock srv.lock get(srv.tablecache, key, nothing)
+    cached !== nothing && cached[1] == spec && return cached[2]
+    rows = table_rows(cols, sortspec, filterspec)
+    @lock srv.lock srv.tablecache[key] = (spec, rows)
+    return rows
+end
+
 function dispatch(srv::ExplorerServer, type::String, msg)
     if type == "list"
         return snapshot(srv.tracker)
@@ -227,14 +248,26 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         r0, r1 = Int(msg["r0"]), Int(msg["r1"])
         c0, c1 = Int(msg["c0"]), Int(msg["c1"])
         kind = viewkind(x)
-        rows = if kind === :grid
-            grid_slice(x, r0, r1, c0, c1)
+        reply = Dict{String,Any}("version" => version_of(srv.tracker, name))
+        if kind === :grid
+            reply["rows"] = grid_slice(x, r0, r1, c0, c1)
         elseif kind === :table
-            table_slice(_columns(srv, name, path, x), r0, r1, c0, c1)
+            cols = _columns(srv, name, path, x)
+            rows = _view_rows(srv, name, path, x, cols, msg)
+            reply["rows"] = table_slice(cols, r0, r1, c0, c1; rows)
+            if rows !== nothing
+                # The row numbers of the original table, and how many rows pass the filters.
+                reply["index"] = rows[clamp(r0 + 1, 1, length(rows) + 1):clamp(r1, 0, length(rows))]
+                reply["total"] = length(rows)
+            end
         else
             throw(ArgumentError("`$name` is not shown as a grid"))
         end
-        return Dict{String,Any}("rows" => rows, "version" => version_of(srv.tracker, name))
+        return reply
+    elseif type == "export_info"
+        name, path, x = _target(srv, msg)
+        title = string(something(get(msg, "title", nothing), name))
+        return Dict{String,Any}("filename" => export_filename(title, x), "dir" => pwd())
     elseif type == "children"
         name, path, x = _target(srv, msg)
         return children(x)
@@ -244,3 +277,92 @@ function dispatch(srv::ExplorerServer, type::String, msg)
     end
     throw(ArgumentError("unknown message type `$type`"))
 end
+
+# ---------------------------------------------------------------------------
+# Copying and exporting
+#
+# GET /data?token=…&name=…&path=…&mode=copy|export, with `sort` and `filter` as in a
+# `slice` message so that a table is copied or exported as the window shows it. `path`,
+# `sort` and `filter` are JSON. A copy is tab-separated or plain text; an export is a
+# CSV or text file download.
+
+function serve_data(srv::ExplorerServer, stream, query)
+    local name, path, x, msg
+    try
+        msg = Dict{String,Any}("name" => query["name"])
+        for k in ("path", "sort", "filter")
+            haskey(query, k) && (msg[k] = JSON.parse(query[k]))
+        end
+        haskey(query, "title") && (msg["title"] = query["title"])
+        name, path, x = Base.invokelatest(_target, srv, msg)
+    catch err
+        status = err isa VariableGone ? 404 : 400
+        return _respond(stream, status, _truncate(sprint(showerror, err), 2000))
+    end
+    download = get(query, "mode", "copy") == "export"
+    return Base.invokelatest(_serve_value, srv, stream, name, path, x, msg, download)
+end
+
+function _serve_value(srv::ExplorerServer, stream, name, path, x, msg, download::Bool)
+    tabular = istabular(x)
+    cols = rows = nothing
+    body = IOBuffer()
+    try
+        if tabular && viewkind(x) === :table
+            cols = _columns(srv, name, path, x)
+            rows = _view_rows(srv, name, path, x, cols, msg)
+        end
+        if !download
+            # The clipboard holds the whole copy in memory, as does the page on its way.
+            if tabular && copy_cells(x, cols, rows) > MAX_COPY_CELLS
+                return _respond(stream, 413, "`$name` is too big to copy ($(copy_cells(x, cols, rows)) cells). Export it to a file instead.")
+            end
+            tabular ? write_delimited(body, x, '\t'; rows, cols) : write_text(body, x)
+            if body.size > MAX_COPY_BYTES
+                return _respond(stream, 413, "`$name` is too big to copy ($(Base.format_bytes(body.size))). Export it to a file instead.")
+            end
+            return _respond(stream, 200, take!(body))
+        end
+    catch err
+        return _respond(stream, 500, _truncate(sprint(showerror, err), 2000))
+    end
+    title = string(something(get(msg, "title", nothing), name))
+    filename = export_filename(title, x)
+    HTTP.setstatus(stream, 200)
+    HTTP.setheader(stream, "Content-Type" => tabular ? "text/csv; charset=utf-8" : "text/plain; charset=utf-8")
+    HTTP.setheader(stream, "Content-Disposition" => _content_disposition(filename))
+    HTTP.setheader(stream, "Cache-Control" => "no-store")
+    HTTP.setheader(stream, "X-Content-Type-Options" => "nosniff")
+    HTTP.startwrite(stream)
+    # Stream the file in pieces, so a big table never sits in memory as one string.
+    out = _ChunkedWriter(stream, body)
+    try
+        tabular ? write_delimited(out, x, ','; rows, cols) : write_text(out, x)
+    catch err
+        # The headers are gone already, so the error can only go into the file.
+        write(out, "\n<error while exporting: ", sprint(showerror, err), ">\n")
+    end
+    flush(out)
+    return
+end
+
+function _content_disposition(filename::AbstractString)
+    ascii = replace(filename, r"[^A-Za-z0-9._-]" => "_")
+    plain(b) = UInt8('A') <= b <= UInt8('Z') || UInt8('a') <= b <= UInt8('z') || UInt8('0') <= b <= UInt8('9') || b in codeunits("._-")
+    encoded = join(plain(b) ? Char(b) : "%" * uppercase(string(b; base = 16, pad = 2)) for b in codeunits(filename))
+    return "attachment; filename=\"$ascii\"; filename*=UTF-8''$encoded"
+end
+
+"Collects writes and passes them on to an HTTP stream a megabyte at a time."
+struct _ChunkedWriter <: IO
+    stream::Any
+    buf::IOBuffer
+end
+
+function Base.unsafe_write(w::_ChunkedWriter, p::Ptr{UInt8}, n::UInt)
+    r = unsafe_write(w.buf, p, n)
+    w.buf.size >= 1 << 20 && flush(w)
+    return r
+end
+Base.write(w::_ChunkedWriter, b::UInt8) = (write(w.buf, b); w.buf.size >= 1 << 20 && flush(w); 1)
+Base.flush(w::_ChunkedWriter) = (w.buf.size > 0 && write(w.stream, take!(w.buf)); nothing)

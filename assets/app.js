@@ -137,7 +137,22 @@ function initVariableList() {
     getRowId: (p) => p.data.name,
     rowSelection: { mode: 'singleRow', checkboxes: false, enableClickSelection: true },
     onRowDoubleClicked: (e) => openTab(e.data.name, [], e.data.name),
-    onCellKeyDown: (e) => { if (e.event.key === 'Enter' && e.data) openTab(e.data.name, [], e.data.name); },
+    onCellKeyDown: (e) => {
+      if (!e.data) return;
+      if (e.event.key === 'Enter') openTab(e.data.name, [], e.data.name);
+      else if (isCopyKey(e.event)) { e.event.preventDefault(); copyValue(varTarget(e.data.name)); }
+    },
+    onCellContextMenu: (e) => {
+      if (!e.data) return;
+      e.node.setSelected(true, true);
+      const t = varTarget(e.data.name);
+      showMenu(e.event, [
+        { label: 'Open', action: () => openTab(t.name, [], t.title) },
+        { label: 'Copy', hint: 'Ctrl+C', action: () => copyValue(t) },
+        { label: exportLabel(e.data.kind), action: () => exportValue(t) },
+      ]);
+    },
+    preventDefaultOnContextMenu: true,
     overlayNoRowsTemplate: '<span class="muted">No variables yet. Create one in the REPL.</span>',
     tooltipShowDelay: 600,
     animateRows: false,
@@ -277,10 +292,21 @@ class Tab {
     this.sizeEl = el('span', { class: 'muted' });
     this.banner = el('div', { class: 'banner', hidden: '' }, `${name} no longer exists. Showing its last contents.`);
     this.content = el('div', { class: 'content' });
+    this.viewEl = el('span', { class: 'muted' });
+    this.exportBtn = el('button', { title: 'Save to a file', onclick: () => exportValue(this.target()) }, 'Export…');
+    const copyBtn = el('button', { title: 'Copy all of it to the clipboard', onclick: () => copyValue(this.target()) }, 'Copy');
     this.body = el('div', { class: 'tabbody', role: 'tabpanel' },
-      el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl), this.banner, this.content);
+      el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl, this.viewEl,
+        el('span', { class: 'actions' }, copyBtn, this.exportBtn)),
+      this.banner, this.content);
     document.getElementById('tabbodies').append(this.body);
     this.load();
+  }
+
+  // What Copy and Export act on: a table as it is sorted and filtered in this tab.
+  target() {
+    const kind = this.desc ? this.desc.kind : null;
+    return { name: this.name, path: this.path, title: this.title, view: kind === 'table' ? this.view : null };
   }
 
   setActive(on) {
@@ -332,6 +358,7 @@ class Tab {
     this.desc = d;
     this.typeEl.textContent = d.type;
     this.sizeEl.textContent = d.size;
+    this.exportBtn.textContent = exportLabel(d.kind);
     const sameShape = prev && prev.kind === d.kind && (d.kind === 'grid' || d.kind === 'table') &&
       prev.nrows === d.nrows && prev.ncols === d.ncols &&
       JSON.stringify(prev.columns) === JSON.stringify(d.columns) && prev.rowfirst === d.rowfirst && prev.colfirst === d.colfirst;
@@ -384,46 +411,67 @@ class Tab {
 
     const rowfirst = isTable ? 1 : d.rowfirst;
     const columnDefs = [{
-      headerName: '', field: '_r', pinned: 'left', width: 64, minWidth: 40,
-      cellClass: 'rowhead', sortable: false, resizable: true, suppressMovable: true,
+      headerName: '', field: '_r', colId: '_r', pinned: 'left', width: 64, minWidth: 40,
+      cellClass: 'rowhead', sortable: false, filter: false, resizable: true, suppressMovable: true,
     }];
+    // Tables can be sorted and filtered; Julia does it, over every row. Columns are
+    // known by name, so a sort or filter survives the table gaining a column.
+    const colIndex = new Map();
+    const floatCols = new Set();
     for (let j = c0; j < c1; j++) {
       const col = isTable ? d.columns[j] : null;
       const numeric = isTable ? col.numeric : d.numeric;
       const isFloat = isTable ? col.float : d.float;
-      columnDefs.push({
+      const colId = isTable ? 'col:' + col.name : 'c' + j;
+      colIndex.set(colId, j);
+      if (isFloat) floatCols.add(colId);
+      const def = {
         headerName: isTable ? col.name : String(d.colfirst + j),
         headerTooltip: isTable ? `${col.name} :: ${col.eltype}` : `column ${d.colfirst + j} :: ${d.eltype}`,
         field: 'c' + j,
+        colId,
         type: numeric ? 'rightAligned' : undefined,
         cellClass: numeric ? ['mono', 'ag-right-aligned-cell'] : undefined,
         width: isTable ? 140 : 110,
         valueFormatter: (p) => formatNumber(p.value, isFloat),
         tooltipValueGetter: (p) => fullValue(p.value, isFloat),
-      });
+      };
+      if (isTable) {
+        def.sortable = true;
+        def.filter = numeric ? 'agNumberColumnFilter' : 'agTextColumnFilter';
+        def.filterParams = numeric
+          ? { inRangeInclusive: true, maxNumConditions: 2, buttons: ['reset'] }
+          : { maxNumConditions: 2, buttons: ['reset'] };
+      }
+      columnDefs.push(def);
     }
 
     const name = this.name, path = this.path;
     const datasource = {
       getRows: (params) => {
-        request('slice', { name, path, r0: params.startRow, r1: params.endRow, c0, c1 })
+        const view = isTable ? this.setView(params.sortModel, params.filterModel, colIndex) : null;
+        request('slice', { name, path, r0: params.startRow, r1: params.endRow, c0, c1, ...(view || {}) })
           .then((res) => {
             const rows = res.rows.map((r, k) => {
-              const o = { _r: rowfirst + params.startRow + k };
+              const o = { _r: res.index ? res.index[k] : rowfirst + params.startRow + k };
               for (let m = 0; m < r.length; m++) o['c' + (c0 + m)] = r[m];
               return o;
             });
-            params.successCallback(rows, this.desc ? this.desc.nrows : d.nrows);
+            const total = res.total ?? (this.desc ? this.desc.nrows : d.nrows);
+            this.viewEl.textContent = res.total != null && res.total !== d.nrows ? `${res.total} of ${d.nrows} rows shown` : '';
+            params.successCallback(rows, total);
           })
           .catch(() => params.failCallback());
       },
     };
 
+    const cellText = (p) => (p.value == null ? '' : fullValue(p.value, floatCols.has(p.column.getColId())));
+
     const host = el('div', { class: 'grid' });
     this.content.append(host);
     this.gridApi = createGrid(host, {
       columnDefs,
-      defaultColDef: { resizable: true, sortable: false, minWidth: 50 },
+      defaultColDef: { resizable: true, sortable: false, minWidth: 50, floatingFilter: isTable },
       rowModelType: 'infinite',
       cacheBlockSize: BLOCK_SIZE,
       maxBlocksInCache: 200,
@@ -433,7 +481,36 @@ class Tab {
       suppressFieldDotNotation: true,
       tooltipShowDelay: 400,
       overlayNoRowsTemplate: '<span class="muted">Empty</span>',
+      initialState: isTable && this.gridState ? this.gridState : undefined,
+      onCellKeyDown: (e) => {
+        // Ctrl+C copies the focused cell, unless some text is selected.
+        if (isCopyKey(e.event) && !window.getSelection().toString()) {
+          e.event.preventDefault();
+          copyText(cellText(e), 'Copied the cell');
+        }
+      },
+      onCellContextMenu: (e) => {
+        const t = this.target();
+        showMenu(e.event, [
+          { label: 'Copy cell', hint: 'Ctrl+C', action: () => copyText(cellText(e), 'Copied the cell') },
+          { label: t.view ? 'Copy all rows shown' : 'Copy all', action: () => copyValue(t) },
+          { label: t.view ? 'Export rows shown…' : exportLabel(d.kind), action: () => exportValue(t) },
+        ]);
+      },
+      preventDefaultOnContextMenu: true,
     });
+  }
+
+  // Turn AG Grid's sort and filter models into what Julia expects, and remember them so
+  // that a grid rebuilt after a change starts with the same sort and filters.
+  setView(sortModel, filterModel, colIndex) {
+    const sort = (sortModel || []).filter((s) => colIndex.has(s.colId))
+      .map((s) => ({ col: colIndex.get(s.colId), desc: s.sort === 'desc' }));
+    const filter = Object.entries(filterModel || {}).filter(([id]) => colIndex.has(id))
+      .map(([id, model]) => ({ col: colIndex.get(id), model }));
+    this.gridState = { sort: { sortModel: sortModel || [] }, filter: { filterModel: filterModel || {} } };
+    this.view = sort.length || filter.length ? { sort, filter } : null;
+    return this.view;
   }
 
   columnPager(d, c0, c1) {
@@ -513,6 +590,15 @@ class Tab {
     };
     twisty.addEventListener('click', toggle);
     row.addEventListener('dblclick', () => { if (path) openTab(this.name, path, title); });
+    row.addEventListener('contextmenu', (e) => {
+      if (!path) return;
+      const t = { name: this.name, path, title };
+      showMenu(e, [
+        { label: 'Open', action: () => openTab(this.name, path, title) },
+        { label: 'Copy', action: () => copyValue(t) },
+        { label: exportLabel(child.kind), action: () => exportValue(t) },
+      ]);
+    });
     if (pathKey && child.expandable && this.expanded.has(pathKey)) {
       this.expanded.delete(pathKey);   // toggle() adds it back
       toggle();
@@ -537,6 +623,122 @@ function childTitle(parentTitle, child) {
   if (child.step.k !== undefined) return `${parentTitle}[${child.label}]`;
   return /^\d+$/.test(child.label) ? `${parentTitle}[${child.label}]` : `${parentTitle}.${child.label}`;
 }
+
+// ---------------------------------------------------------------------------
+// Copying and exporting
+//
+// Julia writes the text: tab-separated for vectors, matrices and tables, which pastes
+// into spreadsheet cells, and the printed value for everything else. An export is a
+// download of a CSV or text file; in the window, Electron asks where to save it.
+
+function isCopyKey(ev) { return (ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'c'; }
+
+function varTarget(name) { return { name, path: [], title: name, view: null }; }
+
+function exportLabel(kind) { return kind === 'grid' || kind === 'table' ? 'Export as CSV…' : 'Export as text…'; }
+
+function dataUrl(t, mode, extra = {}) {
+  const q = new URLSearchParams({ token: TOKEN, name: t.name, path: JSON.stringify(t.path), title: t.title, mode, ...extra });
+  if (t.view) {
+    q.set('sort', JSON.stringify(t.view.sort));
+    q.set('filter', JSON.stringify(t.view.filter));
+  }
+  return `/data?${q}`;
+}
+
+async function copyValue(t) {
+  const timer = setTimeout(() => toast(`Copying ${t.title}…`), 300);
+  try {
+    const res = await fetch(dataUrl(t, 'copy'));
+    const text = await res.text();
+    if (!res.ok) throw new Error(text);
+    await copyText(text, `Copied ${t.title}${t.view ? ', as sorted and filtered' : ''}`);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function copyText(text, message) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // The async clipboard needs the page to have focus; the old way doesn't.
+    const focused = document.activeElement;
+    const area = el('textarea', { class: 'offscreen', 'aria-hidden': 'true' });
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    if (focused) focused.focus();
+    if (!ok) { toast("Couldn't write to the clipboard", true); return; }
+  }
+  if (message) toast(message);
+}
+
+async function exportValue(t) {
+  try {
+    const info = await request('export_info', { name: t.name, path: t.path, title: t.title });
+    const a = el('a', { href: dataUrl(t, 'export', { dir: info.dir }), download: info.filename });
+    document.body.append(a);
+    a.click();
+    a.remove();
+  } catch (err) {
+    toast(err.gone ? `${t.title} no longer exists` : err.message, true);
+  }
+}
+
+let toastTimer = null;
+function toast(text, bad = false) {
+  const box = document.getElementById('toast');
+  box.textContent = text;
+  box.classList.toggle('bad', bad);
+  box.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { box.hidden = true; }, bad ? 6000 : 2500);
+}
+
+// A small right-click menu. AG Grid's own context menu is in its paid edition.
+let menuEl = null;
+
+function closeMenu() {
+  if (menuEl) menuEl.remove();
+  menuEl = null;
+}
+
+function showMenu(ev, items) {
+  ev.preventDefault();
+  closeMenu();
+  const returnFocus = document.activeElement;
+  menuEl = el('div', { class: 'menu', role: 'menu' });
+  for (const it of items) {
+    const b = el('button', { role: 'menuitem' }, el('span', {}, it.label), it.hint ? el('span', { class: 'hint' }, it.hint) : null);
+    b.addEventListener('click', () => {
+      closeMenu();
+      if (returnFocus) returnFocus.focus();
+      it.action();
+    });
+    menuEl.append(b);
+  }
+  menuEl.addEventListener('keydown', (e) => {
+    const buttons = [...menuEl.querySelectorAll('button')];
+    const i = buttons.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); buttons[(i + 1) % buttons.length].focus(); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); buttons[(i - 1 + buttons.length) % buttons.length].focus(); }
+    if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); closeMenu(); if (returnFocus) returnFocus.focus(); }
+  });
+  document.body.append(menuEl);
+  const r = menuEl.getBoundingClientRect();
+  menuEl.style.left = `${Math.max(0, Math.min(ev.clientX, innerWidth - r.width - 4))}px`;
+  menuEl.style.top = `${Math.max(0, Math.min(ev.clientY, innerHeight - r.height - 4))}px`;
+  menuEl.querySelector('button').focus();
+}
+
+document.addEventListener('pointerdown', (e) => { if (menuEl && !menuEl.contains(e.target)) closeMenu(); }, true);
+window.addEventListener('blur', closeMenu);
+window.addEventListener('resize', closeMenu);
 
 // ---------------------------------------------------------------------------
 // Resizing the workspace pane

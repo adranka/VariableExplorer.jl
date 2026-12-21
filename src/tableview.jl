@@ -1,0 +1,133 @@
+# Sorting and filtering the rows of a table, done in Julia so that it covers every row,
+# not just the ones the window has loaded.
+#
+# The window sends a sort spec, a list of `{"col": j, "desc": bool}` with the first key
+# first, and a filter spec, a list of `{"col": j, "model": m}` where `m` is an AG Grid
+# filter model. Columns are counted from 0.
+
+"""
+    table_rows(cols, sortspec, filterspec) -> Union{Nothing,Vector{Int}}
+
+The rows of a table, counted from 1, that pass every filter, in sorted order; or
+`nothing` when there is nothing to sort or filter by.
+"""
+function table_rows(cols, sortspec, filterspec)
+    isempty(sortspec) && isempty(filterspec) && return nothing
+    names = collect(Tables.columnnames(cols))
+    nr = isempty(names) ? 0 : length(Tables.getcolumn(cols, first(names)))
+    rows = collect(1:nr)
+    for f in filterspec
+        col = Tables.getcolumn(cols, names[_specindex(f, length(names))])
+        rows = _filter_rows(col, rows, _predicate(f["model"]))
+    end
+    # Julia's default sort is stable, so sorting by the last key first and the first
+    # key last gives a lexicographic sort.
+    for s in Iterators.reverse(sortspec)
+        col = Tables.getcolumn(cols, names[_specindex(s, length(names))])
+        rows = _sort_rows(col, rows, get(s, "desc", false) === true)
+    end
+    return rows
+end
+
+function _specindex(spec, ncols)
+    j = Int(spec["col"]) + 1
+    1 <= j <= ncols || throw(ArgumentError("no column $(j - 1)"))
+    return j
+end
+
+_getrow(col, i) = (j = firstindex(col) + i - 1; isassigned(col, j) ? col[j] : missing)
+
+# A function barrier: `pred` has a concrete type here, so the loop is fast.
+_filter_rows(col, rows, pred::F) where {F} = filter(i -> pred(_getrow(col, i)), rows)
+
+function _sort_rows(col, rows, desc::Bool)
+    perm = try
+        keys = view(col, rows .+ (firstindex(col) - 1))
+        _sortperm_blanks_last(keys, desc)
+    catch
+        # Values that can't be compared with `isless`, such as a column mixing strings
+        # and numbers, are sorted by the text the grid shows.
+        _sortperm_blanks_last([_celltext(_getrow(col, i)) for i in rows], desc)
+    end
+    return rows[perm]
+end
+
+# Blank values go last whichever way the column is sorted, as in a spreadsheet.
+function _sortperm_blanks_last(keys, desc::Bool)
+    perm = sortperm(keys; rev = desc)
+    desc && Missing <: eltype(keys) || return perm
+    return [filter(k -> !ismissing(keys[k]), perm); filter(k -> ismissing(keys[k]), perm)]
+end
+
+"The text of a cell as the grid shows it, which text filters match against."
+function _celltext(@nospecialize(v))
+    v isa AbstractString && return v
+    c = cellvalue(v)
+    return c isa AbstractString ? c : string(c)
+end
+
+_isblank(@nospecialize(v)) = v === missing || v === nothing || (v isa AbstractString && isempty(v))
+
+function _predicate(model)
+    conditions = get(model, "conditions", nothing)
+    if conditions !== nothing
+        preds = Any[_predicate(c) for c in conditions]
+        if uppercase(string(get(model, "operator", "AND"))) == "OR"
+            return v -> any(p -> p(v), preds)
+        end
+        return v -> all(p -> p(v), preds)
+    end
+    type = string(get(model, "type", "contains"))
+    type == "blank" && return _isblank
+    type == "notBlank" && return v -> !_isblank(v)
+    if get(model, "filterType", "text") == "number"
+        return _number_predicate(type, get(model, "filter", nothing), get(model, "filterTo", nothing))
+    end
+    filt = get(model, "filter", nothing)
+    return _text_predicate(type, lowercase(filt === nothing ? "" : string(filt)))
+end
+
+function _number_predicate(type::String, a, b)
+    a isa Real || return v -> true   # no number typed yet
+    cmp = if type == "equals"
+        x -> x == a
+    elseif type == "notEqual"
+        x -> x != a
+    elseif type == "lessThan"
+        x -> x < a
+    elseif type == "lessThanOrEqual"
+        x -> x <= a
+    elseif type == "greaterThan"
+        x -> x > a
+    elseif type == "greaterThanOrEqual"
+        x -> x >= a
+    elseif type == "inRange"
+        b isa Real || return v -> true
+        lo, hi = minmax(a, b)
+        x -> lo <= x <= hi
+    else
+        throw(ArgumentError("unknown number filter `$type`"))
+    end
+    # Blank and non-numeric values match no comparison.
+    return v -> v isa Real && cmp(v)
+end
+
+function _text_predicate(type::String, needle::String)
+    match = if type == "contains"
+        s -> occursin(needle, s)
+    elseif type == "notContains"
+        s -> !occursin(needle, s)
+    elseif type == "equals"
+        s -> s == needle
+    elseif type == "notEqual"
+        s -> s != needle
+    elseif type == "startsWith"
+        s -> startswith(s, needle)
+    elseif type == "endsWith"
+        s -> endswith(s, needle)
+    else
+        throw(ArgumentError("unknown text filter `$type`"))
+    end
+    # Case is ignored, as in AG Grid's own text filter.
+    return v -> match(lowercase(_celltext(v)))
+end

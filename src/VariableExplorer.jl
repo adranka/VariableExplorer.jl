@@ -17,6 +17,8 @@ import Tables
 export variable_explorer, close_variable_explorer
 
 include("viewers.jl")
+include("tableview.jl")
+include("export.jl")
 include("tracker.jl")
 include("server.jl")
 
@@ -141,6 +143,22 @@ const ELECTRON_WATCHDOG = """
 })()
 """
 
+# Exports are downloads. Electron asks where to save each one; start that dialog in
+# Julia's working directory, which the page passes in the download address.
+const ELECTRON_DOWNLOADS = """
+(() => {
+  if (global.__variableExplorerDownloads) return true;
+  global.__variableExplorerDownloads = true;
+  electron.session.defaultSession.on('will-download', (event, item) => {
+    try {
+      const dir = new URL(item.getURL()).searchParams.get('dir');
+      if (dir) item.setSaveDialogOptions({ defaultPath: path.join(dir, item.getFilename()) });
+    } catch (e) {}
+  });
+  return true;
+})()
+"""
+
 function _open_window!(ex::Explorer)
     url = server_url(ex.server)
     try
@@ -153,6 +171,7 @@ function _open_window!(ex::Explorer)
             # other warnings to it, which would land in the REPL. Give it devnull.
             ex.app = redirect_stderr(() -> Electron.Application(), devnull)
             run(ex.app, replace(ELECTRON_WATCHDOG, "JULIA_PID" => string(getpid())))
+            run(ex.app, ELECTRON_DOWNLOADS)
         end
         ex.window = Electron.Window(ex.app, Electron.URI(url); options = WINDOW_OPTIONS)
     catch err

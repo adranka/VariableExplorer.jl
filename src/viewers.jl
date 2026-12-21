@@ -216,19 +216,24 @@ function table_info(cols)
     return Dict{String,Any}("nrows" => nrows, "ncols" => length(names), "columns" => columns)
 end
 
-"Rows `r0:r1-1` and columns `c0:c1-1` (counted from 0) of a table's columns."
-function table_slice(cols, r0::Integer, r1::Integer, c0::Integer, c1::Integer)
+"""
+Rows `r0:r1-1` and columns `c0:c1-1` (counted from 0) of a table's columns. With
+`rows`, a sorted or filtered list of rows from [`table_rows`](@ref), they count
+positions in that list.
+"""
+function table_slice(cols, r0::Integer, r1::Integer, c0::Integer, c1::Integer; rows = nothing)
     names = collect(Tables.columnnames(cols))
     nc = length(names)
-    nr = nc == 0 ? 0 : length(Tables.getcolumn(cols, first(names)))
+    nr = rows !== nothing ? length(rows) : nc == 0 ? 0 : length(Tables.getcolumn(cols, first(names)))
     r0, r1 = clamp(r0, 0, nr), clamp(r1, 0, nr)
     c0, c1 = clamp(c0, 0, nc), clamp(c1, 0, nc)
     columns = [Tables.getcolumn(cols, names[j]) for j in c0+1:c1]
-    rows = Vector{Vector{Any}}(undef, max(r1 - r0, 0))
+    out = Vector{Vector{Any}}(undef, max(r1 - r0, 0))
     for (k, i) in enumerate(r0+1:r1)
-        rows[k] = Any[_tablecell(col, i) for col in columns]
+        row = rows === nothing ? i : rows[i]
+        out[k] = Any[_tablecell(col, row) for col in columns]
     end
-    return rows
+    return out
 end
 
 function _tablecell(col, i)
