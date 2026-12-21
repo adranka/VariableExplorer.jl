@@ -243,7 +243,7 @@ function _columns(srv::ExplorerServer, name, path, x)
     key = string(name, "|", JSON.json(path), "|", objectid(x))
     cached = @lock srv.lock get(srv.tablecache, key, nothing)
     cached === nothing || return cached
-    cols = Tables.columns(x)
+    cols = tablecolumns(x)
     @lock srv.lock srv.tablecache[key] = cols
     return cols
 end

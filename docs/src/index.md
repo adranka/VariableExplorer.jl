@@ -93,6 +93,21 @@ VariableExplorer.showvariable(name::Symbol, x::MyType) = false   # hide it
 
 By default functions, modules and types are hidden.
 
+## GPU and distributed arrays
+
+The elements of a `CuArray` or a `DArray` live on a GPU or in other processes, where
+reading them one by one is very slow. The explorer copies whole blocks instead: the rows
+on screen for a grid, and whole columns to sort, filter or summarize. It knows the arrays
+of CUDA.jl, AMDGPU.jl, Metal.jl, oneAPI.jl and DistributedArrays.jl, also inside views,
+slices and transposes. Cells of GPU arrays can be edited; those of a `DArray` can't. **Copy
+as Julia** gives code for an ordinary `Array`.
+
+For another array type that is slow to read by element, add:
+
+```julia
+VariableExplorer.isremote(::MyArray) = true   # read as Array(x[ranges...])
+```
+
 ## How it works
 
 - **Tracking:** a REPL hook marks the start of each command; when the REPL is idle again,

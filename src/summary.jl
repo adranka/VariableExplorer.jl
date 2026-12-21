@@ -15,6 +15,7 @@ Statistics of the column `col`, and the data for its plots. `rows` are the rows 
 in order, counted from 1; by default all.
 """
 function column_summary(col::AbstractVector, rows = nothing)
+    col = hostcopy(col)
     rows = something(rows, 1:length(col))
     d = Dict{String,Any}("rows" => length(rows))
     sample = nothing

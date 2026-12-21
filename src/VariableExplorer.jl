@@ -15,10 +15,12 @@ import REPL
 import Tables
 import Dates
 using Dates: Date, DateTime, Time
+using LinearAlgebra: Adjoint, Transpose
 using Statistics: mean, quantile, std
 
 export variable_explorer, close_variable_explorer
 
+include("remote.jl")
 include("viewers.jl")
 include("tableview.jl")
 include("summary.jl")

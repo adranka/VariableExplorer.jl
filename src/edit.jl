@@ -23,7 +23,7 @@ the user edit it.
 """
 function editable(mod::Module, name::AbstractString, path, @nospecialize(x))
     kind = viewkind(x)
-    kind === :grid && return !(x isa AbstractRange)
+    kind === :grid && return !(x isa AbstractRange) && (!isremote(x) || canstore(x))
     kind === :table && return _columnar(x)
     if kind === :text
         return isempty(path) && (x isa SCALAR_TYPES || _istextual(x)) && !_lossytext(x) && !isconst(mod, Symbol(name))
@@ -143,7 +143,7 @@ Set the cell at position `row` (counted from 1, in the original order) and colum
 function set_cell!(@nospecialize(x), row::Integer, col::Integer, text::AbstractString)
     a, idx = _cell_location(x, row, col)
     _store!(a, parse_value(_edittype(a, idx), text), idx)
-    return a[idx...]
+    return something(readcell(a, idx...))
 end
 
 # The type to read a new value as. A cell of a column that can hold any value keeps its type
@@ -151,8 +151,9 @@ end
 function _edittype(a, idx)
     T = eltype(a)
     isconcretetype(_plaintype(T)) && return T
-    isassigned(a, idx...) || return T
-    v = a[idx...]
+    cell = readcell(a, idx...)
+    cell === nothing && return T
+    v = something(cell)
     v isa SCALAR_TYPES || !_hastryparse(typeof(v)) ? T : Union{typeof(v),typeintersect(T, Union{Missing,Nothing})}
 end
 
@@ -162,8 +163,9 @@ The variable's version can't tell: an in-place edit of a long array doesn't chan
 """
 function check_shown(@nospecialize(x), row::Integer, col::Integer, shown)
     a, idx = _cell_location(x, row, col)
-    isassigned(a, idx...) || return isequal(shown, "#undef") ? nothing : throw(EditError(_CELL_CHANGED))
-    v = a[idx...]
+    cell = readcell(a, idx...)
+    cell === nothing && return isequal(shown, "#undef") ? nothing : throw(EditError(_CELL_CHANGED))
+    v = something(cell)
     _lossytext(v) && throw(EditError("this text holds bytes that aren't valid UTF-8, so it can't be edited here"))
     # `==` because JavaScript has one number type: 1.0 comes back as 1.
     cellvalue(v) == shown || throw(EditError(_CELL_CHANGED))
@@ -192,7 +194,7 @@ end
 "The value of a cell as `Some(value)`, or `nothing` if it is `#undef`."
 function cell_content(@nospecialize(x), row::Integer, col::Integer)
     a, idx = _cell_location(x, row, col)
-    return isassigned(a, idx...) ? Some(a[idx...]) : nothing
+    return readcell(a, idx...)
 end
 
 """
@@ -202,10 +204,11 @@ the cell no longer holds what the edit stored.
 function undo_cell!(@nospecialize(x), e::CellEdit)
     e.old === nothing && throw(EditError("can't undo: the cell was #undef before the edit"))
     a, idx = _cell_location(x, e.row, e.col)
-    isassigned(a, idx...) && isequal(a[idx...], e.new) ||
+    cell = readcell(a, idx...)
+    cell !== nothing && isequal(something(cell), e.new) ||
         throw(EditError("can't undo: the cell changed after the edit"))
     _store!(a, something(e.old), idx)
-    return a[idx...]
+    return something(readcell(a, idx...))
 end
 
 "The array that stores a cell, and the cell's index in it."
@@ -231,8 +234,9 @@ function _cell_location(@nospecialize(x), row::Integer, col::Integer)
 end
 
 function _store!(a, v, idx)
+    isremote(a) && !canstore(a) && throw(EditError("single elements of a $(nameof(typeof(a))) can't be changed"))
     try
-        a[idx...] = v
+        isremote(a) ? remotestore!(a, v, idx...) : a[idx...] = v
     catch err
         throw(EditError("can't change it: " * sprint(showerror, err)))
     end

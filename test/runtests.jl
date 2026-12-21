@@ -1,6 +1,12 @@
 using VariableExplorer
 using Test
 using Dates
+using JLArrays: JLArray, JLArrays
+import DistributedArrays
+
+# Reading single elements of these arrays is an error from here on.
+JLArrays.allowscalar(false)
+DistributedArrays.allowscalar(false)
 
 const VE = VariableExplorer
 const HTTP = VE.HTTP
@@ -540,6 +546,77 @@ end
     io = IOBuffer()
     VE.write_julia(io, at(A, [1, 1, 1, 1], 2, 1))
     @test String(take!(io)) == "[1 2; 3 4; 5 6]"
+end
+
+@testset "arrays on a GPU or in other processes" begin
+    A = reshape(collect(1.0:24.0), 4, 6)
+    B = reshape(collect(1:120), 2, 3, 4, 5)
+    text(f, x; kw...) = (io = IOBuffer(); f(io, x; kw...); String(take!(io)))
+    csv(io, x; kw...) = VE.write_delimited(io, x, ','; kw...)
+    for remote in (JLArray, DistributedArrays.distribute)
+        x, v, y = remote(A), remote(A[:, 1]), remote(B)
+        @test_throws Exception x[1, 1]                       # the tests would notice
+        @test VE.isremote(x) && VE.isremote(view(x, 2:3, :)) && VE.isremote(x') && !VE.isremote(A)
+        # Everything the window shows matches the ordinary array.
+        for (r, h) in ((x, A), (v, A[:, 1]), (x', A'), (transpose(x), transpose(A)), (v', A[:, 1]'),
+                       (view(x, 2:4, 3), view(A, 2:4, 3)), (view(x, 2:3, 1:4), view(A, 2:3, 1:4)),
+                       (view(x, [1, 3], :), view(A, [1, 3], :)), (PermutedDimsArray(x, (2, 1)), PermutedDimsArray(A, (2, 1))))
+            @test VE.hostcopy(r) == h
+            @test VE.grid_slice(r, 1, 3, 0, 5) == VE.grid_slice(h, 1, 3, 0, 5)
+            @test VE.grid_slice(r, 2, 99, 1, 99) == VE.grid_slice(h, 2, 99, 1, 99)
+            @test text(csv, r) == text(csv, h)
+            @test eval(Meta.parse(text(VE.write_julia, r))) == h
+            @test VE.sizestring(r) == VE.sizestring(h) && VE.describe(r)["kind"] == "grid"
+            @test VE.listinfo(r)["preview"] != "<error showing value>" && !occursin("error", VE.preview(r))
+        end
+        @test VE.preview(v) == "[1.0, 2.0, 3.0, 4.0]"
+        @test VE.column_summary(v)["mean"] == 2.5 && VE.column_summary(view(x, :, 2))["max"] == 8
+        for (pos, r, c) in (([1, 1, 2, 3], 1, 2), ([2, 1, 1, 3], 2, 3), ([2, 1, 1, 3], 3, 2), ([1, 2, 1, 1], 4, 1))
+            @test VE.grid_slice(VE.array_slice(y, pos, r, c), 0, 9, 0, 9) == VE.grid_slice(VE.array_slice(B, pos, r, c), 0, 9, 0, 9)
+        end
+        @test occursin("120", text(VE.write_text, y))
+        @test VE.resolve_path(y, [Dict("a" => [2, 3, 4, 5])]) == 120
+        @test isempty(VE.grid_slice(remote(zeros(3, 2)), 9, 10, 0, 2))
+
+        # Columns of a table.
+        t, h = (a = v, b = ["d", "c", "b", "a"]), (a = A[:, 1], b = ["d", "c", "b", "a"])
+        sort_b = [Dict("col" => 1, "desc" => false)]
+        over_1 = [Dict("col" => 0, "model" => Dict("filterType" => "number", "type" => "greaterThan", "filter" => 1))]
+        rows = VE.table_rows(t, sort_b, over_1)
+        @test rows == VE.table_rows(h, sort_b, over_1) == [4, 3, 2]
+        @test VE.table_rows(t, [Dict("col" => 0, "desc" => true)], []) == [4, 3, 2, 1]
+        @test VE.table_slice(t, 1, 3, 0, 2) == VE.table_slice(h, 1, 3, 0, 2)
+        @test VE.table_slice(t, 0, 2, 0, 2; rows) == VE.table_slice(h, 0, 2, 0, 2; rows)
+        @test text(csv, t; rows) == text(csv, h; rows)
+        @test text(VE.write_julia, t; rows) == text(VE.write_julia, h; rows)
+        @test VE.resolve_path(t, [Dict("t" => [3, 1])]) == 3
+    end
+
+    # A GPU array can be edited, also through slices, and undone.
+    x, y = JLArray(A), JLArray(B)
+    m = Module(:RemoteTest)
+    @test VE.editable(m, "x", [], x) && VE.editable(m, "x", [], x')
+    @test VE.set_cell!(x, 2, 2, "-1") === -1.0 && Array(x)[2, 3] == -1
+    @test VE.set_cell!(x', 6, 0, "-2") === -2.0 && Array(x)[1, 6] == -2
+    @test VE.set_cell!(VE.array_slice(y, [2, 1, 1, 3], 3, 2), 4, 1, "-3") === -3 && Array(y)[2, 2, 4, 3] == -3
+    @test VE.set_cell!(view(x, 2:3, 1:4), 2, 3, "-4") === -4.0 && Array(x)[3, 4] == -4
+    @test VE.check_shown(x, 2, 2, -1) === nothing
+    @test_throws VE.EditError VE.check_shown(x, 2, 2, 9)
+    e = VE.CellEdit("x", "[]", UInt(0), [], 2, 2, Some(10.0), -1.0)
+    @test VE.undo_cell!(x, e) == 10 && Array(x)[2, 3] == 10
+    z = JLArray([1.0 + 2im 3.0])
+    @test VE.set_cell!(z', 1, 0, "5+1im") == 5 + 1im && Array(z)[1, 1] == 5 - 1im
+
+    # A vector of rows is a table; its rows are read together.
+    r = JLArray([(a = 1, b = 2.5), (a = 2, b = 3.5)])
+    @test VE.viewkind(r) === :table && VE.describe(r)["ncols"] == 2
+    @test VE.table_slice(VE.tablecolumns(r), 0, 2, 0, 2) == [[1, 2.5], [2, 3.5]]
+    @test VE.resolve_path(r, [Dict("t" => [2, 2])]) == 3.5
+
+    d = DistributedArrays.distribute(A)
+    @test !VE.editable(m, "d", [], d) && !VE.editable(m, "d", [], view(d, 1:2, :))
+    @test_throws "can't be changed" VE.set_cell!(d, 1, 0, "5")
+    @test_throws "can't be changed" VE.set_cell!((a = DistributedArrays.distribute([1, 2]),), 1, 0, "5")
 end
 
 @testset "column summaries" begin

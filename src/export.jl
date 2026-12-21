@@ -58,12 +58,19 @@ function write_delimited(io::IO, x, delim::Char; rows = nothing, cols = nothing)
     if viewkind(x) === :grid
         _write_grid(io, x, delim)
     else
-        _write_table(io, cols === nothing ? Tables.columns(x) : cols, delim, rows)
+        _write_table(io, cols === nothing ? tablecolumns(x) : cols, delim, rows)
     end
     return
 end
 
 function _write_grid(io::IO, x::AbstractArray, delim::Char)
+    if isremote(x)
+        # In blocks of about a million cells, so a big array needn't fit in memory twice.
+        for rows in Iterators.partition(axes(x, 1), max(1, 1_000_000 ÷ max(1, size(x, 2))))
+            _write_grid(io, hostread(x, rows, axes(x)[2:end]...), delim)
+        end
+        return
+    end
     for i in axes(x, 1)
         if ndims(x) == 1
             write_field(io, isassigned(x, i) ? x[i] : "#undef", delim)
@@ -80,7 +87,7 @@ end
 
 function _write_table(io::IO, cols, delim::Char, rows)
     names = collect(Tables.columnnames(cols))
-    columns = [Tables.getcolumn(cols, n) for n in names]
+    columns = [hostcopy(Tables.getcolumn(cols, n)) for n in names]
     for (k, n) in enumerate(names)
         k > 1 && write(io, delim)
         write_field(io, string(n), delim)
@@ -103,7 +110,7 @@ function write_text(io::IO, @nospecialize(x))
     if x isa AbstractString
         write(io, x)
     else
-        show(IOContext(io, :limit => false), MIME"text/plain"(), x)
+        show(IOContext(io, :limit => false), MIME"text/plain"(), x isa AbstractArray ? hostcopy(x) : x)
         write(io, '\n')
     end
     return
@@ -139,6 +146,7 @@ those rows, in that order.
 """
 function write_julia(io::IO, @nospecialize(x); rows = nothing, cols = nothing)
     io = IOContext(io, :limit => false)
+    x isa AbstractArray && (x = hostcopy(x))
     istable = viewkind(x) === :table
     if !istable || rows === nothing
         code = sprint(show, x; context = io)
@@ -151,7 +159,7 @@ function write_julia(io::IO, @nospecialize(x); rows = nothing, cols = nothing)
         # A vector of rows, such as named tuples, prints as code already.
         show(io, rows === nothing ? x : x[firstindex(x) .- 1 .+ rows])
     else
-        nt = _column_tuple(cols === nothing ? Tables.columns(x) : cols, rows)
+        nt = _column_tuple(cols === nothing ? tablecolumns(x) : cols, rows)
         T = typeof(x)
         if x isa Union{NamedTuple,AbstractDict}
             show(io, nt)
@@ -169,7 +177,7 @@ end
 function _column_tuple(cols, rows)
     names = Tuple(Symbol.(Tables.columnnames(cols)))
     vecs = map(names) do n
-        col = Tables.getcolumn(cols, n)
+        col = hostcopy(Tables.getcolumn(cols, n))
         rows === nothing ? collect(col) : col[firstindex(col) .- 1 .+ rows]
     end
     return NamedTuple{names}(vecs)

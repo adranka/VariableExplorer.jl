@@ -105,7 +105,7 @@ function preview(@nospecialize(x))
             summary(x)
         else
             # More than enough for the preview, even if line breaks are then collapsed.
-            _show_start(x, 4000)
+            _show_start(x isa AbstractArray ? hostcopy(x) : x, 4000)
         end
     catch err
         "<error showing value: $(typeof(err))>"
@@ -308,6 +308,11 @@ function grid_slice(x::AbstractArray, r0::Integer, r1::Integer, c0::Integer, c1:
     nc = ndims(x) == 1 ? 1 : size(x, 2)
     r0, r1 = clamp(r0, 0, nr), clamp(r1, 0, nr)
     c0, c1 = clamp(c0, 0, nc), clamp(c1, 0, nc)
+    if isremote(x)
+        ranges = ndims(x) == 1 ? (axes(x, 1)[r0+1:r1],) : (axes(x, 1)[r0+1:r1], axes(x, 2)[c0+1:c1])
+        # The block holds only what was asked for, so it is sliced in full.
+        return grid_slice(hostread(x, ranges...), 0, r1 - r0, 0, c1 - c0)
+    end
     rax = axes(x, 1)
     rows = Vector{Vector{Any}}(undef, max(r1 - r0, 0))
     for (k, i) in enumerate(r0+1:r1)
@@ -324,6 +329,9 @@ end
 
 # ---------------------------------------------------------------------------
 # Tables: anything Tables.jl supports
+
+"The columns of a table. Those of a vector of rows are collected from its elements."
+tablecolumns(x) = Tables.columns(x isa AbstractVector ? hostcopy(x) : x)
 
 """
 (rows, columns) of a table, or `nothing` when it can't be worked out cheaply. Only tables
@@ -369,10 +377,16 @@ function table_slice(cols, r0::Integer, r1::Integer, c0::Integer, c1::Integer; r
     r0, r1 = clamp(r0, 0, nr), clamp(r1, 0, nr)
     c0, c1 = clamp(c0, 0, nc), clamp(c1, 0, nc)
     columns = [Tables.getcolumn(cols, names[j]) for j in c0+1:c1]
+    # The cells of remote columns, read in one go.
+    blocks = map(columns) do col
+        isremote(col) || return nothing
+        rows === nothing && return hostread(col, axes(col, 1)[r0+1:r1])
+        return hostcopy(col)[rows[r0+1:r1]]
+    end
     out = Vector{Vector{Any}}(undef, max(r1 - r0, 0))
     for (k, i) in enumerate(r0+1:r1)
         row = rows === nothing ? i : rows[i]
-        out[k] = Any[_tablecell(col, row) for col in columns]
+        out[k] = Any[isremote(col) ? cellvalue(block[k]) : _tablecell(col, row) for (col, block) in zip(columns, blocks)]
     end
     return out
 end
@@ -459,6 +473,8 @@ function _child(label, @nospecialize(v), step)
     return info
 end
 
+_element_at(x, idx...) = isremote(x) ? something(readcell(x, idx...)) : x[idx...]
+
 "Follow `path` from `x` to the value it names."
 function resolve_path(@nospecialize(x), path)
     for step in path
@@ -474,18 +490,18 @@ function resolve_path(@nospecialize(x), path)
             p = Int.(step["a"])
             length(p) == ndims(x) ||
                 throw(ArgumentError("a $(ndims(x))-dimensional array has no element $(Tuple(p))"))
-            x = x[map(getindex, axes(x), Tuple(p))...]
+            x = _element_at(x, map(getindex, axes(x), Tuple(p))...)
         elseif haskey(step, "s")
             x = array_slice(x, step["s"], Int(step["r"]), Int(step["c"]))
         elseif haskey(step, "t")
             i, j = Int.(step["t"])
             if x isa AbstractVector
                 # A vector of rows: index the row, without building the columns.
-                x = Tables.getcolumn(x[firstindex(x)+i-1], j)
+                x = Tables.getcolumn(_element_at(x, firstindex(x) + i - 1), j)
             else
                 cols = Tables.columns(x)
                 col = Tables.getcolumn(cols, collect(Tables.columnnames(cols))[j])
-                x = col[firstindex(col)+i-1]
+                x = _element_at(col, firstindex(col) + i - 1)
             end
         else
             throw(ArgumentError("unknown path step $step"))
@@ -522,7 +538,7 @@ function describe(@nospecialize(x); tablecache = nothing, from::Integer = 0)
     elseif kind === :grid
         merge!(d, grid_info(x))
     elseif kind === :table
-        cols = tablecache === nothing ? Tables.columns(x) : tablecache(x)
+        cols = tablecache === nothing ? tablecolumns(x) : tablecache(x)
         merge!(d, table_info(cols))
         d["namedtuple"] = x isa NamedTuple   # its cells are written `t.col[i]`
     elseif kind === :tree
