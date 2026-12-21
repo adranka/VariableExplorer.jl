@@ -799,6 +799,7 @@ function sameDescription(a, b) {
 
 function childTitle(parentTitle, child) {
   if (child.step.f !== undefined) return `${parentTitle}.${child.label}`;
+  if (child.step.e !== undefined) return `${parentTitle} ∋ ${child.preview}`;
   if (child.step.k !== undefined) return `${parentTitle}[${child.label}]`;
   return /^\d+$/.test(child.label) ? `${parentTitle}[${child.label}]` : `${parentTitle}.${child.label}`;
 }

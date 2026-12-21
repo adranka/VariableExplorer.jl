@@ -15,7 +15,7 @@ const MAX_INLINE_TUPLE = 32
 
 Which viewer shows `x` in a detail tab: `:text`, `:grid` (vectors and matrices),
 `:table` (anything that supports Tables.jl) or `:tree` (fields of a struct, entries
-of a dictionary or tuple). Add a method for your own types to change it.
+of a dictionary, set or tuple). Add a method for your own types to change it.
 """
 function viewkind(x)
     x isa AbstractString && return :text
@@ -24,6 +24,7 @@ function viewkind(x)
         Tables.istable(x) && return :table
         return ndims(x) <= 2 ? :grid : :text
     end
+    x isa AbstractSet && return :tree
     _istable(x) && !_isragged(x) && return :table
     x isa Union{AbstractDict,NamedTuple,Tuple,Pair} && return :tree
     T = typeof(x)
@@ -351,18 +352,27 @@ end
 #
 # A path is a list of steps from a variable to a value inside it. Each step is
 # `{"f": i}` (field i), `{"k": id}` (value of the dictionary entry whose key has that
-# `_keyid`; the order of entries changes as a dictionary grows),
+# `_keyid`; the order of entries changes as a dictionary grows), `{"e": id}` (the element
+# of a set with that `_keyid`),
 # `{"i": i}` (element i of a tuple or pair), `{"a": [i]}` or `{"a": [i, j]}` (the
 # element of a vector or matrix at row position i and column position j) or
 # `{"t": [i, j]}` (the cell of a table at row i, in its original order, and column j),
 # all counted from 1. Positions, not indices, so offset arrays work too.
 
 struct EntryGone <: Exception end
-Base.showerror(io::IO, ::EntryGone) = print(io, "this dictionary entry no longer exists")
+Base.showerror(io::IO, ::EntryGone) = print(io, "this entry no longer exists")
 
-# Text, because a hash doesn't fit a JavaScript number. An `IdDict` can hold keys that are
-# equal but not identical.
-_keyid(d::AbstractDict, @nospecialize(k)) = string(d isa IdDict ? objectid(k) : hash(k); base = 16)
+# Text, because a hash doesn't fit a JavaScript number. An `IdDict` or `IdSet` can hold keys
+# that are equal but not identical.
+_keyid(d::Union{AbstractDict,AbstractSet}, @nospecialize(k)) =
+    string(d isa Union{IdDict,Base.IdSet} ? objectid(k) : hash(k); base = 16)
+
+function _element(s::AbstractSet, id::AbstractString)
+    for v in s
+        _keyid(s, v) == id && return v
+    end
+    throw(EntryGone())
+end
 
 function _entry(d::AbstractDict, id::AbstractString)
     for (k, v) in d
@@ -379,6 +389,12 @@ function children(@nospecialize(x))
         for (i, (k, v)) in enumerate(x)
             i > MAX_TREE_CHILDREN && break
             push!(out, _child(_truncate(cellvalue_string(k), MAX_PREVIEW_CHARS), v, Dict("k" => _keyid(x, k))))
+        end
+    elseif x isa AbstractSet
+        total = length(x)
+        for (i, v) in enumerate(x)
+            i > MAX_TREE_CHILDREN && break
+            push!(out, _child("∋", v, Dict("e" => _keyid(x, v))))
         end
     elseif x isa NamedTuple
         total = nfields(x)
@@ -425,6 +441,8 @@ function resolve_path(@nospecialize(x), path)
             x = x[Int(step["i"])]
         elseif haskey(step, "k")
             x = _entry(x, step["k"])
+        elseif haskey(step, "e")
+            x = _element(x, step["e"])
         elseif haskey(step, "a")
             p = Int.(step["a"])
             x = if length(p) == 1 && ndims(x) == 1

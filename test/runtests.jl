@@ -477,6 +477,27 @@ end
     end
 end
 
+@testset "sets show their elements" begin
+    s = Set{Any}([1, "two", (a = 3, b = [4, 5])])
+    @test VE.viewkind(s) === :tree && VE.sizestring(s) == "3 entries"
+    c = VE.children(s)
+    @test c["total"] == 3
+    @test Set(ch["preview"] for ch in c["children"]) == Set(["1", "\"two\"", "(a = 3, b = [4, 5])"])
+    steps = Dict(ch["preview"] => ch["step"] for ch in c["children"])
+    union!(s, 100:300)                            # reorders the elements
+    @test VE.resolve_path(s, [steps["\"two\""]]) == "two"
+    @test VE.resolve_path(s, [steps["(a = 3, b = [4, 5])"], Dict("i" => 2)]) == [4, 5]
+    delete!(s, "two")
+    @test_throws VE.EntryGone VE.resolve_path(s, [steps["\"two\""]])
+
+    @test VE.viewkind(Set([(a = 1,), (a = 2,)])) === :tree
+    @test isempty(VE.children(Set())["children"])
+    @test [ch["preview"] for ch in VE.children(BitSet([3, 1]))["children"]] == ["1", "3"]
+    big = VE.children(Set(1:5000))
+    @test big["total"] == 5000 && length(big["children"]) == VE.MAX_TREE_CHILDREN
+    @test VE.describe(s)["kind"] == "tree"
+end
+
 @testset "vectors of different lengths aren't a table" begin
     nt = (a = [1], b = [1, 2, 3])
     @test VE.viewkind(nt) === :tree && VE.sizestring(nt) == "2"
