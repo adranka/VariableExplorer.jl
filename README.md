@@ -24,7 +24,7 @@ Then work in the REPL as usual. Each tab shows a variable in the way that suits 
 | Vectors and matrices | A grid of values, loaded as you scroll; wide matrices page through 100 columns at a time |
 | Arrays with 3 or more dimensions | A grid of one slice. Pick the dimensions to use as rows and columns, and the index in each of the others |
 | DataFrames and other [Tables.jl](https://github.com/JuliaData/Tables.jl) tables | A table with column names and types, which you can sort and filter |
-| Structs, dictionaries, sets, tuples, named tuples | A tree of fields, entries or elements. Double-click an entry to open it in its own tab |
+| Structs, dictionaries, sets, tuples, named tuples | A tree of fields, entries or elements. Double-click an entry to open it in its own tab. More than 1,000 entries are shown in pages |
 | Anything else | Its printed value |
 
 A named tuple or dictionary of vectors is shown as a table if the vectors have the same

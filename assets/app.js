@@ -317,6 +317,7 @@ class Tab {
     this.colStart = 0;
     this.slice = null;           // what an array with over 2 dimensions shows: { pos, r, c }
     this.formats = new Map();    // number formats the user picked, by column
+    this.pages = new Map();      // first entry shown of a tree's lists, by path
     this.expanded = new Set();   // tree entries the user opened, kept across refreshes
 
     this.button = el('button', { class: 'tab', role: 'tab', title },
@@ -391,7 +392,7 @@ class Tab {
     this.loading = true;
     this.stale = false;
     try {
-      const d = await request('describe', { name: this.name, path: this.path });
+      const d = await request('describe', { name: this.name, path: this.path, from: this.pageStart(this.path) });
       this.setGone(false);
       this.render(d);
     } catch (err) {
@@ -811,13 +812,47 @@ class Tab {
     this.content.append(tree);
   }
 
+  pageStart(path) { return this.pages.get(JSON.stringify(path)) || 0; }
+
+  // The entries of one value: a page of them, with a pager above and below if there are
+  // more.
   treeList(d, path, title) {
-    const ul = el('ul', { role: 'group' });
-    for (const child of d.children) ul.append(this.treeNode(child, path, title));
-    if (d.total > d.children.length) {
-      ul.append(el('li', { class: 'more' }, `… and ${d.total - d.children.length} more`));
-    }
-    return ul;
+    const list = el('div', { class: 'treelist' });
+    let latest = 0;
+    const show = (data) => {
+      this.pages.set(JSON.stringify(path), data.from);
+      const ul = el('ul', { role: 'group' });
+      for (const child of data.children) ul.append(this.treeNode(child, path, title));
+      const paged = data.total > data.pagesize;
+      list.replaceChildren(...(paged ? [this.treePager(data, go), ul, this.treePager(data, go)] : [ul]));
+    };
+    const go = async (from) => {
+      const turn = ++latest;
+      try {
+        const data = await request('children', { name: this.name, path, from });
+        if (turn !== latest || !list.isConnected) return;
+        show(data);
+        list.scrollIntoView({ block: 'start' });
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+    show(d);
+    return list;
+  }
+
+  treePager(d, go) {
+    const last = d.from + d.children.length;
+    const input = el('input', { type: 'number', min: '1', max: String(d.total), 'aria-label': 'Go to entry', placeholder: 'entry' });
+    input.addEventListener('keydown', (e) => {
+      const n = parseInt(input.value, 10);
+      if (e.key === 'Enter' && !Number.isNaN(n)) go(Math.max(0, n - 1));
+    });
+    const prev = el('button', { title: 'Previous entries', onclick: () => go(d.from - d.pagesize) }, '◀');
+    const next = el('button', { title: 'Next entries', onclick: () => go(last) }, '▶');
+    prev.disabled = d.from === 0;
+    next.disabled = last >= d.total;
+    return el('div', { class: 'colpager' }, prev, next, el('span', {}, `Entries ${d.from + 1}–${last} of ${d.total}`), input);
   }
 
   treeNode(child, parentPath, parentTitle) {
@@ -841,7 +876,7 @@ class Tab {
       else this.expanded.delete(pathKey);
       if (!expanded) { if (sub) sub.remove(); sub = null; return; }
       try {
-        const data = await request('children', { name: this.name, path });
+        const data = await request('children', { name: this.name, path, from: this.pageStart(path) });
         if (!expanded) return;
         sub = this.treeList(data, path, title);
         li.append(sub);

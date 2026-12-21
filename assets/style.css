@@ -222,7 +222,8 @@ pre.text.nowrap { white-space: pre; word-break: normal; }
 /* Tree */
 .tree { flex: 1; overflow: auto; padding: 4px 0; font-family: var(--mono); font-size: 12.5px; }
 .tree ul { list-style: none; margin: 0; padding-left: 18px; }
-.tree > ul { padding-left: 4px; }
+.tree > .treelist > ul { padding-left: 4px; }
+.treelist .colpager { border: none; font-family: var(--sans, inherit); }
 .node {
   display: grid;
   grid-template-columns: 18px minmax(80px, max-content) minmax(0, 1fr);
@@ -237,7 +238,6 @@ pre.text.nowrap { white-space: pre; word-break: normal; }
 .node .key { font-weight: 600; white-space: nowrap; }
 .node .val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .node .val .t { color: var(--muted); margin-right: 8px; }
-.tree .more { color: var(--muted); padding: 2px 30px; }
 details.repr { border-bottom: 1px solid var(--border); flex: none; max-height: 40%; overflow: auto; }
 details.repr summary { padding: 6px 12px; cursor: pointer; color: var(--muted); }
 details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono); white-space: pre; }

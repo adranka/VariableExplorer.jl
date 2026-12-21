@@ -6,7 +6,7 @@
 const MAX_PREVIEW_CHARS = 120
 const MAX_TEXT_CHARS = 5_000_000
 const MAX_CELL_CHARS = 500
-const MAX_TREE_CHILDREN = 1000
+const MAX_TREE_CHILDREN = 1000   # entries on one page of a tree
 const MAX_INLINE_ARRAY = 12
 const MAX_INLINE_TUPLE = 32
 
@@ -417,45 +417,36 @@ function _entry(d::AbstractDict, id::AbstractString)
     throw(EntryGone())
 end
 
-function children(@nospecialize(x))
-    out = Dict{String,Any}[]
-    total = 0
-    if x isa AbstractDict
-        total = length(x)
-        for (i, (k, v)) in enumerate(x)
-            i > MAX_TREE_CHILDREN && break
-            push!(out, _child(_truncate(cellvalue_string(k), MAX_PREVIEW_CHARS), v, Dict("k" => _keyid(x, k))))
-        end
+"""
+    children(x, from = 0) -> Dict
+
+One page, of up to `MAX_TREE_CHILDREN`, of the entries, elements or fields of `x`. It is
+the page holding entry `from` (counted from 0), or the last one if there are fewer.
+"""
+function children(@nospecialize(x), from::Integer = 0)
+    total = x isa Union{AbstractDict,AbstractSet} ? length(x) : nfields(x)
+    from = clamp(from, 0, max(total - 1, 0))
+    from -= from % MAX_TREE_CHILDREN
+    page(itr) = Iterators.take(Iterators.drop(itr, from), MAX_TREE_CHILDREN)
+    out = if x isa AbstractDict
+        Dict{String,Any}[_child(_truncate(cellvalue_string(k), MAX_PREVIEW_CHARS), v, Dict("k" => _keyid(x, k))) for (k, v) in page(x)]
     elseif x isa AbstractSet
-        total = length(x)
-        for (i, v) in enumerate(x)
-            i > MAX_TREE_CHILDREN && break
-            push!(out, _child("∋", v, Dict("e" => _keyid(x, v))))
-        end
-    elseif x isa NamedTuple
-        total = nfields(x)
-        for i in 1:min(total, MAX_TREE_CHILDREN)
-            push!(out, _child(string(fieldname(typeof(x), i)), getfield(x, i), Dict("i" => i)))
-        end
-    elseif x isa Union{Tuple,Pair}
-        total = nfields(x)
-        for i in 1:min(total, MAX_TREE_CHILDREN)
-            push!(out, _child(string(i), getfield(x, i), Dict("i" => i)))
-        end
+        Dict{String,Any}[_child("∋", v, Dict("e" => _keyid(x, v))) for v in page(x)]
     else
-        T = typeof(x)
-        total = fieldcount(T)
-        for i in 1:min(total, MAX_TREE_CHILDREN)
-            label = string(fieldname(T, i))
-            if isdefined(x, i)
-                push!(out, _child(label, getfield(x, i), Dict("f" => i)))
-            else
-                push!(out, Dict{String,Any}("label" => label, "type" => string(fieldtype(T, i)),
-                    "preview" => "#undef", "kind" => "text", "expandable" => false, "step" => nothing))
-            end
-        end
+        Dict{String,Any}[_fieldchild(x, i) for i in page(1:total)]
     end
-    return Dict{String,Any}("children" => out, "total" => total)
+    return Dict{String,Any}("children" => out, "total" => total, "from" => from, "pagesize" => MAX_TREE_CHILDREN)
+end
+
+"Field `i` of a struct, or element `i` of a tuple, named tuple or pair."
+function _fieldchild(@nospecialize(x), i::Int)
+    x isa Union{Tuple,Pair} && return _child(string(i), getfield(x, i), Dict("i" => i))
+    T = typeof(x)
+    label = string(fieldname(T, i))
+    x isa NamedTuple && return _child(label, getfield(x, i), Dict("i" => i))
+    isdefined(x, i) && return _child(label, getfield(x, i), Dict("f" => i))
+    return Dict{String,Any}("label" => label, "type" => string(fieldtype(T, i)),
+        "preview" => "#undef", "kind" => "text", "expandable" => false, "step" => nothing)
 end
 
 cellvalue_string(@nospecialize(k)) = k isa AbstractString ? repr(k) : sprint(show, k; context = :compact => true)
@@ -510,9 +501,9 @@ end
     describe(x) -> Dict
 
 Everything a detail tab needs before it requests data: the viewer, type, size,
-and for text the full contents.
+for text the full contents, and for a tree the page of entries that holds entry `from`.
 """
-function describe(@nospecialize(x); tablecache = nothing)
+function describe(@nospecialize(x); tablecache = nothing, from::Integer = 0)
     kind = viewkind(x)
     d = Dict{String,Any}(
         "kind" => string(kind),
@@ -537,7 +528,7 @@ function describe(@nospecialize(x); tablecache = nothing)
     elseif kind === :tree
         s = _haslongtuple(x) ? _show_start(x, 20_000) : first(text_content(x))
         d["text"] = _truncate(s, 20_000)
-        merge!(d, children(x))
+        merge!(d, children(x, from))
     end
     return d
 end

@@ -283,7 +283,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
     _require_idle(srv)
     if type == "describe"
         name, path, x = _target(srv, msg)
-        d = describe(x; tablecache = v -> _columns(srv, name, path, v))
+        d = describe(x; tablecache = v -> _columns(srv, name, path, v), from = Int(get(msg, "from", 0)))
         d["version"] = version_of(srv.tracker, name)
         d["editable"] = !srv.readonly && editable(srv.tracker.mod, name, path, x)
         if d["editable"] && d["kind"] == "text"
@@ -319,7 +319,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         return Dict{String,Any}("filename" => export_filename(title, x), "dir" => pwd())
     elseif type == "children"
         name, path, x = _target(srv, msg)
-        return children(x)
+        return children(x, Int(get(msg, "from", 0)))
     elseif type == "set_cell"
         # name, path, row (counted from 1 in the original order), col (from 0), the typed
         # value, and the version and cell value (`old`) the window saw.

@@ -542,6 +542,29 @@ end
     @test String(take!(io)) == "[1 2; 3 4; 5 6]"
 end
 
+@testset "pages of trees" begin
+    d = Dict(i => -i for i in 1:2500)
+    pages = [VE.children(d, from) for from in (0, 1000, 2000)]
+    @test [length(p["children"]) for p in pages] == [1000, 1000, 500]
+    @test [p["from"] for p in pages] == [0, 1000, 2000]
+    @test all(p -> p["total"] == 2500, pages)
+    @test sort([parse(Int, c["label"]) for p in pages for c in p["children"]]) == 1:2500   # each once
+    c = pages[3]["children"][end]
+    @test VE.resolve_path(d, [c["step"]]) == -parse(Int, c["label"])
+    @test VE.children(d, 1234)["from"] == 1000            # the page holding the entry
+    @test VE.children(d, 99_999)["from"] == 2000          # the last page
+    @test VE.children(d, -5)["from"] == 0
+    @test VE.children(Dict(), 10)["from"] == 0
+    @test length(VE.children(Dict(i => i for i in 1:2000), 5000)["children"]) == 1000
+
+    s = Set(1:1500)
+    @test sort([parse(Int, c["preview"]) for from in (0, 1000) for c in VE.children(s, from)["children"]]) == 1:1500
+    t = ntuple(identity, 1500)
+    c = VE.children(t, 1000)["children"][1]
+    @test c["label"] == "1001" && VE.resolve_path(t, [c["step"]]) == 1001
+    @test VE.describe(d; from = 2000)["from"] == 2000
+end
+
 @testset "sets show their elements" begin
     s = Set{Any}([1, "two", (a = 3, b = [4, 5])])
     @test VE.viewkind(s) === :tree && VE.sizestring(s) == "3 entries"
