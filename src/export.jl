@@ -121,3 +121,60 @@ function export_filename(title::AbstractString, @nospecialize(x))
     isempty(base) && (base = "variable")
     return string(base, istabular(x) ? ".csv" : ".txt")
 end
+
+# ---------------------------------------------------------------------------
+# Julia code
+
+"""
+    write_julia(io, x; rows = nothing, cols = nothing)
+
+Write Julia code that rebuilds `x`, for pasting into the REPL: what `repr` prints, in
+full. A table that doesn't print as code, such as a DataFrame, is written as a named
+tuple of columns, passed to its type when `Main` knows that type:
+`DataFrame((a = [1, 2], b = ["x", "y"]))`. With `rows`, a table is written with only
+those rows, in that order.
+"""
+function write_julia(io::IO, @nospecialize(x); rows = nothing, cols = nothing)
+    io = IOContext(io, :limit => false)
+    istable = viewkind(x) === :table
+    if !istable || rows === nothing
+        code = sprint(show, x; context = io)
+        if !istable || parses_as_julia(code)
+            write(io, code)
+            return
+        end
+    end
+    if x isa AbstractVector
+        # A vector of rows, such as named tuples, prints as code already.
+        show(io, rows === nothing ? x : x[firstindex(x) .- 1 .+ rows])
+    else
+        nt = _column_tuple(cols === nothing ? Tables.columns(x) : cols, rows)
+        T = typeof(x)
+        if x isa Union{NamedTuple,AbstractDict}
+            show(io, nt)
+        elseif isdefined(Main, nameof(T)) && getglobal(Main, nameof(T)) === T.name.wrapper
+            print(io, nameof(T), '(')
+            show(io, nt)
+            print(io, ')')
+        else
+            show(io, nt)
+        end
+    end
+    return
+end
+
+function _column_tuple(cols, rows)
+    names = Tuple(Symbol.(Tables.columnnames(cols)))
+    vecs = map(names) do n
+        col = Tables.getcolumn(cols, n)
+        rows === nothing ? collect(col) : col[firstindex(col) .- 1 .+ rows]
+    end
+    return NamedTuple{names}(vecs)
+end
+
+"Whether `code` parses as one Julia expression. Very long code is assumed to."
+function parses_as_julia(code::AbstractString)
+    ncodeunits(code) > 10_000_000 && return true
+    ex = Meta.parse(code; raise = false)
+    return !(ex isa Expr && ex.head in (:error, :incomplete))
+end

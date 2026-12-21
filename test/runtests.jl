@@ -17,6 +17,15 @@ mutable struct Partial
     Partial(a) = new(a)
 end
 
+# A table type that, like a DataFrame, doesn't print as code.
+struct ColTable
+    cols::NamedTuple
+end
+VE.Tables.istable(::Type{ColTable}) = true
+VE.Tables.columnaccess(::Type{ColTable}) = true
+VE.Tables.columns(t::ColTable) = t.cols
+Base.show(io::IO, t::ColTable) = print(io, "ColTable with ", length(t.cols), " columns")
+
 @testset "VariableExplorer.jl" begin
 
 @testset "viewkind" begin
@@ -159,6 +168,32 @@ end
     @test VE.export_filename("α", 1) == "α.txt"
     @test VE.export_filename("[]", 1) == "variable.txt"
     @test VE._content_disposition("α.csv") == "attachment; filename=\"_.csv\"; filename*=UTF-8''%CE%B1.csv"
+end
+
+@testset "copy as Julia code" begin
+    jl(x; kw...) = (io = IOBuffer(); VE.write_julia(io, x; kw...); String(take!(io)))
+    roundtrip(x) = eval(Meta.parse(jl(x)))
+    for x in Any[[1, 2, 3], [1.5 2; 3 4], "a\nb\$x", Dict(:k => [1, 2]), 1:10, Float32[1, 2],
+                 [1, missing], (1, "two"), zeros(0, 3), [0.1 + 0.2], rand(2, 2, 2)]
+        @test isequal(roundtrip(x), x)
+    end
+    @test jl(collect(1:100_000)) |> length > 500_000   # not shortened with ⋮
+    t = (a = [1, 2, 3], var"my col" = ["x", "y", "z"])
+    @test isequal(roundtrip(t), t)
+    @test jl(t; rows = [3, 1]) == "(a = [3, 1], var\"my col\" = [\"z\", \"x\"])"
+    rowtable = [(a = 1, b = 2.5), (a = 2, b = 3.5)]
+    @test isequal(roundtrip(rowtable), rowtable)
+    @test jl(rowtable; rows = [2]) == "[(a = 2, b = 3.5)]"
+    ct = ColTable((a = [1, 2], b = ["x", "y"]))
+    @test jl(ct) == "ColTable((a = [1, 2], b = [\"x\", \"y\"]))"
+    @test roundtrip(ct).cols == ct.cols
+    @test jl(ct; rows = [2]) == "ColTable((a = [2], b = [\"y\"]))"
+    d = Dict(:k => [1, 2])                                # a table, but prints as code
+    @test jl(d) == "Dict(:k => [1, 2])"
+    @test jl(d; rows = [2]) == "(k = [2],)"
+    @test VE.parses_as_julia("[1, 2]")
+    @test !VE.parses_as_julia("ColTable with 2 columns")
+    @test !VE.parses_as_julia("[1, 2")
 end
 
 @testset "trees" begin
@@ -333,6 +368,20 @@ end
             @test occursin("filename=\"tbl.csv\"", HTTP.header(r, "Content-Disposition"))
             r = data(Dict("name" => "p", "path" => JSON.json([Dict("i" => 1), Dict("k" => 1)]), "mode" => "export", "title" => "p.inner[:k]"))
             @test String(r.body) == "1\n2\n3\n" && occursin("p.inner_k.csv", HTTP.header(r, "Content-Disposition"))
+            r = data(Dict("name" => "tbl", "mode" => "julia", "sort" => JSON.json(view["sort"])))
+            @test String(r.body) == "(a = [2, 1], b = [\"y\", \"x\"])"
+            @test String(data(Dict("name" => "s", "mode" => "julia")).body) == "\"hello\""
+            r = data(Dict("name" => "p", "mode" => "julia"))
+            @test r.status == 200 && eval(Meta.parse(String(r.body))) == Core.eval(m, :p)
+            Core.eval(m, :(odd = $(ColTable((a = [1],)))))
+            Core.eval(m, :(unparsable = $(Partial(1))))   # prints `#undef`
+            VE.scan!(t)
+            next_of_type("update")
+            r = data(Dict("name" => "odd", "mode" => "julia"))
+            @test String(r.body) == "ColTable((a = [1],))"
+            r = data(Dict("name" => "unparsable", "mode" => "julia"))
+            @test r.status == 422 && occursin("doesn't print as Julia code", String(r.body))
+            @test data(Dict("name" => "M", "mode" => "bogus")).status == 400
             @test data(Dict("name" => "gone")).status == 404
             @test data(Dict("name" => "M", "path" => "not json")).status == 400
             @test HTTP.get("$base/data?name=M&token=wrong"; status_exception = false).status == 403

@@ -43,13 +43,18 @@ left stay those of the original table, and the tab shows how many rows pass.
   as tab-separated text, so they paste into the cells of Excel, LibreOffice or Google
   Sheets; tables include a header row of column names. Other values are copied as text:
   strings as they are, anything else as the REPL prints it, in full.
+- **Copy as Julia** puts code that rebuilds the value on the clipboard, to paste into
+  the REPL: `[1.0 2.0; 3.0 4.0]`, `(a = [1, 2], b = ["x", "y"])`. A DataFrame or other
+  table that doesn't print as code is copied as its columns passed to its type, such as
+  `DataFrame((a = [1, 2], b = ["x", "y"]))`. Values that don't print as code, such as a
+  struct with a custom `show`, can't be copied this way.
 - **Export** saves a value to a file: CSV for vectors, matrices and tables, text for
   anything else. The window asks where to save it, starting in Julia's working
   directory.
 
 Copy and Export are buttons on each tab, and in the right-click menu of a variable in the
-list or of an entry in a tree. Ctrl+C on a selected variable copies it, and Ctrl+C on a
-grid cell copies that cell. A sorted or filtered table is copied and exported as it is
+list or of an entry in a tree. Ctrl+C on a selected variable copies it, Ctrl+Shift+C
+copies it as Julia code, and Ctrl+C on a grid cell copies that cell. A sorted or filtered table is copied and exported as it is
 shown. Numbers keep full precision, whatever the grid shows. Values of more than 5
 million cells are too big to copy: export them instead.
 

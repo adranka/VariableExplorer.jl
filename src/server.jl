@@ -281,10 +281,10 @@ end
 # ---------------------------------------------------------------------------
 # Copying and exporting
 #
-# GET /data?token=…&name=…&path=…&mode=copy|export, with `sort` and `filter` as in a
-# `slice` message so that a table is copied or exported as the window shows it. `path`,
-# `sort` and `filter` are JSON. A copy is tab-separated or plain text; an export is a
-# CSV or text file download.
+# GET /data?token=…&name=…&path=…&mode=copy|julia|export, with `sort` and `filter` as
+# in a `slice` message so that a table is copied or exported as the window shows it.
+# `path`, `sort` and `filter` are JSON. A copy is tab-separated or plain text, a Julia
+# copy is code that rebuilds the value, and an export is a CSV or text file download.
 
 function serve_data(srv::ExplorerServer, stream, query)
     local name, path, x, msg
@@ -299,11 +299,13 @@ function serve_data(srv::ExplorerServer, stream, query)
         status = err isa VariableGone ? 404 : 400
         return _respond(stream, status, _truncate(sprint(showerror, err), 2000))
     end
-    download = get(query, "mode", "copy") == "export"
-    return Base.invokelatest(_serve_value, srv, stream, name, path, x, msg, download)
+    mode = get(query, "mode", "copy")
+    mode in ("copy", "julia", "export") || return _respond(stream, 400, "unknown mode `$mode`")
+    return Base.invokelatest(_serve_value, srv, stream, name, path, x, msg, mode)
 end
 
-function _serve_value(srv::ExplorerServer, stream, name, path, x, msg, download::Bool)
+function _serve_value(srv::ExplorerServer, stream, name, path, x, msg, mode::String)
+    download = mode == "export"
     tabular = istabular(x)
     cols = rows = nothing
     body = IOBuffer()
@@ -317,11 +319,19 @@ function _serve_value(srv::ExplorerServer, stream, name, path, x, msg, download:
             if tabular && copy_cells(x, cols, rows) > MAX_COPY_CELLS
                 return _respond(stream, 413, "`$name` is too big to copy ($(copy_cells(x, cols, rows)) cells). Export it to a file instead.")
             end
-            tabular ? write_delimited(body, x, '\t'; rows, cols) : write_text(body, x)
+            if mode == "julia"
+                write_julia(body, x; rows, cols)
+            else
+                tabular ? write_delimited(body, x, '\t'; rows, cols) : write_text(body, x)
+            end
             if body.size > MAX_COPY_BYTES
                 return _respond(stream, 413, "`$name` is too big to copy ($(Base.format_bytes(body.size))). Export it to a file instead.")
             end
-            return _respond(stream, 200, take!(body))
+            code = take!(body)
+            if mode == "julia" && !parses_as_julia(String(copy(code)))
+                return _respond(stream, 422, "`$name` doesn't print as Julia code, so it can't be copied as code. Copy it as text instead.")
+            end
+            return _respond(stream, 200, code)
         end
     catch err
         return _respond(stream, 500, _truncate(sprint(showerror, err), 2000))

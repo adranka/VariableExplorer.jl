@@ -141,6 +141,7 @@ function initVariableList() {
       if (!e.data) return;
       if (e.event.key === 'Enter') openTab(e.data.name, [], e.data.name);
       else if (isCopyKey(e.event)) { e.event.preventDefault(); copyValue(varTarget(e.data.name)); }
+      else if (isCopyKey(e.event, true)) { e.event.preventDefault(); copyValue(varTarget(e.data.name), 'julia'); }
     },
     onCellContextMenu: (e) => {
       if (!e.data) return;
@@ -149,6 +150,7 @@ function initVariableList() {
       showMenu(e.event, [
         { label: 'Open', action: () => openTab(t.name, [], t.title) },
         { label: 'Copy', hint: 'Ctrl+C', action: () => copyValue(t) },
+        { label: 'Copy as Julia code', hint: 'Ctrl+Shift+C', action: () => copyValue(t, 'julia') },
         { label: exportLabel(e.data.kind), action: () => exportValue(t) },
       ]);
     },
@@ -295,9 +297,10 @@ class Tab {
     this.viewEl = el('span', { class: 'muted' });
     this.exportBtn = el('button', { title: 'Save to a file', onclick: () => exportValue(this.target()) }, 'Export…');
     const copyBtn = el('button', { title: 'Copy all of it to the clipboard', onclick: () => copyValue(this.target()) }, 'Copy');
+    const juliaBtn = el('button', { title: 'Copy Julia code that rebuilds it, to paste into the REPL', onclick: () => copyValue(this.target(), 'julia') }, 'Copy as Julia');
     this.body = el('div', { class: 'tabbody', role: 'tabpanel' },
       el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl, this.viewEl,
-        el('span', { class: 'actions' }, copyBtn, this.exportBtn)),
+        el('span', { class: 'actions' }, copyBtn, juliaBtn, this.exportBtn)),
       this.banner, this.content);
     document.getElementById('tabbodies').append(this.body);
     this.load();
@@ -494,6 +497,7 @@ class Tab {
         showMenu(e.event, [
           { label: 'Copy cell', hint: 'Ctrl+C', action: () => copyText(cellText(e), 'Copied the cell') },
           { label: t.view ? 'Copy all rows shown' : 'Copy all', action: () => copyValue(t) },
+          { label: t.view ? 'Copy rows shown as Julia code' : 'Copy all as Julia code', action: () => copyValue(t, 'julia') },
           { label: t.view ? 'Export rows shown…' : exportLabel(d.kind), action: () => exportValue(t) },
         ]);
       },
@@ -596,6 +600,7 @@ class Tab {
       showMenu(e, [
         { label: 'Open', action: () => openTab(this.name, path, title) },
         { label: 'Copy', action: () => copyValue(t) },
+        { label: 'Copy as Julia code', action: () => copyValue(t, 'julia') },
         { label: exportLabel(child.kind), action: () => exportValue(t) },
       ]);
     });
@@ -631,7 +636,9 @@ function childTitle(parentTitle, child) {
 // into spreadsheet cells, and the printed value for everything else. An export is a
 // download of a CSV or text file; in the window, Electron asks where to save it.
 
-function isCopyKey(ev) { return (ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'c'; }
+function isCopyKey(ev, shift = false) {
+  return (ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.shiftKey === shift && ev.key.toLowerCase() === 'c';
+}
 
 function varTarget(name) { return { name, path: [], title: name, view: null }; }
 
@@ -646,13 +653,15 @@ function dataUrl(t, mode, extra = {}) {
   return `/data?${q}`;
 }
 
-async function copyValue(t) {
+// `mode` is 'copy' for values and text, or 'julia' for code that rebuilds the value.
+async function copyValue(t, mode = 'copy') {
   const timer = setTimeout(() => toast(`Copying ${t.title}…`), 300);
   try {
-    const res = await fetch(dataUrl(t, 'copy'));
+    const res = await fetch(dataUrl(t, mode));
     const text = await res.text();
     if (!res.ok) throw new Error(text);
-    await copyText(text, `Copied ${t.title}${t.view ? ', as sorted and filtered' : ''}`);
+    const what = mode === 'julia' ? `${t.title} as Julia code` : t.title;
+    await copyText(text, `Copied ${what}${t.view ? ', as sorted and filtered' : ''}`);
   } catch (err) {
     toast(err.message, true);
   } finally {
