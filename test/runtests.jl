@@ -651,6 +651,24 @@ end
         @test VE.resolve_path(t, [Dict("t" => [3, 1])]) == 3
     end
 
+    # Blocks that span the parts of several processes, which haven't loaded VariableExplorer.
+    Distributed = DistributedArrays.Distributed
+    pids = Distributed.addprocs(4; exeflags = "--project=$(Base.active_project())")
+    try
+        Distributed.remotecall_eval(Main, pids, :(import DistributedArrays))
+        x = DistributedArrays.distribute(A; procs = pids, dist = (2, 2))
+        @test length(x.pids) == 4
+        @test all(VE.hostread(x, r, c) == A[r, c] for i in 1:4 for r in (i:4, 1:i) for j in 1:6 for c in (j:6, 1:j))
+        @test VE.hostcopy(x') == A' && VE.hostcopy(view(x, 2:4, 3)) == A[2:4, 3]
+        @test VE.hostcopy(view(x, [4, 1, 4], 2:5)) == A[[4, 1, 4], 2:5]
+        @test VE.hostread(view(x, [4, 1, 3], :), 2:3, 3:4) == A[[1, 3], 3:4]
+        @test VE.hostcopy(view(x, Int[], :)) == zeros(0, 6)
+        @test VE.hostread(x, 2:1, 1:6) == zeros(0, 6)
+        @test_throws BoundsError VE.hostread(x, 1:5, 1:6)
+    finally
+        Distributed.rmprocs(pids)
+    end
+
     # A GPU array can be edited, also through slices, and undone.
     x, y = JLArray(A), JLArray(B)
     m = Module(:RemoteTest)
