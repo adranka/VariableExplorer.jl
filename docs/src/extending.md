@@ -2,7 +2,8 @@
 
 Most types need nothing: arrays open as a grid, anything that supports
 [Tables.jl](https://github.com/JuliaData/Tables.jl) as a table, and structs and dictionaries as
-a tree. To show a type in another way, add methods to the functions on this page. In the REPL or
+a tree. A type with a `show` method for `MIME"image/png"` or `MIME"image/svg+xml"` opens as that
+picture. To show a type in another way, add methods to the functions on this page. In the REPL or
 `startup.jl`, define them after `using VariableExplorer`. A package adds them in an extension.
 
 ## In a package

@@ -5,6 +5,8 @@ using JLArrays: JLArray, JLArrays
 import DistributedArrays
 import Infiltrator
 import CategoricalArrays
+using Base64: base64decode
+using Colors: Gray, HSV, N0f8, RGB, RGBA
 import DiskArrays
 import HDF5
 using DimensionalData: DimensionalData, DimArray, Dim, X, Y, Ti
@@ -47,6 +49,19 @@ mutable struct Partial
     a::Int
     b::Any
     Partial(a) = new(a)
+end
+
+# A figure of a plotting package, which draws itself as one type of picture.
+struct Drawing
+    mime::String
+    bytes::Any
+end
+const DRAWN_ON = Ref(0)
+Base.showable(::MIME{M}, d::Drawing) where {M} = String(M) == d.mime
+function Base.show(io::IO, ::Union{MIME"image/png",MIME"image/svg+xml"}, d::Drawing)
+    DRAWN_ON[] = Threads.threadid()
+    d.bytes === nothing && error("no bytes")
+    write(io, d.bytes)
 end
 
 # A table type that, like a DataFrame, doesn't print as code.
@@ -1095,6 +1110,83 @@ VE.columnunit(::Type{Celsius}) = (; label = "°C", number = Float64, strip = c -
     for name in (:viewkind, :preview, :sizestring, :showvariable, :showcode, :showas, :plainvalue, :choices, :columnunit, :axislabels,
                  :storedentries, :isremote, :isondisk, :hostread, :canstore, :remotestore!)
         @test Base.ispublic(VE, name) && Base.Docs.hasdoc(VE, name)
+    end
+end
+
+@testset "plots and images" begin
+    png(x) = VE.describe(VE.tableview(x))
+    decode(d) = base64decode(split(d["image"], ","; limit = 2)[2])
+    # The pixels of a PNG written by `encode_png`, as height × width × RGBA.
+    function pixels(bytes)
+        @test bytes[1:8] == UInt8[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+        int(at) = Int(ntoh(only(reinterpret(UInt32, bytes[at:at+3]))))
+        w, h = int(17), int(21)
+        data = bytes[42:41+int(34)]
+        raw = Vector{UInt8}(undef, h * (4w + 1))
+        len = Ref{Culong}(length(raw))
+        @test 0 == @ccall VE.libz.uncompress(raw::Ptr{UInt8}, len::Ref{Culong}, data::Ptr{UInt8}, length(data)::Culong)::Cint
+        rows = reshape(raw, 4w + 1, h)
+        @test all(==(0), rows[1, :])
+        return permutedims(reshape(rows[2:end, :], 4, w, h), (3, 2, 1))
+    end
+
+    # A matrix of colors is a grid, which opens as an image.
+    img = [RGB{N0f8}(1, 0, 0) RGB{N0f8}(0, 1, 0) RGB{N0f8}(0, 0, 1); RGB{N0f8}(1, 1, 1) RGB{N0f8}(0, 0, 0) RGB{N0f8}(1, 1, 0)]
+    d = VE.describe(img)
+    @test d["kind"] == "grid" && d["tableview"] == "Image" && d["plainview"] == "Array" && d["opentable"]
+    d = png(img)
+    @test d["kind"] == "image" && d["pixels"] && d["size"] == VE.sizestring(img) && startswith(d["image"], "data:image/png;base64,")
+    p = pixels(decode(d))
+    @test size(p) == (2, 3, 4) && p[1, 1, :] == [255, 0, 0, 255] && p[1, 3, :] == [0, 0, 255, 255] && p[2, 3, :] == [255, 255, 0, 255]
+    # Other colors, transparency, and values outside 0 to 1.
+    @test pixels(first(VE.draw([Gray(0.5) Gray(NaN) Gray(2.0)])))[1, :, 1] == [128, 0, 255]
+    @test pixels(first(VE.draw([RGBA(0, 0, 1, 0.2);;])))[1, 1, :] == [0, 0, 255, 51]
+    @test pixels(first(VE.draw([HSV(120, 1, 1);;])))[1, 1, :] == [0, 255, 0, 255]
+    @test pixels(first(VE.draw(OffsetArray(img, -1:0, 5:7)))) == p == pixels(first(VE.draw(view(img, :, :))))
+    # A long image is thinned out to be shown, not to be exported.
+    long = fill(Gray(0.5), 2, 5000)
+    d = png(long)
+    @test size(pixels(decode(d))) == (1, 1667, 4) && occursin("1 of every 3", d["note"])
+    @test size(pixels(first(VE.draw(long)))) == (2, 5000, 4)
+
+    # Whatever has a `show` method for PNG or SVG is drawn with it, on the first thread.
+    fig = Drawing("image/png", UInt8[1, 2, 3])
+    d = VE.describe(fig)
+    @test d["kind"] == "tree" && d["tableview"] == "Image" && d["plainview"] == "Fields"
+    @test decode(png(fig)) == [1, 2, 3] && !png(fig)["pixels"]
+    @test fetch(Threads.@spawn begin png(fig); DRAWN_ON[] end) == 1
+    d = png(Drawing("image/svg+xml", codeunits("<svg/>")))
+    @test startswith(d["image"], "data:image/svg+xml;base64,") && decode(d) == codeunits("<svg/>")
+    @test VE.export_filename("a.b", VE.tableview(fig)) == "a.b.png"
+    # A picture that can't be drawn still has the tree.
+    d = png(Drawing("image/png", nothing))
+    @test occursin("Can't draw this", d["error"]) && d["tableview"] == "Image" && !haskey(d, "image")
+    @test_throws "took longer" VE.on_main_thread(() -> sleep(1), 0.05)
+
+    # Nothing else has a picture.
+    for x in (1, "a", :a, [1 2; 3 4], [RGB(1, 0, 0)], Matrix{RGB{N0f8}}(undef, 0, 0), Dict(1 => 2), (a = [1],), Point(1, 2, []), sum, Int)
+        @test VE.tableview(x) === x && !haskey(VE.describe(x), "tableview")
+    end
+
+    # Through the server.
+    m = Module(:PictureTest)
+    Core.eval(m, :(fig = $fig; img = $img))
+    t = VE.Tracker(m)
+    VE.scan!(t)
+    srv = VE.start_server(t)
+    try
+        data(name, mode) = HTTP.get("http://127.0.0.1:$(srv.port)/data?" *
+            HTTP.escapeuri(Dict("token" => srv.token, "name" => name, "path" => "[{\"v\":\"table\"}]", "mode" => mode)); status_exception = false)
+        r = data("fig", "copy")
+        @test r.status == 200 && r.body == [1, 2, 3] && HTTP.header(r, "Content-Type") == "image/png"
+        r = data("img", "export")
+        @test pixels(Vector{UInt8}(r.body)) == p && occursin("filename=\"img.png\"", HTTP.header(r, "Content-Disposition"))
+        r = data("img", "julia")
+        @test r.status == 200 && String(r.body) == repr(img)
+        r = VE.handle_message(srv, JSON.json(Dict("type" => "describe", "name" => "fig", "path" => [Dict("v" => "table")])))
+        @test r["ok"] && r["data"]["kind"] == "image" && !r["data"]["editable"]
+    finally
+        VE.stop_server(srv)
     end
 end
 

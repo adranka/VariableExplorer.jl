@@ -525,6 +525,10 @@ function serve_data(srv::ExplorerServer, stream, query)
 end
 
 function _serve_value(srv::ExplorerServer, stream, name, path, x, msg, mode::String)
+    if x isa Picture
+        mode == "julia" || return _serve_picture(stream, name, x, msg, mode)
+        x = x.value
+    end
     download = mode == "export"
     tabular = istabular(x)
     cols = rows = nothing
@@ -577,6 +581,19 @@ function _serve_value(srv::ExplorerServer, stream, name, path, x, msg, mode::Str
         write(out, "\n<error while exporting: ", sprint(showerror, err), ">\n")
     end
     flush(out)
+    return
+end
+
+"Send all of a picture, to save it or for the clipboard."
+function _serve_picture(stream, name, p::Picture, msg, mode::String)
+    bytes, mime = try
+        draw(p.value)
+    catch err
+        return _respond(stream, 500, _truncate(sprint(showerror, err), 2000))
+    end
+    mode == "export" || return _respond(stream, 200, bytes; contenttype = string(mime))
+    _start_download(stream, export_filename(string(something(get(msg, "title", nothing), name)), p), string(mime))
+    write(stream, bytes)
     return
 end
 

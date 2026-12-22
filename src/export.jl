@@ -172,7 +172,7 @@ function copy_cells(@nospecialize(x), cols, rows)
 end
 
 "A file name for `title`, such as `df.csv` for `df` or `d_key_.txt` for `d[key]`."
-function export_filename(title::AbstractString, @nospecialize(x); ext = istabular(x) ? ".csv" : ".txt")
+function export_filename(title::AbstractString, @nospecialize(x); ext = x isa Picture ? picture_extension(x) : istabular(x) ? ".csv" : ".txt")
     base = replace(String(title), r"[\\/:*?\"<>|,\[\]\s\x00-\x1f]+" => "_")
     base = strip(base, ['_', '.'])
     isempty(base) && (base = "variable")

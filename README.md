@@ -25,6 +25,8 @@ Then work in the REPL as usual. Each tab shows a variable in the way that suits 
 | Arrays with 3 or more dimensions | A grid of one slice. Pick the dimensions to use as rows and columns, and the index in each of the others |
 | Arrays with axis keys or named dimensions ([AxisKeys.jl](https://github.com/mcabbott/AxisKeys.jl)) | A grid with the keys as row and column headers, or a table with one row for each element |
 | DataFrames and other [Tables.jl](https://github.com/JuliaData/Tables.jl) tables | A table with column names and types, which you can sort and filter |
+| Plots of [Plots.jl](https://github.com/JuliaPlots/Plots.jl), [Makie.jl](https://github.com/MakieOrg/Makie.jl) and other packages | The plot, or a tree of its fields |
+| Images: matrices of the colors of [Colors.jl](https://github.com/JuliaGraphics/Colors.jl) | The image, or a grid of its colors |
 | Structs, dictionaries, sets, tuples, named tuples | A tree of fields, entries or elements. Double-click an entry to open it in its own tab. More than 1,000 entries are shown in pages |
 | Anything else | Its printed value |
 
@@ -62,6 +64,28 @@ under the headers filters: type text to match, or for a number column a value su
 `10`, or pick a comparison (greater than, in range, blank, …) from the filter button.
 Julia sorts and filters every row, not only the ones on screen. The row numbers on the
 left stay those of the original table, and the tab shows how many rows pass.
+
+### Plots and images
+
+```julia
+using Plots
+p = plot([1, 2, 3], [1, 4, 9])
+```
+
+Double-click `p` to see the plot. It is drawn again after every command, so `plot!` and other
+changes show up. **Fields** on the tab shows what is inside `p`, and **Image** goes back.
+
+- **Plots:** anything that can be shown as PNG or SVG is drawn, by the package it comes from. For
+  Makie.jl, load a backend that draws PNG, such as CairoMakie.jl.
+- **Images:** a matrix of colors, such as `load("photo.png")` of
+  [Images.jl](https://github.com/JuliaImages/Images.jl) returns, is shown with one pixel for each
+  element. A matrix of numbers is shown as a grid: wrap it, as in `Gray.(x)`, to see it as an image.
+- Click the picture to switch between fitting the tab and its actual size. Images longer than 2,048
+  pixels on a side are drawn with fewer pixels.
+- **Copy** puts the picture on the clipboard, and **Export image…** saves all of it as PNG, or as SVG
+  if the package draws only that.
+
+The REPL waits while a plot is drawn. That is short, except for the first plot of a session.
 
 ### Sparse arrays, categories and units
 

@@ -440,7 +440,7 @@ end
 # `{"t": [i, j]}` (the cell of a table at row i, in its original order, and column j),
 # all counted from 1. `{"p": layout}` is a pivot table of a table, and `{"d": …}` the rows
 # behind one of its cells (see `pivot_step`). `{"v": "table"}` is an array with names or keys
-# as a table (see `ArrayTable`). Positions, not indices, so offset arrays work too.
+# as a table (see `ArrayTable`), or the picture of a plot or image (see `Picture`). Positions, not indices, so offset arrays work too.
 
 struct EntryGone <: Exception end
 Base.showerror(io::IO, ::EntryGone) = print(io, "this entry no longer exists")
@@ -593,6 +593,9 @@ function describe(@nospecialize(x); tablecache = nothing, from::Integer = 0)
         s = _haslongtuple(x) ? _show_start(x, 20_000) : first(text_content(x))
         d["text"] = _truncate(s, 20_000)
         merge!(d, children(x, from))
+    elseif kind === :image
+        merge!(d, picture_info(x), view_info(x.value))
     end
+    kind in (:text, :tree) && merge!(d, view_info(x))
     return d
 end

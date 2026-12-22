@@ -31,19 +31,29 @@ const DerivedTable = Union{ArrayTable,StoredTable}
 viewname(::ArrayTable) = "Table"
 viewname(::StoredTable) = "Stored values"
 
-"`x` as a table, or `x` itself if it has no names, keys or list of stored values (any more)."
+"""
+The other view of `x` that a tab offers: its picture, or an array with names, keys or a list of
+stored values as a table. `x` itself if it has none (any more).
+"""
 function tableview(@nospecialize(x))
-    x isa AbstractArray || return x
-    axislabels(x) === nothing || return ArrayTable(x)
-    return storedentries(x) === nothing ? x : StoredTable(x)
+    if x isa AbstractArray
+        axislabels(x) === nothing || return ArrayTable(x)
+        storedentries(x) === nothing || return StoredTable(x)
+    elseif viewkind(x) === :table
+        return x
+    end
+    return picturemime(x) === nothing ? x : Picture(x)
 end
 
-"What a tab needs to know to switch between the grid of the array `x` and its table."
-function view_info(x::AbstractArray)
+"What a tab needs to know to switch between `x` and its other view."
+function view_info(@nospecialize(x))
     t = tableview(x)
     t === x && return Dict{String,Any}()
     d = Dict{String,Any}("tableview" => viewname(t))
-    if t isa StoredTable
+    if t isa Picture
+        d["plainview"] = x isa AbstractArray ? "Array" : viewkind(x) === :tree ? "Fields" : "Text"
+        d["opentable"] = true
+    elseif t isa StoredTable
         n = length(storedentries(x).values)
         share = isempty(x) ? 0.0 : 100 * n / length(x)
         d["note"] = "$n stored ($(share == 0 || share >= 0.01 ? round(share; digits = 2) : round(share; sigdigits = 1))%)"

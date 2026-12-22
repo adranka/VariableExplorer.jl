@@ -456,7 +456,7 @@ class Tab {
     this.pivot = source && new PivotPane(this, source);
     this.path = source ? this.pivot.path() : path;
     this.arrayPath = path;
-    this.asTable = false;        // whether an array is shown as a table: of its keys, or its stored values
+    this.asTable = false;        // whether the other view is shown: a table of an array's keys or stored values, or a picture
     this.pickedView = false;     // whether the user chose between the two
     this.otherView = {};         // the state of the view not shown, array or table
     this.colKeys = {};           // the keys of the columns on this page, by column
@@ -577,8 +577,9 @@ class Tab {
       const d = await request('describe', { ...this.ref, path: this.path, from: this.pageStart(this.path) });
       this.setGone(false);
       if (this.asTable && !d.tableview) this.showAsTable(false);   // the variable is something else now
-      // A big array of zeros starts with the values that aren't.
-      else if (d.opentable && !this.asTable && !this.pickedView && !this.desc) this.showAsTable(true);
+      // A big array of zeros starts with the values that aren't, and a plot or image with its picture,
+      // also if the variable was something else before.
+      else if (d.opentable && !this.asTable && !this.pickedView && (!this.desc || (d.plainview && !this.desc.tableview))) this.showAsTable(true);
       // Not what was asked for last, if the user switched views meanwhile.
       else if (asTable === this.asTable) this.render(d);
     } catch (err) {
@@ -612,15 +613,20 @@ class Tab {
     this.desc = d;
     this.typeEl.textContent = d.type;
     this.sizeEl.textContent = [d.size, d.note, d.kind === 'grid' && d.unit && `in ${d.unit}`].filter(Boolean).join(' · ');
-    this.exportBtn.textContent = exportLabel(isGridKind(d.kind));
+    this.exportBtn.textContent = d.kind === 'image' ? 'Export image…' : exportLabel(isGridKind(d.kind));
     this.editBtn.hidden = !(d.editable && d.kind === 'text');
     this.undoBtn.hidden = !d.undo;
     this.viewSwitch.hidden = !d.tableview;
     if (d.tableview) {
       const stored = d.tableview !== 'Table';
+      this.viewBtns[0].textContent = d.plainview || 'Array';
       this.viewBtns[1].textContent = d.tableview;
       this.viewBtns[0].title = stored ? 'Show as a grid, with its zeros' : 'Show as a grid, with its keys as row and column headers';
       this.viewBtns[1].title = stored ? 'Show as a table, with one row for each value that is stored' : 'Show as a table, with one row for each element';
+      if (d.plainview) {
+        this.viewBtns[0].title = `Show as ${{ Array: 'a grid of its colors', Fields: 'a tree of its fields', Text: 'text' }[d.plainview]}`;
+        this.viewBtns[1].title = 'Show as a picture';
+      }
     }
     this.viewBtns.forEach((b, k) => b.setAttribute('aria-pressed', String(this.asTable === (k === 1))));
     // The totals among its rows would count twice in a summary of a pivot table.
@@ -642,6 +648,7 @@ class Tab {
     this.clear();
     if (d.kind === 'grid' || d.kind === 'table') this.renderGrid(d);
     else if (d.kind === 'tree') this.renderTree(d);
+    else if (d.kind === 'image') this.renderImage(d);
     else this.renderText(d);
     if (scroll) {
       const restore = () => {
@@ -750,6 +757,16 @@ class Tab {
     if (d.editable) pre.addEventListener('dblclick', () => { if (!window.getSelection().toString()) this.startEdit(); });
     this.content.append(pre);
     if (d.truncated) this.content.append(el('div', { class: 'banner' }, 'Too long to show in full: only the start is shown.'));
+  }
+
+  // A plot or an image, made to fit the tab. A click shows it at its own size, and back.
+  // It is an <img>, so scripts in an SVG don't run.
+  renderImage(d) {
+    if (d.error) { this.showError(d.error); return; }
+    const img = el('img', { src: d.image, alt: `Picture of ${this.title}`, draggable: 'false', title: 'Click to switch between fitting the tab and actual size' });
+    const box = el('div', { class: `picture${d.pixels ? ' pixels' : ''}${this.actualSize ? ' actual' : ''}`, tabindex: '0' }, img);
+    img.addEventListener('click', () => { this.actualSize = box.classList.toggle('actual'); });
+    this.content.append(box);
   }
 
   // Edit a number, string, symbol or character variable. Julia rebinds it.
@@ -1585,6 +1602,11 @@ async function copyValue(t, mode = 'copy') {
   const timer = setTimeout(() => toast(`Copying ${t.title}…`), 300);
   try {
     const res = await fetch(dataUrl(t, mode));
+    if (res.ok && res.headers.get('Content-Type') === 'image/png') {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': await res.blob() })]);
+      toast(`Copied ${t.title} as an image`);
+      return;
+    }
     const text = await res.text();
     if (!res.ok) throw new Error(text);
     const what = t.range ? 'the selected cells' : mode === 'julia' ? `${t.title} as Julia code` : t.title;

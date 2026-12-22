@@ -210,6 +210,14 @@ pre.text {
 }
 pre.text.nowrap { white-space: pre; word-break: normal; }
 
+.picture { flex: 1; min-height: 0; overflow: auto; display: flex; padding: 12px; }
+/* Auto margins center it, but unlike centering don't cut off the start of a big one. */
+.picture img { margin: auto; max-width: 100%; max-height: 100%; background: #fff; cursor: zoom-in; }
+.picture.actual img { max-width: none; max-height: none; flex: none; cursor: zoom-out; }
+/* Small images are enlarged, with sharp pixels. At actual size, a checkerboard shows through. */
+.picture.pixels img { image-rendering: pixelated; background: repeating-conic-gradient(#ccc 0 25%, #fff 0 50%) 0 0 / 16px 16px; }
+.picture.pixels:not(.actual) img { width: 100%; height: 100%; object-fit: contain; background: none; }
+
 .colpager {
   display: flex;
   align-items: center;
