@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
 jobs:
   test:
-    name: Julia ${{ matrix.version }} - ${{ matrix.os }} - ${{ matrix.arch }}
+    name: Julia ${{ matrix.version }} - ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions: # needed to allow julia-actions/cache to proactively delete old caches that it has created
@@ -24,12 +24,14 @@ jobs:
       matrix:
         version:
           - '1.12'
-          - '1.13'
+          - '1' # the latest stable release
           - 'pre'
         os:
           - ubuntu-latest
+          - windows-latest
+          - macos-latest
         arch:
-          - x64
+          - default # that of the runner: macOS has arm64, the others x64
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
@@ -37,8 +39,17 @@ jobs:
           version: ${{ matrix.version }}
           arch: ${{ matrix.arch }}
       - uses: julia-actions/cache@v3
+      # A prerelease of Julia may break things, so there a failure only gives a warning.
       - uses: julia-actions/julia-buildpkg@v1
+        id: build
+        continue-on-error: ${{ matrix.version == 'pre' }}
       - uses: julia-actions/julia-runtest@v1
+        id: tests
+        continue-on-error: ${{ matrix.version == 'pre' }}
+      - name: Warn about a failure on the prerelease
+        if: steps.build.outcome == 'failure' || steps.tests.outcome == 'failure'
+        shell: bash
+        run: echo "::warning title=Julia prerelease::The build or the tests failed on ${{ matrix.os }} with the prerelease of Julia. See the log of this job."
       - uses: julia-actions/julia-processcoverage@v1
       - uses: codecov/codecov-action@v7
         with:
