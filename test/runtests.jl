@@ -1999,6 +1999,110 @@ end
     @test VE.repl_idle(nothing)
 end
 
+# In a real REPL whose keyboard is a stream, as it relies on some of the REPL's internals.
+@testset "tracking a REPL" begin
+    until(f) = timedwait(f, 60; pollint = 0.01) === :ok
+    old = VE._repl_backend()
+    setbackend(b) = Core.eval(Base, :(active_repl_backend = $b))       # as Julia does when it starts
+    keyboard = Base.BufferStream()
+    repl = REPL.LineEditREPL(StreamTerminal(keyboard, IOBuffer(), IOBuffer()), false)
+    repl.history_file = false
+    t = VE.Tracker(Main; shown = (name, value) -> startswith(String(name), "repltest_"))
+    preview(name) = (@lock t.lock haskey(t.vars, name) ? t.vars[name].info["preview"] : nothing)
+    commands() = @lock t.lock t.commands
+    task = nothing
+    try
+        # Before there is a REPL, the hook goes where a new one finds it.
+        setbackend(nothing)
+        early = VE.Tracker(Module())
+        VE.install_hook!(early)
+        @test early.hook in REPL.REPLBackend().ast_transforms
+        VE.remove_hook!(early)
+        @test isempty(filter(h -> nameof(h) === :variable_explorer_hook, REPL.REPLBackend().ast_transforms))
+
+        task = @async REPL.run_repl(repl, setbackend; backend_on_current_task = false)
+        @test until(() -> VE._repl_backend() !== nothing && !isempty(VE._repl_backend().repl_channel.cond_take.waitq))
+        backend = VE._repl_backend()
+        @test VE.repl_idle()
+        VE.start!(t; poll_interval = 0)          # so only the hook asks for scans
+        @test t.hook in backend.ast_transforms
+
+        write(keyboard, "repltest_v = [1, 2]\n")
+        @test until(() -> commands() == 1) && preview(:repltest_v) == "[1, 2]"
+        # Nothing is read while a command runs. An in-place edit shows up when it ends.
+        gate = Base.Event()
+        Core.eval(Main, :(repltest_gate = $gate))
+        write(keyboard, "repltest_v[1] = 5; wait(repltest_gate); repltest_v[2] = 6\n")
+        @test until(() -> !VE.repl_idle())
+        VE.request_scan(t, :full)
+        sleep(0.3)
+        @test !VE.repl_idle() && commands() == 1 && preview(:repltest_v) == "[1, 2]"
+        notify(gate)
+        @test until(() -> commands() == 2) && preview(:repltest_v) == "[5, 6]"
+        # A command that throws ends too.
+        write(keyboard, "(repltest_v[1] = 7; error())\n")
+        @test until(() -> commands() == 3) && preview(:repltest_v) == "[7, 6]" && VE.repl_idle()
+
+        VE.stop!(t)
+        @test isempty(filter(h -> nameof(h) === :variable_explorer_hook, backend.ast_transforms))
+    finally
+        VE.stop!(t)
+        write(keyboard, "\x04")                  # Ctrl+D
+        task === nothing || @test until(() -> istaskdone(task))
+        close(keyboard)
+        setbackend(old)
+    end
+end
+
+"""
+The names in `code`, which runs in the module `mod`, that belong to another module and aren't
+public there. It can't see private fields of other packages' types.
+"""
+function nonpublic_names(mod::Module, code::String)
+    found = Set{String}()
+    inside(m, name) = m isa Module && name isa Symbol && isdefined(m, name) ? getglobal(m, name) : nothing
+    note(m, name) = m isa Module && m !== mod && m !== VE && parentmodule(m) !== VE && !Base.ispublic(m, name) && push!(found, "$m.$name")
+    isdot(e) = Meta.isexpr(e, :., 2) && e.args[2] isa QuoteNode && e.args[2].value isa Symbol
+    resolve(e) = isdot(e) ? inside(resolve(e.args[1]), e.args[2].value) : inside(mod, e)
+    # The first name in `using A.B: c` needn't be a variable of `mod`.
+    package(name) = something(inside(mod, name), only(filter(m -> nameof(m) === name, Base.loaded_modules_array())))
+    function walk(e)
+        e isa Expr || return
+        if e.head in (:using, :import) && Meta.isexpr(e.args[1], :(:))
+            path = e.args[1].args[1].args
+            path[1] === :. && return             # from this package
+            m = foldl(inside, path[2:end]; init = package(path[1]))
+            for a in e.args[1].args[2:end]
+                name = (a.head === :as ? a.args[1] : a).args[1]
+                name === path[end] || note(m, name)
+            end
+        elseif isdot(e)
+            note(resolve(e.args[1]), e.args[2].value)
+        end
+        foreach(walk, e.args)
+    end
+    walk(Meta.parseall(code))
+    return found
+end
+
+@testset "use of internals is documented" begin
+    @test nonpublic_names(VE, "using JLD2: Group, jldopen\nf(x) = Base.show_sym(x, Base.Libc.free, HTTP.WebSockets.send, x.y)") ==
+        Set(["JLD2.Group", "Base.show_sym"])
+    # What is public can differ between versions of Julia. The page is about the later ones.
+    if VERSION >= v"1.13"
+        root = pkgdir(VE)
+        page = read(joinpath(root, "docs", "src", "internals.md"), String)
+        listed = Set(m.match for span in eachmatch(r"`[^`\n]+`", page) for m in eachmatch(r"\w+!?", span.match))
+        for dir in ("src", "ext"), file in readdir(joinpath(root, dir))
+            mod = dir == "src" ? VE : Base.get_extension(VE, Symbol(first(splitext(file))))
+            names = nonpublic_names(mod, read(joinpath(root, dir, file), String))
+            # If this fails, use something public, or add a row to docs/src/internals.md.
+            # The interface of Tables.jl is documented, but not marked as public.
+            @test (file, filter(n -> !startswith(n, "Tables.") && !(last(split(n, '.')) in listed), names)) == (file, Set{String}())
+        end
+    end
+end
+
 @testset "server" begin
     m = Module(:ServerTest)
     Core.eval(m, quote

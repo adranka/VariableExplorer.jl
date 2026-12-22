@@ -1,0 +1,184 @@
+# Dependence on internals
+
+Some of what the explorer does has no public API, so this code uses details of Julia and of other
+packages that can change in any release, also one that [semver](https://semver.org) calls
+compatible. This page lists them, for whoever upgrades a dependency or finds that something stopped
+working.
+
+"Internal" here means a name that its module neither exports nor declares `public`, a field of
+another package's type, or behaviour that isn't documented. It was last checked with Julia 1.13.5
+and the versions in the headings below.
+
+Each table says what stops working if the detail changes, and whether a test would notice:
+
+- **yes**: a test runs this code against the real package;
+- **fake**: a test runs it against a stand-in, so it passes even if the real one has changed;
+- **no**: nothing would notice.
+
+## Check these first
+
+These have no test against the real thing, or fail without an error:
+
+1. **VS Code's debugger** and **Pluto** ([below](#Programs-that-aren't-dependencies)). They update
+   on their own, and the tests only have stand-ins.
+2. **Electron's main process** ([Electron](#Electron-7.0)). No test opens a window.
+3. **GR** ([GR](#GR-0.73)). It calls a C library directly, and Julia can't check the arguments.
+4. **The REPL backend** ([Julia](#Julia)). It is tested, but nobody would notice a failure while using
+   the explorer: if its fields change, the REPL counts as idle at all times, and values are read
+   while a command changes them.
+5. **The page's use of AG Grid** ([AG Grid](#AG-Grid-37.0)), when the bundled copy is replaced.
+
+## Julia
+
+### The REPL
+
+| Where | Relies on | If it changes | Tested |
+|:--|:--|:--|:--|
+| `_repl_backend` in `src/tracker.jl` | `Base.active_repl_backend` | No REPL is found: the hook isn't installed in the running one, and values are read during commands | yes |
+| `repl_idle` in `src/tracker.jl` | The backend's fields `in_eval` and `repl_channel`, and the `cond_take.waitq` of a `Channel`: tasks that wait to take from it | The error is caught and the REPL counts as idle, so values are read during commands | yes |
+| `install_hook!`, `remove_hook!` in `src/tracker.jl` | The backend's field `ast_transforms` | `variable_explorer()` throws | yes |
+| The same | `REPL.repl_ast_transforms`, which the REPL copies when it starts | The same, but only when called before the REPL starts, as from `startup.jl` | yes |
+
+The tests run a real `LineEditREPL` that reads from a stream, on the versions of Julia that CI uses.
+
+### Tasks and locks
+
+| Where | Relies on | If it changes | Tested |
+|:--|:--|:--|:--|
+| `on_main_thread` in `src/pictures.jl` | The C function `jl_set_task_tid` and the field `sticky` of a `Task`, to run a task on the first thread | Plots show an error, or are drawn on another thread, which can crash GR and OpenGL | yes |
+| `attach_vscode!` in `src/vscode.jl` | The field `code` of a `Task`: its function | VS Code's debugger isn't found | yes |
+| `_waiting`, `current_session` in `ext/InfiltratorExt.jl` | The fields `queue` of a `Task` and `locked_by` of a `ReentrantLock` | Infiltrator's locals aren't shown | yes |
+
+### Types and values
+
+| Where | Relies on | If it changes | Tested |
+|:--|:--|:--|:--|
+| `_plaintype` in `src/viewers.jl` | `Base.nonnothingtype` | No array or table can be shown | yes |
+| `_isleaf` in `src/jld2.jl`, `check_disk` in `src/remote.jl` | `Base.uniontypes` | Loading JLD2 files and reading arrays on disk fail | yes |
+| `write_julia` in `src/export.jl` | `T.name.wrapper`, the type without its parameters | **Copy as Julia** fails for tables such as a DataFrame | yes |
+| `_show_columns` in `src/export.jl`, `_show_value` in `src/viewers.jl`, `_showcode` in `ext/AxisKeysExt.jl` | `Base.show_sym`, which prints a name with `var"…"` if it needs it | **Copy as Julia** fails for tables and named axes, and long named tuples have no preview | yes |
+| `showvariable` in `src/viewers.jl` | `Core.TypeofVararg` | The error is caught, and functions and modules appear in the list | yes |
+| `showvariable` in `src/viewers.jl`, `vscode_session` in `src/vscode.jl` | Names that Julia generates start with `#` | Such names appear in the list | yes |
+| `_find_debugger`, `vscode_session` in `src/vscode.jl`, `_unbox` in `ext/InfiltratorExt.jl` | `Core.Box` and its field `contents`, which hold a captured variable that is assigned again. Captured variables are the fields of a closure | A debugger's locals aren't found, or are shown as boxes | yes |
+| `FinitePart` in `src/indices.jl` | `Base.IdentityUnitRange` (has a docstring) | Infinite arrays with offset indices can't be shown | yes |
+
+### Everything else
+
+| Where | Relies on | If it changes | Tested |
+|:--|:--|:--|:--|
+| `_serve_value`, `_ChunkedWriter` in `src/server.jl` | The field `size` of an `IOBuffer`: the bytes written | Copying and exporting fail | yes |
+| `_isloaded`, `_load_package` in `src/jld2.jl` | `Base.loaded_modules_array` and `Base.require` with a `PkgId` | Loading a JLD2 file fails, or doesn't load the packages it needs | yes |
+| `_quietly` in `src/jld2.jl` | `Base.CoreLogging`, which the standard library Logging exports the same functions from | Saving and loading JLD2 files fail | yes |
+| `UNSAVEABLE` in `src/jld2.jl` | `Base.LibuvStream` (has a docstring) | The package doesn't load | yes |
+| `_current_variables` in `src/tracker.jl` | `Base.binding_module` | The list of a Pluto notebook fails to update | yes |
+| `check_disk` in `src/remote.jl`, `picture_info` in `src/pictures.jl`, `_serve_value` in `src/server.jl` | `Base.format_bytes` (has a docstring) | Messages that something is too big become other errors | in part |
+
+## Packages
+
+### Electron 7.0
+
+All in `src/VariableExplorer.jl`. An error in any of these is caught, and the explorer opens in the
+browser with a warning.
+
+| Where | Relies on | If it changes | Tested |
+|:--|:--|:--|:--|
+| `ELECTRON_WATCHDOG`, `ELECTRON_DOWNLOADS`, `_open_window!` | `run(app, code)` is public, but the code sees the variables `electron` and `path` of Electron.jl's `main.js` | The window opens in the browser instead | no |
+| `_open_window!` | The field `id` of a `Window` is its Electron id | Calling `variable_explorer()` again opens the browser instead of raising the window | no |
+| `ELECTRON_WATCHDOG` | A failed write to Julia is an uncaught `EPIPE` error in the main process | An error dialog when Julia is killed | no |
+
+### GR 0.73
+
+All in `ext/GRExt.jl`. See the comments there for why.
+
+| Where | Relies on | If it changes | Tested |
+|:--|:--|:--|:--|
+| `_gks`, `_state`, `_active` | The C functions `gks_inq_operating_state` and `gks_inq_active_ws` of GKS, the library below GR, with their arguments, and the name of its file | If one is gone, a plot window opens again with each tab. If the arguments change, Julia can crash | yes |
+| `_without_updates` | `GR.libGR_ptrs`, a cache of function addresses that `GR.updatews` calls through | A plot window that was closed opens again with each tab | yes |
+| `without_window` | The environment variable `GKSwstype`, read whenever GKS opens, and its value `nul` | A plot window opens with each tab | in part |
+
+The tests don't start a real window, nor use Plots.jl. After an upgrade of either, display a plot in
+the REPL, close its window, and open the plot in a tab: the window must stay closed, and displaying
+the plot again must open it.
+
+### Infiltrator 1.9
+
+All in `ext/InfiltratorExt.jl`. If any of this changes, the error is caught and the locals aren't
+shown.
+
+| Where | Relies on | Tested |
+|:--|:--|:--|
+| `current_session` | `Infiltrator.INFILTRATION_LOCK`, held while a program is stopped, and `Infiltrator.PROMPT` | yes |
+| `current_session` | The prompt's fields `on_done`, which is replaced by a wrapper, and `complete` | yes |
+| `_session` | The fields `mod` and `localmod` of the completion provider. The variables `locals`, `trace`, `file` and `fileline` that the prompt's function captures | yes |
+| `_session` | `Infiltrator.get_store`, the module of the safehouse | yes |
+
+### JLD2 0.6
+
+| Where | Relies on | If it changes | Tested |
+|:--|:--|:--|:--|
+| `_isrebuilt` in `src/jld2.jl` | The names of types that JLD2 makes up contain `JLD2.Reconstructed` | Variables whose type is missing aren't marked, and **Fix types** isn't offered | yes |
+| `_read_jld2` in `src/jld2.jl` | The path of a type in a file starts with the name of its package | Packages that a file needs aren't loaded | yes |
+| The same file | `JLD2.Group`, `JLD2.JLDWriteSession` and `JLD2.default_typemap` (have docstrings) | Saving or loading fails | yes |
+
+### HTTP 2.17
+
+| Where | Relies on | If it changes | Tested |
+|:--|:--|:--|:--|
+| `handle_stream` in `src/server.jl` | The field `message` of a stream, as HTTP.jl's own examples use it | The page doesn't load | yes |
+| `handle_stream` in `src/server.jl` | `HTTP.URI` and `HTTP.queryparams` (have docstrings) | The page doesn't load | yes |
+
+### Arrays
+
+An error here affects only the arrays of that package.
+
+| Where | Relies on | Tested |
+|:--|:--|:--|
+| `ext/AxisKeysExt.jl` | `AxisKeys.haskeys` and `AxisKeys.keyless_unname`, and that NamedDims.jl can be reached as `AxisKeys.NamedDims` | yes |
+| `ext/HDF5Ext.jl` | `HDF5.get_jl_type` and `HDF5.FixedString`, and `HDF5.Dataset` (has a docstring) | yes |
+| `ext/OffsetArraysExt.jl` | The field `offsets` of an `OffsetArray` | yes |
+| `ext/SparseArraysExt.jl` | `SparseArrays.getcolptr` and `SparseArrays.nonzeroinds`, and `AbstractSparseMatrixCSC` (has a docstring) | yes |
+| `ext/UnitfulExt.jl` | The parameters of `Quantity{N,D,U}`, where `U()` is the unit | yes |
+| `src/indices.jl`, for InfiniteArrays.jl | An infinite length is a number for which `isinf` is `true`, and a lazy array that isn't printed in full has a `…` | yes |
+
+## Programs that aren't dependencies
+
+No version of these is fixed anywhere, so they can change at any time.
+
+| Where | Relies on | If it changes | Tested |
+|:--|:--|:--|:--|
+| `_find_debugger` in `src/vscode.jl` | Julia extension for VS Code: the names of the types `DebugSession`, `MsgDispatcher` and `Handler`, and that the function handling a message captures the session | The debugger isn't found, and its locals aren't shown | fake |
+| `vscode_paused` in `src/vscode.jl` | The session's field `debug_engine`, and the engine's fields `frame` and `next_cmd`, a `Channel` it waits on while the program is paused (also `cond_take.waitq`, as above) | The error is caught, and the locals aren't shown | fake |
+| `vscode_session`, `_frametitle` in `src/vscode.jl` | JuliaInterpreter.jl, found as the module of the frame's type: `leaf`, `locals`, `whereis` and `scopeof`, the field `pc` of a frame, and `name` and `value` of a variable | The same | fake |
+| `_pluto_runner`, `_pluto_workspace` in `src/pluto.jl` | Pluto: `Main.PlutoRunner` with `moduleworkspace_count`, and that cells run in modules `Main.var"workspace#1"`, `2`, … | `Main` is shown instead of the notebook | fake |
+| `_pluto_run` in `src/pluto.jl` | `PlutoRunner.cell_runtimes`, which changes with every run | The error is caught, and the list doesn't follow the notebook | fake |
+| `pluto_busy` in `src/pluto.jl` | `stdout` is an `IOContext` while a cell runs | Values are read while a cell changes them, or never | no |
+| `typestring` in `src/viewers.jl` | The same module names, to leave them out of types | Types are shown with the module's name | fake |
+
+## AG Grid 37.0
+
+The copy in `assets/vendor` is fixed, so this matters only when it is replaced. The page uses the
+documented API of the grid, and also the elements it makes. No test covers the page.
+
+| Where | Relies on | If it changes |
+|:--|:--|:--|
+| `CellSelection` in `assets/select.js` | The classes `ag-cell`, `ag-row`, `ag-header`, `ag-header-cell` and `ag-header-cell-resize`, and the attributes `row-index` and `col-id` | Cells can't be selected as a block |
+| The `contextmenu` listener of a tab's grid in `assets/app.js` | The classes `ag-header-cell` and `ag-floating-filter`, and the attribute `col-id` | Column headers have no menu |
+| `assets/app.js`, `assets/style.css` | The classes `ag-right-aligned-cell` and `ag-cell` | Numbers aren't aligned, and selected cells aren't highlighted |
+
+## The tests themselves
+
+`test/runtests.jl` also uses internals, which can break a test while the explorer still works:
+`Infiltrator.TEST_TERMINAL_REF` and `TEST_REPL_REF`, and `REPL.LineEditREPL`, `REPL.run_repl` and
+`REPL.REPLBackend` with a terminal that adds methods to `REPL.Terminals`.
+
+## What isn't listed
+
+- Functions that are documented but not marked `public`, because the package has no such marks or
+  they are older than those: Tables.jl's interface, `Dates.value`, `Core.eval`, and the types
+  `AnonDim` and `NoName` of DimensionalData.jl.
+- The C functions of zlib, which are its stable API.
+
+When you add code that depends on an internal detail, catch the error if the explorer can do without
+it, add a test against the real package if possible, and add a row here. A test fails if the code uses
+a name that isn't public and isn't on this page. It can't see private fields, C functions or
+undocumented behaviour, so look out for those yourself.
