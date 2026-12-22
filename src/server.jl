@@ -355,6 +355,13 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         reply = Dict{String,Any}("version" => version_of(srv.tracker, name))
         if kind === :grid
             reply["rows"] = grid_slice(x, r0, r1, c0, c1)
+            merge!(reply, slice_labels(x, r0, r1, c0, c1))
+            step = isempty(path) ? nothing : last(path)
+            if step !== nothing && haskey(step, "s")
+                # The keys of the slice itself, which the slice no longer has.
+                whole = resolve_path(something(lookup(srv.tracker, name)), path[1:end-1])
+                reply["at"] = position_labels(whole, step["s"])
+            end
         elseif kind === :table
             cols = _columns(srv, name, path, x)
             rows = _view_rows(srv, name, path, x, cols, msg)

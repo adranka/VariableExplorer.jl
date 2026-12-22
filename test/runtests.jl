@@ -3,6 +3,7 @@ using Test
 using Dates
 using JLArrays: JLArray, JLArrays
 import DistributedArrays
+using AxisKeys: KeyedArray, NamedDimsArray, axiskeys, dimnames
 
 # Reading single elements of these arrays is an error from here on.
 JLArrays.allowscalar(false)
@@ -634,6 +635,98 @@ end
     @test !VE.editable(m, "d", [], d) && !VE.editable(m, "d", [], view(d, 1:2, :))
     @test_throws "can't be changed" VE.set_cell!(d, 1, 0, "5")
     @test_throws "can't be changed" VE.set_cell!((a = DistributedArrays.distribute([1, 2]),), 1, 0, "5")
+end
+
+@testset "arrays with names and keys" begin
+    data = reshape(collect(1:24), 2, 3, 4)
+    ks = (["x", "y"], 10.0:10:30, [:p, :q, :r, :s])
+    names = (:a, :b, :c)
+    both = KeyedArray(copy(data); a = ks[1], b = ks[2], c = ks[3])
+    outer = NamedDimsArray(KeyedArray(copy(data), ks), names)
+    slice(x, pos, r, c) = VE.array_slice(x, pos, r, c)
+    code(x) = sprint(VE.write_julia, x)
+    @test VE.axislabels(data) === nothing && VE.label_info(data) == Dict() && VE.slice_labels([1], 0, 1, 0, 1) == Dict()
+    for x in (both, outer)
+        l = VE.axislabels(x)
+        @test l.names == names && l.keys == ks && l.data isa Array
+        d = VE.describe(x)
+        @test d["kind"] == "grid" && d["labeled"] && d["dimnames"] == ["a", "b", "c"] && d["haskeys"] == [true, true, true]
+        @test d["dimkeys"] == [["x", "y"], ["10.0", "20.0", "30.0"], [":p", ":q", ":r", ":s"]]
+        s = slice(x, [2, 1, 3], 3, 2)                       # transposed
+        @test VE.viewkind(s) === :grid && VE.grid_slice(s, 0, 9, 0, 9) == [[data[2, j, k] for j in 1:3] for k in 1:4]
+        @test VE.slice_labels(s, 1, 3, 2, 9) == Dict("rowkeys" => [":q", ":r"], "colkeys" => ["30.0"])
+        @test VE.position_labels(x, [2, 1, 3]) == ["y", "10.0", ":r"]
+        @test VE.set_cell!(s, 4, 1, "-1") == -1 && x[2, 2, 4] == -1
+        VE.set_cell!(s, 4, 1, "22")
+        back = eval(Meta.parse(code(s)))
+        @test back == permutedims(data[2, :, :]) && dimnames(back) == (:c, :b) && axiskeys(back) == (ks[3], ks[2])
+        @test axiskeys(eval(Meta.parse(code(x)))) == ks
+
+        # As a table, with the columns that AxisKeys has.
+        t = VE.resolve_path(x, [Dict("v" => "table")])
+        cols = VE.tablecolumns(t)
+        @test VE.Tables.columnnames(cols) == [:a, :b, :c, :value]
+        @test all(n -> VE.Tables.getcolumn(cols, n) == VE.Tables.getcolumn(VE.Tables.columns(both), n), [:a, :b, :c, :value])
+        d = VE.describe(t)
+        @test d["kind"] == "table" && d["labeled"] && d["nrows"] == 24 && d["dims"] == [2, 3, 4] && d["type"] == VE.typestring(x)
+        @test VE.table_slice(cols, 22, 24, 0, 4) == [["x", 30.0, ":s", 23], ["y", 30.0, ":s", 24]]
+        @test VE.table_rows(cols, [Dict("col" => 3, "desc" => true)], [Dict("col" => 0, "model" => Dict("filterType" => "text", "type" => "equals", "filter" => "x"))])[1:2] == [23, 21]
+        @test !VE.editable(Main, "x", [], t) && VE.editable(Main, "x", [], x)
+        @test startswith(code(t), "(a = [\"x\", \"y\",") && startswith(sprint(VE.write_delimited, t, ','), "a,b,c,value\nx,10.0,p,1\n")
+        layout = Dict("rows" => [Dict("col" => "a")], "columns" => [], "values" => [Dict("col" => "value", "agg" => "sum")])
+        p = VE.resolve_path(x, [Dict("v" => "table"), Dict("p" => layout)])
+        @test VE.table_slice(p, 0, 2, 0, 2) == [["x", sum(data[1, :, :])], ["y", sum(data[2, :, :])]]
+    end
+
+    # A vector is a grid too, though it counts as a table for Tables.jl.
+    v = KeyedArray([1.5, 2.5], time = [Date(2024), Date(2025)])
+    @test VE.Tables.istable(v) && VE.viewkind(v) === :grid && VE.preview(v) == "[1.5, 2.5]" && VE.sizestring(v) == "2"
+    @test VE.slice_labels(v, 0, 9, 0, 1) == Dict("rowkeys" => ["2024-01-01", "2025-01-01"], "colkeys" => nothing)
+    @test VE.column_summary(v)["mean"] == 2 && sprint(io -> VE.write_range(io, v, Dict("r0" => 1, "r1" => 2))) == "2.5\n"
+    @test VE.preview(slice(outer, [1, 1, 1], 1, 2)) == "[1 3 5; 2 4 6]"
+
+    # Names without keys, keys without names, and names that would clash.
+    n = NamedDimsArray([1 2; 3 4], (:row, :_))
+    @test VE.describe(n)["dimnames"] == ["row", nothing] && VE.describe(n)["haskeys"] == [false, false]
+    @test VE.slice_labels(n, 0, 2, 0, 2) == Dict("rowkeys" => nothing, "colkeys" => nothing)
+    @test VE.Tables.columnnames(VE.tablecolumns(VE.tableview(n))) == [:row, :dim_2, :value]
+    @test eval(Meta.parse(code(n))) == n && dimnames(eval(Meta.parse(code(n)))) == (:row, :_)
+    k = KeyedArray([1 2; 3 4], (["x", "y"], [true, false]))
+    @test VE.label_info(k)["dimnames"] == [nothing, nothing] && axiskeys(eval(Meta.parse(code(k)))) == axiskeys(k)
+    mixed = KeyedArray(n, (["x", "y"], 5:6))
+    @test axiskeys(eval(Meta.parse(code(mixed)))) == (["x", "y"], 5:6) && dimnames(eval(Meta.parse(code(mixed)))) == (:row, :_)
+    clash = KeyedArray([1, 2], value = [3, 4])
+    @test VE.Tables.columnnames(VE.tablecolumns(VE.tableview(clash))) == [:value, :value_1]
+    e = KeyedArray(zeros(0, 2), a = Int[], b = [:u, :w])
+    @test VE.describe(VE.tableview(e))["nrows"] == 0 && VE.slice_labels(e, 0, 0, 0, 2)["colkeys"] == [":u", ":w"]
+    long = KeyedArray(zeros(1, 1, 2000), (1:1, 1:1, 1:2000))
+    @test VE.label_info(long)["dimkeys"][3] === nothing
+    @test VE.tableview([1, 2]) == [1, 2]                    # no longer has keys
+
+    # On a GPU.
+    g = KeyedArray(JLArray(data[:, :, 1]); a = ks[1], b = ks[2])
+    for x in (g, NamedDimsArray(KeyedArray(JLArray(data[:, :, 1]), ks[1:2]), (:a, :b)))
+        @test VE.grid_slice(x, 0, 2, 1, 3) == [[3, 5], [4, 6]] && VE.preview(x) == "[1 3 5; 2 4 6]"
+        @test VE.set_cell!(x, 1, 1, "9") == 9 && Array(parent(parent(x)))[1, 2] == 9
+        @test VE.table_slice(VE.tablecolumns(VE.tableview(x)), 2, 3, 0, 3) == [["x", 20.0, 9]]
+        @test sprint(VE.write_delimited, x, ',') == "1,9,5\n2,4,6\n"
+    end
+
+    # What the window asks for.
+    m = Module(:KeysTest)
+    Core.eval(m, :(A = $both))
+    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    VE.scan!(srv.tracker)
+    ask(type, path, more...) = VE.dispatch(srv, type, Dict{String,Any}("name" => "A", "path" => path, more...))
+    page = ("r0" => 0, "r1" => 100, "c0" => 0, "c1" => 100)
+    r = ask("slice", [Dict("s" => [1, 1, 4], "r" => 1, "c" => 2)], page...)
+    @test r["rows"] == [[19, 21, 23], [20, 22, 24]] && r["rowkeys"] == ["x", "y"] && r["at"][3] == ":s"
+    table = [Dict("v" => "table")]
+    ask("slice", table, page...)
+    cached = length(srv.tablecache)
+    @test ask("slice", table, page...)["rows"][24] == ["y", 30.0, ":s", 24]
+    @test length(srv.tablecache) == cached                  # not collected again
+    @test ask("summary", table, "col" => 3)["max"] == 24
 end
 
 @testset "column summaries" begin

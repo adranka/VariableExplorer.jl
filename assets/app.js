@@ -318,6 +318,10 @@ class Tab {
     this.name = name;
     this.pivot = source && new PivotPane(this, source);
     this.path = source ? this.pivot.path() : path;
+    this.arrayPath = path;
+    this.asTable = false;        // whether an array with names or keys is shown as a table
+    this.otherView = {};         // the state of the view not shown, array or table
+    this.colKeys = {};           // the keys of the columns on this page, by column
     this.title = title;
     this.active = false;
     this.stale = false;
@@ -352,11 +356,14 @@ class Tab {
     this.pivotBtn = el('button', { title: 'Summarize this table in a pivot table', hidden: '', onclick: () => openPivot(this.name, this.path, this.title) }, 'Pivot');
     this.undoBtn = el('button', { title: 'Undo the last cell edit in this tab (Ctrl+Z)', hidden: '', onclick: () => this.undo() }, 'Undo');
     this.editBtn = el('button', { title: 'Change the value', hidden: '', onclick: () => this.startEdit() }, 'Edit');
+    this.viewBtns = [['Array', false, 'Show as a grid, with its keys as row and column headers'], ['Table', true, 'Show as a table, with one row for each element']]
+      .map(([label, on, tip]) => el('button', { title: tip, onclick: () => this.showAsTable(on) }, label));
+    this.viewSwitch = el('span', { class: 'switch', role: 'group', 'aria-label': 'Show as', hidden: '' }, ...this.viewBtns);
     const copyBtn = el('button', { title: 'Copy all of it to the clipboard', onclick: () => copyValue(this.target()) }, 'Copy');
     const juliaBtn = el('button', { title: 'Copy Julia code that rebuilds it, to paste into the REPL', onclick: () => copyValue(this.target(), 'julia') }, 'Copy as Julia');
     this.body = el('div', { class: 'tabbody', role: 'tabpanel' },
       el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl, this.viewEl,
-        el('span', { class: 'actions' }, this.undoBtn, this.summaryBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn)),
+        el('span', { class: 'actions' }, this.viewSwitch, this.undoBtn, this.summaryBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn)),
       this.banner, source ? el('div', { class: 'pivotrow' }, this.content, this.pivot.el) : this.content);
     document.getElementById('tabbodies').append(this.body);
     this.load();
@@ -367,6 +374,24 @@ class Tab {
     if (!this.slice) return this.path;
     const { pos, r, c } = this.slice;
     return [...this.path, { s: [...pos], r: r + 1, c: c + 1 }];
+  }
+
+  // Show an array with names or keys as a grid, or as a table with a row for each element.
+  // Each keeps its own place: the slice of one, the sorting and filters of the other.
+  showAsTable(on) {
+    if (on === this.asTable) return;
+    const { slice, view, gridState, colStart } = this;
+    const other = this.otherView;
+    this.otherView = { slice, view, gridState, colStart };
+    this.asTable = on;
+    this.path = on ? [...this.arrayPath, { v: 'table' }] : this.arrayPath;
+    this.slice = other.slice || null;
+    this.view = other.view || null;
+    this.gridState = other.gridState;
+    this.colStart = other.colStart || 0;
+    this.viewEl.textContent = '';
+    this.closeSummary();
+    this.load();
   }
 
   // What Copy and Export act on: a table as it is sorted and filtered in this tab, or
@@ -405,11 +430,14 @@ class Tab {
     if (this.loading) { this.reloadAfter = true; return; }
     this.loading = true;
     this.stale = false;
+    const asTable = this.asTable;
     try {
       if (this.pivot) await this.pivot.loadFields();
       const d = await request('describe', { name: this.name, path: this.path, from: this.pageStart(this.path) });
       this.setGone(false);
-      this.render(d);
+      if (this.asTable && !d.labeled) this.showAsTable(false);   // the variable is something else now
+      // Not what was asked for last, if the user switched views meanwhile.
+      else if (asTable === this.asTable) this.render(d);
     } catch (err) {
       if (err.gone) this.setGone(true);
       else if (err.busy) {
@@ -444,13 +472,16 @@ class Tab {
     this.exportBtn.textContent = exportLabel(isGridKind(d.kind));
     this.editBtn.hidden = !(d.editable && d.kind === 'text');
     this.undoBtn.hidden = !d.undo;
+    this.viewSwitch.hidden = !d.labeled;
+    this.viewBtns.forEach((b, k) => b.setAttribute('aria-pressed', String(this.asTable === (k === 1))));
     // The totals among its rows would count twice in a summary of a pivot table.
     this.summaryBtn.hidden = !isGridKind(d.kind) || !d.ncols || !!this.pivot;
     this.pivotBtn.hidden = d.kind !== 'table' || !d.ncols || !!this.pivot;
     if (this.pivot && this.pivot.isEmpty()) { this.showPivotHint(); return; }
     if (this.summary && !this.findSummaryColumn(d)) this.summary = null;
     const sameShape = prev && prev.kind === d.kind && (d.kind === 'grid' || d.kind === 'table') &&
-      prev.nrows === d.nrows && prev.ncols === d.ncols && JSON.stringify(prev.dims) === JSON.stringify(d.dims) &&
+      prev.nrows === d.nrows && prev.ncols === d.ncols &&
+      ['dims', 'dimnames', 'haskeys', 'dimkeys'].every((k) => JSON.stringify(prev[k]) === JSON.stringify(d[k])) &&
       JSON.stringify(prev.columns) === JSON.stringify(d.columns) && prev.rowfirst === d.rowfirst && prev.colfirst === d.colfirst;
     if (sameShape && this.gridApi && !this.gridApi.isDestroyed()) {
       this.gridApi.refreshInfiniteCache();
@@ -496,7 +527,7 @@ class Tab {
       this.renderGrid(this.desc);
     };
     const dimSelect = (key, other, text) => {
-      const select = el('select', {}, ...d.dims.map((n, k) => el('option', { value: String(k) }, `dim ${k + 1} (${n})`)));
+      const select = el('select', {}, ...d.dims.map((n, k) => el('option', { value: String(k) }, `${dimName(d, k)} (${n})`)));
       select.value = String(s[key]);
       select.addEventListener('change', () => {
         const k = Number(select.value);
@@ -511,11 +542,17 @@ class Tab {
       if (k === s.r || k === s.c) return;
       const first = d.firsts[k];
       const last = first + n - 1;
-      const input = el('input', { type: 'number', min: String(first), max: String(last), 'aria-label': `Index in dimension ${k + 1}` });
-      const prev = el('button', { title: `Previous in dimension ${k + 1}`, onclick: () => go(s.pos[k] - 1) }, '◀');
-      const next = el('button', { title: `Next in dimension ${k + 1}`, onclick: () => go(s.pos[k] + 1) }, '▶');
+      const name = dimName(d, k, 'dimension');
+      // The keys to choose from, unless there are too many of them.
+      const keys = d.dimkeys && d.dimkeys[k];
+      const input = keys
+        ? el('select', { 'aria-label': `Key in ${name}` }, ...keys.map((key, i) => el('option', { value: String(first + i) }, key)))
+        : el('input', { type: 'number', min: String(first), max: String(last), 'aria-label': `Index in ${name}` });
+      const prev = el('button', { title: `Previous in ${name}`, onclick: () => go(s.pos[k] - 1) }, '◀');
+      const next = el('button', { title: `Next in ${name}`, onclick: () => go(s.pos[k] + 1) }, '▶');
       const show = () => {
         input.value = n ? String(s.pos[k] + first - 1) : '';
+        if (keys) input.title = `Index ${input.value}`;
         input.disabled = n === 0;
         prev.disabled = s.pos[k] <= 1;
         next.disabled = s.pos[k] >= n;
@@ -531,7 +568,9 @@ class Tab {
       };
       input.addEventListener('change', () => go(parseInt(input.value, 10) - first + 1));
       show();
-      bar.append(el('span', { class: 'dim' }, `dim ${k + 1} `, prev, input, next, el('span', { class: 'muted' }, first === 1 ? `of ${n}` : `${first}–${last}`)));
+      // Filled in when the rows arrive.
+      const keyEl = d.haskeys && d.haskeys[k] && !keys ? el('span', { class: 'mono', 'data-dim': String(k) }) : null;
+      bar.append(el('span', { class: 'dim' }, `${dimName(d, k)} `, prev, input, next, el('span', { class: 'muted' }, first === 1 ? `of ${n}` : `${first}–${last}`), keyEl));
     });
     return bar;
   }
@@ -611,6 +650,13 @@ class Tab {
     const d = this.desc;
     const j = colIndex.get(e.column.getColId());
     if (j == null || !e.data) return null;
+    if (this.asTable) {
+      // The element of the array: its rows are in memory order.
+      if (j !== d.columns.length - 1) return null;
+      let left = e.data._r - 1;
+      const at = d.dims.map((n) => { const p = left % n; left = (left - p) / n; return p + 1; });
+      return { path: [...this.arrayPath, { a: at }], title: `${this.title}[${at.map((p, k) => p + d.firsts[k] - 1).join(', ')}]` };
+    }
     if (isTable) {
       const row = e.data._r;
       const name = d.columns[j].name;
@@ -704,9 +750,18 @@ class Tab {
     if (ncols > pageSize) this.content.append(this.columnPager(d, c0, c1));
 
     const rowfirst = isTable ? 1 : d.rowfirst;
+    // Keys, if the array has them, take the place of row and column numbers.
+    const colKeys = this.colKeys = {};
+    const labeled = !isTable && !!d.labeled;
+    const { r: rowDim, c: colDim } = this.slice || { r: 0, c: 1 };
+    const corner = labeled ? [[rowDim, '↓'], [colDim, '→']].filter(([k]) => d.dimnames[k] != null).map(([k, arrow]) => `${d.dimnames[k]} ${arrow}`).join('  ') : '';
+    const rowKeys = labeled && d.haskeys[rowDim];
     // The rows of a pivot table are known by their labels, not by a number.
     const columnDefs = pivot ? [] : [{
-      headerName: '', field: '_r', colId: '_r', pinned: 'left', width: 64, minWidth: 40,
+      headerName: corner, headerTooltip: corner || undefined, field: '_r', colId: '_r', pinned: 'left', minWidth: 40,
+      width: labeled ? Math.min(260, Math.max(rowKeys ? 110 : 64, corner.length * 8 + 24)) : 64,
+      valueFormatter: (p) => (p.data ? String(p.data._key ?? p.data._r) : ''),
+      tooltipValueGetter: rowKeys ? (p) => (p.data ? `${p.data._key} (row ${p.data._r})` : '') : undefined,
       cellClass: 'rowhead', sortable: false, filter: false, resizable: true, suppressMovable: true,
     }];
     // Tables can be sorted and filtered; Julia does it, over every row. Columns are
@@ -748,7 +803,9 @@ class Tab {
         cellEditor: 'agTextCellEditor',
         cellDataType: false,
         headerName: pivot ? col.heads[col.heads.length - 1] : isTable ? col.name : String(d.colfirst + j),
+        headerValueGetter: labeled ? () => colKeys[j] ?? String(d.colfirst + j) : undefined,
         headerTooltip: isTable ? `${col.name} :: ${col.eltype}` : `column ${d.colfirst + j} :: ${d.eltype}`,
+        headerTooltipValueGetter: labeled ? () => `${colKeys[j] == null ? '' : `${colKeys[j]}, `}column ${d.colfirst + j} :: ${d.eltype}` : undefined,
         field: 'c' + j,
         colId,
         type: numeric ? 'rightAligned' : undefined,
@@ -785,9 +842,16 @@ class Tab {
             const rows = res.rows.map((r, k) => {
               const o = { _r: res.index ? res.index[k] : rowfirst + params.startRow + k };
               if (res.ids) o._ids = res.ids[k];
+              if (res.rowkeys) o._key = res.rowkeys[k];
               for (let m = 0; m < r.length; m++) o['c' + (c0 + m)] = r[m];
               return o;
             });
+            if (res.colkeys && !selection.api.isDestroyed() && res.colkeys.some((key, m) => colKeys[c0 + m] !== key)) {
+              res.colkeys.forEach((key, m) => { colKeys[c0 + m] = key; });
+              selection.api.refreshHeader();
+              this.drawSummary();
+            }
+            if (res.at) for (const span of this.content.querySelectorAll('.slicer [data-dim]')) span.textContent = `= ${res.at[span.dataset.dim]}`;
             const total = res.total ?? (this.desc ? this.desc.nrows : d.nrows);
             this.viewEl.textContent = res.total != null && res.total !== d.nrows ? `${res.total} of ${d.nrows} rows shown` : '';
             params.successCallback(rows, total);
@@ -871,11 +935,12 @@ class Tab {
       },
       onCellContextMenu: (e) => {
         const t = this.target();
-        const open = pivot || e.column.getColId() === '_r' ? null : this.cellPath(e, colIndex, rowfirst, isTable);
+        const inColumn = !pivot && !!e.data && colIndex.has(e.column.getColId());
+        const open = inColumn ? this.cellPath(e, colIndex, rowfirst, isTable) : null;
         showMenu(e.event, [
           ...(pivot ? [{ label: 'Show the rows behind it', hint: 'Double-click', action: () => showRows(e) }] : []),
           ...(open ? [{ label: 'Open in new tab', action: () => openTab(this.name, open.path, open.title) }] : []),
-          ...(open ? [{ label: 'Summary and plots of the column', action: () => this.openSummary(colIndex.get(e.column.getColId())) }] : []),
+          ...(inColumn ? [{ label: 'Summary and plots of the column', action: () => this.openSummary(colIndex.get(e.column.getColId())) }] : []),
           ...(canFormat(e.column.getColId()) ? [{ label: 'Number format…', action: () => formatMenu(e.event, e.column.getColId()) }] : []),
           selection.isBlock()
             ? { label: `Copy ${selectionSize()} cells`, hint: 'Ctrl+C', action: copySelection }
@@ -964,7 +1029,7 @@ class Tab {
     const d = this.desc, r = s.data;
     const isTable = d.kind === 'table';
     const col = isTable ? d.columns[s.col] : d;
-    const title = isTable ? col.name : d.ndims === 1 ? this.title : `Column ${d.colfirst + s.col}`;
+    const title = isTable ? col.name : d.ndims === 1 ? this.title : `Column ${this.colKeys[s.col] ?? d.colfirst + s.col}`;
     hideChartTip();
     const scroll = this.panel.scrollTop;
     this.panel.replaceChildren(el('header', {}, el('h2', {}, title), el('span', { class: 'muted' }, col.eltype),
@@ -1289,6 +1354,9 @@ function showChartTip(e, value, label) {
 }
 
 function hideChartTip() { if (chartTip) chartTip.hidden = true; }
+
+// The name of a dimension of an array, or its number if it has none.
+function dimName(d, k, word = 'dim') { return (d.dimnames && d.dimnames[k]) ?? `${word} ${k + 1}`; }
 
 function sameDescription(a, b) {
   const strip = (d) => JSON.stringify({ ...d, version: 0 });

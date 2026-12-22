@@ -193,10 +193,10 @@ those rows, in that order.
 """
 function write_julia(io::IO, @nospecialize(x); rows = nothing, cols = nothing)
     io = IOContext(io, :limit => false)
-    x isa AbstractArray && (x = hostcopy(x))
+    x isa AbstractArray && axislabels(x) === nothing && (x = hostcopy(x))
     istable = viewkind(x) === :table
-    if !istable || rows === nothing
-        code = sprint(show, x; context = io)
+    if !istable || (rows === nothing && !(x isa ArrayTable))
+        code = sprint(showcode, x; context = io)
         if !istable || parses_as_julia(code)
             write(io, code)
             return
@@ -220,6 +220,13 @@ function write_julia(io::IO, @nospecialize(x); rows = nothing, cols = nothing)
     end
     return
 end
+
+"""
+    showcode(io, x)
+
+Print Julia code that rebuilds `x`. Add a method for a type whose `show` doesn't.
+"""
+showcode(io::IO, @nospecialize(x)) = show(io, x)
 
 function _column_tuple(cols, rows)
     names = Tuple(Symbol.(Tables.columnnames(cols)))

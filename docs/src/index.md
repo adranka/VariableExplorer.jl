@@ -22,6 +22,7 @@ Then work in the REPL as usual. Each tab shows a variable in the way that suits 
 | Strings | The full text |
 | Vectors and matrices | A grid of values, loaded as you scroll; wide matrices page through 100 columns at a time |
 | Arrays with 3 or more dimensions | A grid of one slice. Pick the dimensions to use as rows and columns, and the index in each of the others |
+| Arrays with axis keys or named dimensions ([AxisKeys.jl](https://github.com/mcabbott/AxisKeys.jl)) | A grid with the keys as row and column headers, or a table with one row for each element |
 | DataFrames and other [Tables.jl](https://github.com/JuliaData/Tables.jl) tables | A table with column names and types |
 | Structs, dictionaries, sets, tuples, named tuples | A tree of fields, entries or elements. Double-click an entry to open it in its own tab. More than 1,000 entries are shown in pages |
 | Anything else | Its printed value |
@@ -31,6 +32,9 @@ length, and as a tree otherwise.
 
 Open tabs refresh after each command, so in-place edits such as `v[1] = 99` show up too.
 Press Ctrl+W to close a tab.
+
+An array with keys has **Array** and **Table** buttons on its tab to switch between its two
+views.
 
 `close_variable_explorer()` closes the window and stops tracking. Running
 `variable_explorer()` again brings the window back if you closed it.

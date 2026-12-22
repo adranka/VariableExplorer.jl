@@ -23,6 +23,7 @@ Then work in the REPL as usual. Each tab shows a variable in the way that suits 
 | Strings | The full text |
 | Vectors and matrices | A grid of values, loaded as you scroll; wide matrices page through 100 columns at a time |
 | Arrays with 3 or more dimensions | A grid of one slice. Pick the dimensions to use as rows and columns, and the index in each of the others |
+| Arrays with axis keys or named dimensions ([AxisKeys.jl](https://github.com/mcabbott/AxisKeys.jl)) | A grid with the keys as row and column headers, or a table with one row for each element |
 | DataFrames and other [Tables.jl](https://github.com/JuliaData/Tables.jl) tables | A table with column names and types, which you can sort and filter |
 | Structs, dictionaries, sets, tuples, named tuples | A tree of fields, entries or elements. Double-click an entry to open it in its own tab. More than 1,000 entries are shown in pages |
 | Anything else | Its printed value |
@@ -37,6 +38,21 @@ copied, exported and edited like any other.
 
 Open tabs refresh after each command, so in-place edits such as `v[1] = 99` show up too.
 Press Ctrl+W to close a tab.
+
+### Arrays with keys and named dimensions
+
+A `KeyedArray` or `NamedDimsArray` opens as a grid like any other array, with its keys in
+place of row and column numbers and the names of its dimensions in the corner. With 3 or
+more dimensions, you pick the slice by key. Hover over a header to see the row or column
+number. This needs AxisKeys.jl to be loaded.
+
+Click **Table** on the tab to see it as a table instead, with a column of keys for each
+dimension and one row for each element, which you can sort, filter and pivot. **Array** goes
+back to the grid.
+
+Values can be edited in the grid, not in the table. Copying or exporting the grid as cells
+gives the values only; the table includes the keys, and **Copy as Julia** on the grid keeps
+the keys and names.
 
 ### Sorting and filtering tables
 
@@ -203,6 +219,16 @@ For another array type that is slow to read by element, add:
 
 ```julia
 VariableExplorer.isremote(::MyArray) = true   # read as Array(x[ranges...])
+```
+
+## Other arrays with names or keys
+
+For an array type that isn't from AxisKeys.jl, add a method that says where its names and
+keys are, with `nothing` for a dimension that has none:
+
+```julia
+VariableExplorer.axislabels(x::MyArray) =
+    (; data = parent(x), names = (:time, :city), keys = (x.times, nothing))
 ```
 
 ## How it works

@@ -21,8 +21,9 @@ function viewkind(x)
     x isa AbstractString && return :text
     x isa Union{Number,AbstractChar,Symbol,Nothing,Missing,Function,Module,Type} && return :text
     if x isa AbstractArray
-        # Only a vector of rows is a table, not a matrix of them.
-        return ndims(x) == 1 && _istable(x) ? :table : :grid
+        # Only a vector of rows is a table, not a matrix of them, nor a vector with keys,
+        # which can be shown as either (see `ArrayTable`).
+        return ndims(x) == 1 && _istable(x) && axislabels(x) === nothing ? :table : :grid
     end
     x isa AbstractSet && return :tree
     _istable(x) && !_isragged(x) && return :table
@@ -105,7 +106,7 @@ function preview(@nospecialize(x))
             summary(x)
         else
             # More than enough for the preview, even if line breaks are then collapsed.
-            _show_start(x isa AbstractArray ? hostcopy(x) : x, 4000)
+            _show_start(x isa AbstractArray ? hostcopy(_unlabeled(x)) : x, 4000)
         end
     catch err
         "<error showing value: $(typeof(err))>"
@@ -126,6 +127,8 @@ function listinfo(@nospecialize(x))
         "tabular" => _attempt(v -> string(istabular(v)), x, "false") == "true",
     )
 end
+
+_unlabeled(x::AbstractArray) = (l = axislabels(x); l === nothing ? x : l.data)
 
 _attempt(f, @nospecialize(x), fallback::String) = try
     String(f(x))
@@ -409,7 +412,8 @@ end
 # matrix cut from an array with more dimensions, see `array_slice`) or
 # `{"t": [i, j]}` (the cell of a table at row i, in its original order, and column j),
 # all counted from 1. `{"p": layout}` is a pivot table of a table, and `{"d": …}` the rows
-# behind one of its cells (see `pivot_step`). Positions, not indices, so offset arrays work too.
+# behind one of its cells (see `pivot_step`). `{"v": "table"}` is an array with names or keys
+# as a table (see `ArrayTable`). Positions, not indices, so offset arrays work too.
 
 struct EntryGone <: Exception end
 Base.showerror(io::IO, ::EntryGone) = print(io, "this entry no longer exists")
@@ -505,6 +509,8 @@ function resolve_path(@nospecialize(x), path; pivot = pivot_step)
                 col = Tables.getcolumn(cols, collect(Tables.columnnames(cols))[j])
                 x = _element_at(col, firstindex(col) + i - 1)
             end
+        elseif haskey(step, "v")
+            x = tableview(x)
         elseif haskey(step, "p") || haskey(step, "d")
             x = pivot(x, step)
         else
@@ -540,12 +546,18 @@ function describe(@nospecialize(x); tablecache = nothing, from::Integer = 0)
         d["text"] = s
         d["truncated"] = truncated
     elseif kind === :grid
-        merge!(d, grid_info(x))
+        merge!(d, grid_info(x), label_info(x))
     elseif kind === :table
         cols = tablecache === nothing ? tablecolumns(x) : tablecache(x)
         merge!(d, table_info(cols))
         d["namedtuple"] = x isa NamedTuple   # its cells are written `t.col[i]`
         x isa PivotTable && foreach(merge!, d["columns"], x.info)
+        if x isa ArrayTable
+            a = x.array
+            # To find the element that a row stands for.
+            merge!(d, Dict{String,Any}("labeled" => true, "type" => typestring(a), "size" => sizestring(a),
+                "dims" => collect(Int, size(a)), "firsts" => grid_info(a)["firsts"]))
+        end
     elseif kind === :tree
         s = _haslongtuple(x) ? _show_start(x, 20_000) : first(text_content(x))
         d["text"] = _truncate(s, 20_000)
