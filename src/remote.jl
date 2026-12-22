@@ -24,15 +24,17 @@ Copy a block of `x`, with one range of indices for each dimension, in as few tra
 possible.
 """
 function hostread(x::AbstractArray, ranges::AbstractUnitRange...)
-    inds = map(UnitRange{Int}, ranges)
     # A wrapper without a method of its own is copied whole: indexing it with ranges could
     # read single elements.
-    return parent(x) === x ? Array(x[inds...]) : Array(x)[inds...]
+    return parent(x) === x ? Array(x[map(UnitRange{Int}, ranges)...]) : _read_whole(x, ranges)
 end
+
+# The indices of the copy start at 1, whatever those of `x` are.
+_read_whole(x, ranges) = Array(x)[map((r, ax) -> UnitRange{Int}(r) .- (first(ax) - 1), ranges, axes(x))...]
 
 function hostread(x::SubArray, ranges::AbstractUnitRange...)
     outer = parentindices(x)
-    all(i -> i isa Union{Integer,AbstractUnitRange}, outer) || return Array(x)[map(UnitRange{Int}, ranges)...]
+    all(i -> i isa Union{Integer,AbstractUnitRange}, outer) || return _read_whole(x, ranges)
     k = 0
     inds = map(i -> i isa Integer ? (i:i) : i[ranges[k += 1]], outer)
     return reshape(hostread(parent(x), inds...), map(length, ranges))
@@ -88,18 +90,18 @@ end
 # first and last block along dimension `n` can be needed in part.
 function _read_flat!(out, x, lo, hi, n, rest)
     if n == 1
-        append!(out, hostread(x, axes(x, 1)[lo:hi], rest...))
+        append!(out, hostread(x, _at(axes(x, 1), lo:hi), rest...))
         return
     end
     block = prod(size(x)[1:n-1])
-    at(k) = (i = axes(x, n)[k]; i:i)
+    at(k) = _at(axes(x, n), k:k)
     a, b = fld1(lo, block), fld1(hi, block)
     if a == b
         _read_flat!(out, x, lo - (a - 1) * block, hi - (a - 1) * block, n - 1, (at(a), rest...))
         return
     end
     _read_flat!(out, x, lo - (a - 1) * block, block, n - 1, (at(a), rest...))
-    b > a + 1 && append!(out, hostread(x, axes(x)[1:n-1]..., axes(x, n)[a+1:b-1], rest...))
+    b > a + 1 && append!(out, hostread(x, axes(x)[1:n-1]..., _at(axes(x, n), a+1:b-1), rest...))
     _read_flat!(out, x, 1, hi - (b - 1) * block, n - 1, (at(b), rest...))
     return
 end

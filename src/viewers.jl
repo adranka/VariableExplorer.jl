@@ -86,14 +86,14 @@ The text in the Size column of the variable list.
 """
 function sizestring(@nospecialize(x))
     if x isa AbstractArray
-        return join(size(x), "×")
+        return _sizetext(size(x))
     elseif x isa AbstractString
         n = length(x)
         return n == 1 ? "1 char" : "$n chars"
     elseif _istable(x) && !_isragged(x)
         info = table_dims(x)
         info === nothing && return ""
-        return "$(info[1])×$(info[2])"
+        return _sizetext(info)
     elseif x isa AbstractDict || x isa AbstractSet
         n = length(x)
         return n == 1 ? "1 entry" : "$n entries"
@@ -110,7 +110,9 @@ The one-line text in the Value column of the variable list.
 """
 function preview(@nospecialize(x))
     s = try
-        if x isa AbstractArray && (length(x) > MAX_INLINE_ARRAY || ndims(x) > 2)
+        if x isa AbstractRange && _isinfinite(x)
+            _show_start(x, 4000)
+        elseif x isa AbstractArray && (length(x) > MAX_INLINE_ARRAY || ndims(x) > 2)
             summary(x)
         elseif !(x isa AbstractArray) && !(x isa AbstractString) && _istable(x) && !_isragged(x) && !(x isa NamedTuple)
             summary(x)
@@ -313,7 +315,7 @@ function array_slice(x::AbstractArray, positions, r::Integer, c::Integer)
     length(positions) == n && 1 <= r <= n && 1 <= c <= n && r != c ||
         throw(ArgumentError("invalid slice of a $n-dimensional array"))
     isempty(x) && return Matrix{eltype(x)}(undef, 0, size(x, c))
-    inds = ntuple(d -> d == r || d == c ? Colon() : axes(x, d)[Int(positions[d])], n)
+    inds = ntuple(d -> d == r || d == c ? Colon() : _at(axes(x, d), Int(positions[d])), n)
     s = view(x, inds...)
     return r < c ? s : PermutedDimsArray(s, (2, 1))
 end
@@ -327,17 +329,17 @@ function grid_slice(x::AbstractArray, r0::Integer, r1::Integer, c0::Integer, c1:
     r0, r1 = clamp(r0, 0, nr), clamp(r1, 0, nr)
     c0, c1 = clamp(c0, 0, nc), clamp(c1, 0, nc)
     if isremote(x)
-        ranges = ndims(x) == 1 ? (axes(x, 1)[r0+1:r1],) : (axes(x, 1)[r0+1:r1], axes(x, 2)[c0+1:c1])
+        ranges = ndims(x) == 1 ? (_at(axes(x, 1), r0+1:r1),) : (_at(axes(x, 1), r0+1:r1), _at(axes(x, 2), c0+1:c1))
         # The block holds only what was asked for, so it is sliced in full.
         return grid_slice(hostread(x, ranges...), 0, r1 - r0, 0, c1 - c0)
     end
     rax = axes(x, 1)
     rows = Vector{Vector{Any}}(undef, max(r1 - r0, 0))
     for (k, i) in enumerate(r0+1:r1)
-        ri = rax[i]
+        ri = _at(rax, i)
         row = Vector{Any}(undef, max(c1 - c0, 0))
         for (m, j) in enumerate(c0+1:c1)
-            idx = ndims(x) == 1 ? (ri,) : (ri, axes(x, 2)[j])
+            idx = ndims(x) == 1 ? (ri,) : (ri, _at(axes(x, 2), j))
             row[m] = isassigned(x, idx...) ? cellvalue(x[idx...]) : "#undef"
         end
         rows[k] = row
@@ -348,8 +350,21 @@ end
 # ---------------------------------------------------------------------------
 # Tables: anything Tables.jl supports
 
-"The columns of a table. Those of a vector of rows are collected from its elements."
-tablecolumns(x) = Tables.columns(x isa AbstractVector ? hostcopy(x) : x)
+"""
+The columns of a table. Those of a vector of rows are collected from its elements, and columns
+without an end are cut short.
+"""
+function tablecolumns(x)
+    cols = Tables.columns(x isa AbstractVector ? hostcopy(x) : x)
+    _endless(cols) || return cols
+    names = collect(Symbol, Tables.columnnames(cols))
+    return ColumnTable(names, AbstractVector[finitepart(Tables.getcolumn(cols, n)) for n in names])
+end
+
+_endless(cols) = (names = Tables.columnnames(cols); !isempty(names) && isinf(length(Tables.getcolumn(cols, first(names)))))
+
+"Whether the table `x` has columns without an end. Only one that keeps columns can."
+_isinfinite_table(x) = !(x isa AbstractVector) && Tables.columnaccess(x) && _endless(Tables.columns(x))
 
 """
 (rows, columns) of a table, or `nothing` when it can't be worked out cheaply. Only tables
@@ -396,7 +411,7 @@ function table_slice(cols, r0::Integer, r1::Integer, c0::Integer, c1::Integer; r
     # The cells of remote columns, read in one go.
     blocks = map(columns) do col
         isremote(col) || return nothing
-        rows === nothing && return hostread(col, axes(col, 1)[r0+1:r1])
+        rows === nothing && return hostread(col, _at(axes(col, 1), r0+1:r1))
         return hostcopy(col)[rows[r0+1:r1]]
     end
     out = Vector{Vector{Any}}(undef, max(r1 - r0, 0))
@@ -496,7 +511,7 @@ _element_at(x, idx...) = isremote(x) ? something(readcell(x, idx...)) : x[idx...
 "Follow `path` from `x` to the value it names. `pivot` makes pivot tables, or finds them in a cache."
 function resolve_path(@nospecialize(x), path; pivot = pivot_step)
     for step in path
-        x = showas(x)
+        x = finitepart(showas(x))
         if haskey(step, "f")
             x = getfield(x, Int(step["f"]))
         elseif haskey(step, "i")
@@ -509,7 +524,7 @@ function resolve_path(@nospecialize(x), path; pivot = pivot_step)
             p = Int.(step["a"])
             length(p) == ndims(x) ||
                 throw(ArgumentError("a $(ndims(x))-dimensional array has no element $(Tuple(p))"))
-            x = _element_at(x, map(getindex, axes(x), Tuple(p))...)
+            x = _element_at(x, map(_at, axes(x), Tuple(p))...)
         elseif haskey(step, "s")
             x = array_slice(x, step["s"], Int(step["r"]), Int(step["c"]))
         elseif haskey(step, "t")
@@ -530,7 +545,7 @@ function resolve_path(@nospecialize(x), path; pivot = pivot_step)
             throw(ArgumentError("unknown path step $step"))
         end
     end
-    return showas(x)
+    return finitepart(showas(x))
 end
 
 # ---------------------------------------------------------------------------
@@ -560,9 +575,12 @@ function describe(@nospecialize(x); tablecache = nothing, from::Integer = 0)
         d["truncated"] = truncated
     elseif kind === :grid
         merge!(d, grid_info(x), label_info(x), view_info(x))
+        note = indices_note(x)
+        note === nothing || (d["note"] = haskey(d, "note") ? "$note · $(d["note"])" : note)
     elseif kind === :table
         cols = tablecache === nothing ? tablecolumns(x) : tablecache(x)
         merge!(d, table_info(cols))
+        _isinfinite_table(x) && (d["note"] = "showing the first $(d["nrows"]) rows")
         d["namedtuple"] = x isa NamedTuple   # its cells are written `t.col[i]`
         x isa PivotTable && foreach(merge!, d["columns"], x.info)
         if x isa DerivedTable

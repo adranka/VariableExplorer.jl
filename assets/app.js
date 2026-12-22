@@ -630,7 +630,7 @@ class Tab {
     if (this.summary && !this.findSummaryColumn(d)) this.summary = null;
     const sameShape = prev && prev.kind === d.kind && (d.kind === 'grid' || d.kind === 'table') &&
       prev.nrows === d.nrows && prev.ncols === d.ncols &&
-      ['dims', 'dimnames', 'haskeys', 'dimkeys', 'unit', 'choices'].every((k) => JSON.stringify(prev[k]) === JSON.stringify(d[k])) &&
+      ['dims', 'firsts', 'dimnames', 'haskeys', 'dimkeys', 'unit', 'choices'].every((k) => JSON.stringify(prev[k]) === JSON.stringify(d[k])) &&
       JSON.stringify(prev.columns) === JSON.stringify(d.columns) && prev.rowfirst === d.rowfirst && prev.colfirst === d.colfirst;
     if (sameShape && this.gridApi && !this.gridApi.isDestroyed()) {
       this.gridApi.refreshInfiniteCache();
@@ -1237,7 +1237,7 @@ class Tab {
       this.clear();
       this.renderGrid(this.desc);
     };
-    const input = el('input', { type: 'number', min: '1', max: String(ncols), 'aria-label': 'Go to column', placeholder: 'column' });
+    const input = el('input', { type: 'number', min: String(label(0)), max: String(label(ncols - 1)), 'aria-label': 'Go to column', placeholder: 'column' });
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         const j = parseInt(input.value, 10);

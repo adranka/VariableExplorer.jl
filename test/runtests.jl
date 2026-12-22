@@ -10,6 +10,8 @@ import HDF5
 using DimensionalData: DimensionalData, DimArray, Dim, X, Y, Ti
 using SparseArrays: nnz, sparse, sparsevec, spzeros
 using Unitful: Unitful, @u_str
+using InfiniteArrays: InfiniteArrays, ∞
+using OffsetArrays: OffsetArray
 import REPL
 using AxisKeys: KeyedArray, NamedDimsArray, axiskeys, dimnames
 
@@ -20,6 +22,20 @@ DistributedArrays.allowscalar(false)
 const VE = VariableExplorer
 const HTTP = VE.HTTP
 const JSON = VE.JSON
+
+# An array that starts at 0, made as the documentation of CustomUnitRanges says. Its axes, unlike
+# those of an `OffsetArray`, are themselves indexed from 1.
+module ZeroBased
+using CustomUnitRanges: filename_for_zerorange
+include(filename_for_zerorange)
+struct ZeroArray{T,N} <: AbstractArray{T,N}
+    a::Array{T,N}
+end
+Base.size(x::ZeroArray) = size(x.a)
+Base.axes(x::ZeroArray) = map(ZeroRange, size(x.a))
+Base.getindex(x::ZeroArray{T,N}, i::Vararg{Int,N}) where {T,N} = x.a[(i .+ 1)...]
+Base.setindex!(x::ZeroArray{T,N}, v, i::Vararg{Int,N}) where {T,N} = (x.a[(i .+ 1)...] = v)
+end
 
 struct Point
     x::Float64
@@ -994,6 +1010,70 @@ end
     a = h["a"]
     close(h)
     @test VE.listinfo(a)["kind"] == "tree" && VE.scan!(srv.tracker; full = true) !== nothing     # not an error
+end
+
+@testset "indices that don't start at 1" begin
+    v, A, B = collect(10:14), reshape(collect(1:20), 4, 5), reshape(collect(1:24), 2, 3, 4)
+    slice(x, r0, r1, c0, c1) = VE.grid_slice(x, r0, r1, c0, c1)
+    # Everything counts from the start of the array, so it is as for an ordinary one.
+    for (x, first) in ((OffsetArray(copy(v), -2:2), -2), (OffsetArray(copy(v), 5:9), 5), (ZeroBased.ZeroArray(copy(v)), 0),
+                       (view([0; v], Base.IdentityUnitRange(2:6)), 2), (OffsetArray(JLArray(v), -2:2), -2))
+        d = VE.describe(x)
+        @test d["rowfirst"] == first && d["note"] == "indices $first:$(first + 4)" && VE.preview(x) == "[10, 11, 12, 13, 14]"
+        @test slice(x, 0, 9, 0, 1) == slice(v, 0, 9, 0, 1) && slice(x, 3, 4, 0, 1) == [[13]]
+        @test VE.column_summary(x)["max"] == 14 && VE.resolve_path(x, [Dict("a" => [2])]) == 11
+        @test sprint(VE.write_delimited, x, ',') == "10\n11\n12\n13\n14\n"
+        @test sprint(VE.write_range, x, Dict("r0" => 1, "r1" => 3)) == "11\n12\n"
+        @test VE.set_cell!(x, 1, 0, "77") == 77 && slice(x, 0, 9, 0, 1) == [[77], [11], [12], [13], [14]]
+    end
+    for x in (OffsetArray(copy(A), -1:2, 3:7), ZeroBased.ZeroArray(copy(A)), OffsetArray(JLArray(A), -1:2, 3:7))
+        @test slice(x, 1, 3, 1, 9) == slice(A, 1, 3, 1, 9) && slice(x', 1, 3, 1, 9) == slice(A', 1, 3, 1, 9)
+        @test slice(view(x, :, last(axes(x, 2))), 0, 9, 0, 1) == [[17], [18], [19], [20]]
+        @test sprint(VE.write_delimited, x, ',') == sprint(VE.write_delimited, A, ',')
+        @test sprint(VE.write_range, x, Dict("r0" => 0, "r1" => 2, "cols" => [4, 0])) == "17\t1\n18\t2\n"
+        @test VE.set_cell!(x, 4, 4, "-1") == -1 && slice(x, 3, 4, 0, 5) == [[4, 8, 12, 16, -1]]
+    end
+    for x in (OffsetArray(copy(B), 0:1, 5:7, -1:2), ZeroBased.ZeroArray(copy(B))), (r, c) in ((1, 2), (3, 2))
+        @test slice(VE.array_slice(x, [2, 1, 3], r, c), 0, 9, 0, 9) == slice(VE.array_slice(B, [2, 1, 3], r, c), 0, 9, 0, 9)
+    end
+    @test VE.describe(OffsetArray(B, 0:1, 5:7, -1:2))["firsts"] == [0, 5, -1] && !haskey(VE.describe(B), "note")
+    t = (a = OffsetArray([3, 1, 2], -1:1), b = OffsetArray(JLArray([1, 2, 3]), 4:6))
+    @test VE.table_slice(t, 1, 3, 0, 2) == [[1, 2], [2, 3]] && VE.table_rows(t, [Dict("col" => 0, "desc" => false)], []) == [2, 3, 1]
+    @test VE.set_cell!(t, 3, 1, "9") == 9 && VE.table_slice(t, 2, 3, 0, 2) == [[2, 9]]
+
+    x = OffsetArray([1 2; 3 4], 0:1, -1:0)
+    back = eval(Meta.parse(juliacode(x)))
+    @test back == x && axes(back) == axes(x)
+    @test juliacode(ZeroBased.ZeroArray([1, 2, 3])) == "[1, 2, 3]"
+end
+
+@testset "arrays without an end" begin
+    natural = 1:∞
+    d = VE.describe(VE.resolve_path(natural, []))
+    @test d["size"] == "∞" && d["nrows"] == 10_000 && d["note"] == "showing the first 10000" && JSON.json(d) isa String
+    @test VE.listinfo(natural)["preview"] == "1:∞" && VE.listinfo(natural)["size"] == "∞" && VE.listinfo(natural)["kind"] == "grid"
+    x = VE.resolve_path(natural, [])
+    @test VE.grid_slice(x, 9_998, 10_005, 0, 1) == [[9_999], [10_000]] && VE.column_summary(x)["max"] == 10_000
+    @test juliacode(x) == "1:∞" && count('\n', sprint(VE.write_delimited, x, ',')) == 10_000
+    @test !VE.editable(Main, "x", [], x) && VE.resolve_path((natural, 2), [Dict("i" => 1), Dict("a" => [3])]) == 3
+
+    zeros_ = VE.resolve_path(InfiniteArrays.Zeros(∞, ∞), [])
+    @test VE.describe(zeros_)["size"] == "∞×∞" && VE.describe(zeros_)["dims"] == [1000, 1000]
+    deep = VE.resolve_path(InfiniteArrays.Ones(2, ∞, ∞), [Dict("s" => [1, 1, 5], "r" => 1, "c" => 2)])
+    @test VE.grid_slice(deep, 0, 9, 0, 2) == [[1.0, 1.0], [1.0, 1.0]]
+    # One that can be changed, and whose `show` gives only its first elements.
+    lazy = InfiniteArrays.cache(1:∞)
+    y = VE.resolve_path(lazy, [])
+    @test VE.set_cell!(y, 2, 0, "7") == 7 == lazy[2] && eval(Meta.parse(juliacode(y))) == [1; 7; 3:10_000]
+
+    m = Module(:InfiniteTest)
+    Core.eval(m, :(t = (a = $natural, b = $lazy)))
+    srv, ask, edit = asker(m)
+    @test ask("describe", "t")["nrows"] == 10_000 && ask("describe", "t")["note"] == "showing the first 10000 rows"
+    @test ask("slice", "t")["rows"][1:2] == [[1, 1], [2, 7]]
+    @test ask("slice", "t", "sort" => [Dict("col" => 0, "desc" => true)])["index"][1] == 10_000
+    @test edit("t", 1, 1, 1, "5")["value"] == 5 == lazy[1]
+    @test startswith(juliacode(m.t), "(a = [1, 2, 3") && juliacode((a = natural,)) == "(a = 1:∞,)"
 end
 
 # A type that says how it is shown, as docs/src/extending.md explains.

@@ -66,8 +66,8 @@ end
 function _write_grid(io::IO, x::AbstractArray, delim::Char)
     if isremote(x)
         # In blocks of about a million cells, so a big array needn't fit in memory twice.
-        for rows in Iterators.partition(axes(x, 1), max(1, 1_000_000 ÷ max(1, size(x, 2))))
-            _write_grid(io, hostread(x, rows, axes(x)[2:end]...), delim)
+        for rows in Iterators.partition(1:size(x, 1), max(1, 1_000_000 ÷ max(1, size(x, 2))))
+            _write_grid(io, hostread(x, _at(axes(x, 1), rows), axes(x)[2:end]...), delim)
         end
         return
     end
@@ -109,7 +109,7 @@ end
 function _range_parts(x, range, rows, cols)
     if viewkind(x) === :grid
         nr, nc = size(x, 1), size(x, 2)
-        column = j -> ndims(x) == 1 ? x : view(x, :, axes(x, 2)[j])
+        column = j -> ndims(x) == 1 ? x : view(x, :, _at(axes(x, 2), j))
     else
         names = collect(Tables.columnnames(cols))
         nc = length(names)
@@ -138,7 +138,7 @@ function write_range(io::IO, x, range; rows = nothing, cols = nothing)
         col = column(j)
         isremote(col) || return col
         # Only the rows asked for, if they are next to each other.
-        return is isa AbstractUnitRange ? hostread(col, axes(col, 1)[is]) : hostcopy(col)[is]
+        return is isa AbstractUnitRange ? hostread(col, _at(axes(col, 1), is)) : hostcopy(col)[is]
     end
     remote = [isremote(column(j)) for j in js]
     for (r, i) in enumerate(is)
@@ -195,7 +195,11 @@ function write_julia(io::IO, @nospecialize(x); rows = nothing, cols = nothing)
     io = IOContext(io, :limit => false)
     x isa AbstractArray && axislabels(x) === nothing && (x = hostcopy(x))
     istable = viewkind(x) === :table
-    if !istable || (rows === nothing && !(x isa DerivedTable))
+    if istable && _isinfinite_table(x)
+        code = rows === nothing ? _shortcode(x) : nothing
+        code === nothing || return (write(io, code); nothing)
+        cols === nothing && (cols = tablecolumns(x))
+    elseif !istable || (rows === nothing && !(x isa DerivedTable))
         code = sprint(showcode, x; context = io)
         if !istable || parses_as_julia(code)
             write(io, code)
@@ -227,6 +231,8 @@ end
 Print Julia code that rebuilds `x`. Add a method for a type whose `show` doesn't.
 """
 showcode(io::IO, @nospecialize(x)) = show(io, x)
+# `show` misprints some arrays whose indices don't start at 1.
+showcode(io::IO, x::AbstractArray) = show(io, x isa AbstractRange || !_isoffset(x) ? x : _plainarray(x))
 
 # As `show` prints a named tuple, but with the code of each column.
 function _show_columns(io::IO, nt::NamedTuple)

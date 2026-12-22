@@ -26,6 +26,7 @@ public viewkind, preview, sizestring, showvariable, showcode, showas
 public plainvalue, choices, columnunit, axislabels, storedentries
 public isremote, isondisk, hostread, canstore, remotestore!
 
+include("indices.jl")
 include("remote.jl")
 include("viewers.jl")
 include("elements.jl")

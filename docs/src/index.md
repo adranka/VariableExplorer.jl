@@ -65,6 +65,16 @@ window, and `variable_explorer(MyModule)` shows the variables of another module.
   numbers, with the unit in the header, if a column has a single unit. They sort, filter and plot
   as numbers. Type a new value with or without its unit. Copies and exports keep the unit.
 
+### Offset and infinite arrays
+
+- **Other indices:** arrays whose indices don't start at 1, such as those of
+  [OffsetArrays.jl](https://github.com/JuliaArrays/OffsetArrays.jl) or your own types with the ranges
+  of CustomUnitRanges.jl, have their own indices as row and column numbers. The tab says what they are.
+- **No end:** of an array of [InfiniteArrays.jl](https://github.com/JuliaArrays/InfiniteArrays.jl),
+  the tab shows the first 10,000 elements, or 1,000 each way if two dimensions are infinite and 100 if
+  more are. Summaries, copies and exports cover the same part. **Copy as Julia** gives
+  the whole array if it has a short form, such as `1:∞`.
+
 ### Statistics and quick plots
 
 Click **Summary** on the tab of a vector, matrix or table, or right-click a column and

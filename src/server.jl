@@ -447,7 +447,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
             x isa StoredTable && (d["pattern"] = stored_pattern(x.array))
             return d
         elseif viewkind(x) === :grid && ndims(x) <= 2
-            d = column_summary(ndims(x) == 2 ? view(x, :, axes(x, 2)[col+1]) : vec(x))
+            d = column_summary(ndims(x) == 2 ? view(x, :, _at(axes(x, 2), col + 1)) : vec(x))
             d["pattern"] = stored_pattern(x)
             return d
         end
