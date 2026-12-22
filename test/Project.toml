@@ -24,4 +24,5 @@ VariableExplorer = "83d4ff78-634c-4899-a949-d8b415ba46d7"
 VariableExplorer = {path = ".."}
 
 [compat]
+CategoricalArrays = "1.1.1"
 JLArrays = "0.5"
