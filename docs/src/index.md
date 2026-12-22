@@ -33,8 +33,9 @@ A named tuple or dictionary of vectors is shown as a table if the vectors have t
 length, and as a tree otherwise.
 
 Open tabs refresh after each command, so in-place edits such as `v[1] = 99` show up too.
-Press Ctrl+W to close a tab. Drag a tab to move it, or press Ctrl+Shift+PageUp or
-Ctrl+Shift+PageDown.
+Press Ctrl+W to close a tab, or right-click it to close the others, those to its right or
+left, or all of them. In a split view, this closes only tabs of the same side. Drag a tab to
+move it, or press Ctrl+Shift+PageUp or Ctrl+Shift+PageDown.
 
 To see two variables at once, drag a tab to the right or bottom edge of the other tabs, or
 right-click it and choose **Split right** or **Split down**. Both sides update after every

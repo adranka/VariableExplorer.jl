@@ -445,6 +445,14 @@ function closeTab(key) {
   updateEmpty();
 }
 
+// Close `closing`, tabs of one pane. If the one shown is among them, `keep` is shown instead.
+function closeTabs(closing, keep = null) {
+  if (keep && closing.includes(keep.pane.active)) activateTab(keep.key);
+  // The one shown goes last, so that no tab about to close is shown, and loaded, in between.
+  for (const tab of closing) if (tab !== tab.pane.active) closeTab(tab.key);
+  for (const tab of closing) closeTab(tab.key);
+}
+
 // Rearranging tabs: drag one along the bar, or press Ctrl+Shift+PageUp or PageDown. Dragging it to
 // the right or bottom edge splits the view, and to the other pane moves it there.
 
@@ -456,6 +464,10 @@ function moveTab(tab, next) {
 
 function showTabMenu(tab, ev) {
   const other = panes.find((p) => p !== tab.pane);
+  // The tabs of this pane, in the order of its bar.
+  const byButton = new Map([...tabs.values()].map((t) => [t.button, t]));
+  const all = [...tab.pane.bar.children].map((b) => byButton.get(b));
+  const left = all.slice(0, all.indexOf(tab)), right = all.slice(all.indexOf(tab) + 1);
   showMenu(ev, [
     ...(canSplit() ? [
       { label: 'Split right', action: () => splitWith(tab, false) },
@@ -463,6 +475,10 @@ function showTabMenu(tab, ev) {
     ] : []),
     ...(other ? [{ label: 'Move to other pane', action: () => moveToPane(tab, other) }] : []),
     { label: 'Close', hint: 'Ctrl+W', action: () => closeTab(tab.key) },
+    ...(all.length > 1 ? [{ label: 'Close others', action: () => closeTabs([...left, ...right], tab) }] : []),
+    ...(right.length ? [{ label: 'Close to the right', action: () => closeTabs(right, tab) }] : []),
+    ...(left.length ? [{ label: 'Close to the left', action: () => closeTabs(left, tab) }] : []),
+    ...(all.length > 1 ? [{ label: 'Close all', action: () => closeTabs(all) }] : []),
   ]);
 }
 

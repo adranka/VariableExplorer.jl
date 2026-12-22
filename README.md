@@ -39,8 +39,9 @@ value in that cell in its own tab, such as the vector in `v = [1, 2, [3, 4, 5]]`
 copied, exported and edited like any other.
 
 Open tabs refresh after each command, so in-place edits such as `v[1] = 99` show up too.
-Press Ctrl+W to close a tab. Drag a tab to move it, or press Ctrl+Shift+PageUp or
-Ctrl+Shift+PageDown.
+Press Ctrl+W to close a tab, or right-click it to close the others, those to its right or
+left, or all of them. In a split view, this closes only tabs of the same side. Drag a tab to
+move it, or press Ctrl+Shift+PageUp or Ctrl+Shift+PageDown.
 
 To see two variables at once, drag a tab to the right or bottom edge of the other tabs, or
 right-click it and choose **Split right** or **Split down**. Both sides update after every
