@@ -1,0 +1,215 @@
+# A show and tell of what the variable explorer can display.
+#
+# The first time, from the root of the repository, install the packages. Plots.jl and Makie.jl
+# take a few minutes:
+#
+#     julia --project=demo -e 'using Pkg; Pkg.instantiate()'
+#
+# With Julia 1.13 that installs the versions in Manifest-v1.13.toml, which the demo was tested with.
+# If the dependencies of VariableExplorer have changed since, run `Pkg.resolve()` first.
+#
+# Then run the demo. `-i` keeps the REPL open, to change the variables and see the window follow:
+#
+#     julia --project=demo --threads=auto,2 -i demo/supported_types_demo.jl
+#
+# Double-click a variable in the window to open it. The comments say what to try.
+
+using VariableExplorer
+
+using AxisKeys: KeyedArray
+using CategoricalArrays: categorical
+using Colors: Gray, HSV, RGB, RGBA, @colorant_str
+using DataFrames: DataFrame
+using Dates
+using DimensionalData: DimArray, Ti, X, Y
+using DistributedArrays: DistributedArrays, distribute
+using HDF5: h5open
+using InfiniteArrays: ∞
+using JLArrays: JLArray, JLArrays
+using OffsetArrays: OffsetArray
+using Random: Random
+using SparseArrays: sprand, spdiagm
+using Unitful: @u_str
+using UUIDs: UUID
+# Both export `plot`, `lines` and more.
+import CairoMakie
+import Plots
+
+Random.seed!(1)   # the same numbers every time
+
+# ---------------------------------------------------------------------------
+# Single values. Click Edit on the tab, or double-click the value, to change them.
+
+an_integer = 42
+a_big_integer = big(2)^200
+a_float = 6.02214076e23
+a_rational = 22 // 7
+a_complex = 3.0 + 4.0im
+a_bool = true
+a_char = 'λ'
+a_symbol = :hello
+a_missing = missing
+a_date = Date(2026, 1, 31)
+a_datetime = DateTime(2026, 1, 31, 13, 45)
+a_uuid = UUID("123e4567-e89b-12d3-a456-426614174000")
+a_version = v"1.12.0"
+a_length = 12.5u"km"
+
+a_string = "Hello, world!"
+a_long_text = join(("Line $i: the quick brown fox jumps over the lazy dog." for i in 1:200), '\n')
+
+# ---------------------------------------------------------------------------
+# Vectors and matrices. Double-click a cell to edit it, and Ctrl+Z to undo. Summary shows
+# statistics and plots. Right-click a header to format numbers.
+
+vector_floats = randn(10_000)
+vector_strings = ["apple", "banana", "cherry", "with a, comma"]
+vector_missing = [1.5, missing, 3.5, missing, 5.5]
+vector_dates = collect(Date(2026):Day(1):Date(2026, 12, 31))
+vector_range = 0.0:0.25:100.0
+vector_mixed = Any[1, "two", :three, [4, 5, 6], (six = 6,)]   # right-click a cell, Open in new tab
+
+matrix_floats = randn(200, 12)
+matrix_bools = rand(Bool, 20, 20)
+matrix_wide = [1000 * i + j for i in 1:50, j in 1:350]        # pages of 100 columns
+# To compare them, drag one tab to the right edge.
+matrix_before = [round(sin(i / 5) * j; digits = 3) for i in 1:40, j in 1:8]
+matrix_after = matrix_before .+ (rand(40, 8) .< 0.05)
+
+# With more dimensions, pick the slice.
+array_3d = [100 * k + 10 * i + j for i in 1:6, j in 1:8, k in 1:5]
+array_4d = rand(4, 5, 6, 7)
+
+# ---------------------------------------------------------------------------
+# Tables. Click a header to sort, type under it to filter, and click Pivot for a pivot table:
+# try `region` in Rows, `date` by quarter in Columns and `revenue` in Values.
+
+table_sales = let n = 5_000
+    units = rand(1:20, n)
+    price = round.(5 .+ 95 .* rand(n); digits = 2)
+    DataFrame(
+        date = rand(Date(2025):Day(1):Date(2026, 12, 31), n),
+        region = rand(["North", "South", "East", "West"], n),
+        product = rand(["Gadget", "Gizmo", "Widget"], n),
+        units = units,
+        price = price,
+        revenue = round.(units .* price; digits = 2),
+        rating = [rand() < 0.1 ? missing : rand(1:5) for _ in 1:n],
+    )
+end
+table_named_tuple = (city = ["Paris", "Lima", "Oslo"], population = [2_100_000, 10_000_000, 700_000])
+table_rows = [(id = i, square = i^2, even = iseven(i)) for i in 1:100]
+table_categories_units = DataFrame(
+    size = categorical(rand(["small", "medium", "large"], 50); levels = ["small", "medium", "large"], ordered = true),
+    mass = round.(100 .* rand(50); digits = 1) .* u"kg",
+)
+
+# ---------------------------------------------------------------------------
+# Trees. Click the arrows to look inside, and double-click an entry to open it in its own tab.
+
+struct Engine
+    cylinders::Int
+    displacement::Float64
+end
+
+struct Car
+    name::String
+    engine::Engine
+    owners::Vector{String}
+    services::Dict{Date,String}
+end
+
+tree_struct = Car("Beetle", Engine(4, 1.6), ["Ann", "Bob"], Dict(Date(2024, 5, 1) => "oil", Date(2025, 5, 3) => "brakes"))
+tree_dict = Dict(
+    "model" => Dict("layers" => [64, 32, 10], "activation" => :relu),
+    "weights" => randn(64, 32),
+    "history" => DataFrame(epoch = 1:20, loss = 1 ./ (1:20)),
+)
+tree_set = Set(["red", "green", "blue"])
+tree_tuple = (1, "two", [3.0, 4.0], (five = 5,))
+tree_named_tuple = (name = "run 1", seed = 1234, scores = [0.9, 0.8])
+tree_big_dict = Dict(i => i^2 for i in 1:2_500)               # pages of 1,000 entries
+
+# ---------------------------------------------------------------------------
+# Images: matrices of colors. Click one for its actual size, or Array for its colors.
+
+image_gradient = [RGB(x, y, 0.5) for y in range(0, 1; length = 200), x in range(0, 1; length = 300)]
+image_mandelbrot = let limit = 80
+    function escape(c)
+        z = zero(c)
+        for k in 1:limit
+            abs2(z) > 4 && return k
+            z = z^2 + c
+        end
+        return 0
+    end
+    steps = [escape(complex(x, y)) for y in range(-1.2, 1.2; length = 480), x in range(-2.2, 0.8; length = 600)]
+    [k == 0 ? RGB(0.0, 0.0, 0.0) : convert(RGB{Float64}, HSV(360 * k / limit, 0.8, 1)) for k in steps]
+end
+image_pixel_art = Gray.([0 1 1 0; 1 0 0 1; 1 1 1 1; 1 0 0 1])  # small images are enlarged
+image_transparent = [RGBA(1, 0, 0, hypot(x, y) < 1 ? 1 - hypot(x, y) : 0) for y in -1:0.02:1, x in -1:0.02:1]
+image_color = colorant"orange"
+
+# ---------------------------------------------------------------------------
+# Plots. Change one in the REPL and see its tab follow:
+#
+#     Plots.plot!(plot_plots, [1, 2, 3], [9, 4, 1])
+
+plot_plots = Plots.plot([1, 2, 3], [1, 4, 9]; label = "squares", title = "Plots.jl")
+plot_heatmap = Plots.heatmap([sin(x) * cos(y) for y in 0:0.1:6, x in 0:0.1:6]; title = "Plots.jl heatmap")
+plot_makie = let
+    fig = CairoMakie.Figure(; size = (700, 350))
+    x = 0:0.05:10
+    ax = CairoMakie.Axis(fig[1, 1]; title = "Makie.jl", xlabel = "x")
+    CairoMakie.lines!(ax, x, sin.(x); label = "sin")
+    CairoMakie.lines!(ax, x, cos.(x); label = "cos")
+    CairoMakie.axislegend(ax)
+    CairoMakie.hist!(CairoMakie.Axis(fig[1, 2]; title = "Histogram"), vector_floats; bins = 40)
+    fig
+end
+
+# ---------------------------------------------------------------------------
+# Arrays with names and keys. Array and Table on the tab switch between two views.
+
+keyed_matrix = KeyedArray(round.(10 .+ 15 .* rand(12, 3); digits = 1); month = Dates.monthabbr.(1:12), city = ["Paris", "Lima", "Oslo"])
+keyed_dimensional = DimArray(rand(5, 4, 6), (X(10:10:50), Y([:a, :b, :c, :d]), Ti(Date(2026):Month(1):Date(2026, 6))); name = :signal)
+
+# ---------------------------------------------------------------------------
+# Special arrays
+
+sparse_random = sprand(1_000, 1_000, 0.002)              # opens with its stored values
+sparse_tridiagonal = spdiagm(-1 => fill(-1.0, 29), 0 => fill(2.0, 30), 1 => fill(-1.0, 29))
+categories = categorical(rand(["low", "mid", "high"], 100); levels = ["low", "mid", "high"], ordered = true)
+units_speeds = round.(30 .* rand(100); digits = 2) .* u"m/s"
+offset_vector = OffsetArray([i^2 for i in -5:5], -5:5)        # indices -5 to 5
+infinite_range = 1:∞
+
+# ---------------------------------------------------------------------------
+# Arrays whose elements are elsewhere. They are read in blocks.
+
+# JLArray stands in for the arrays of CUDA.jl, AMDGPU.jl and others, and needs no GPU.
+# The first time you open it, its code takes some seconds to compile.
+JLArrays.allowscalar(false)
+remote_gpu = JLArray(rand(Float32, 100, 10))
+# With `addprocs`, its parts would be in other processes.
+remote_distributed = distribute(rand(100, 10))
+# A dataset of a file, which is only read where you look.
+remote_hdf5 = let file = joinpath(mktempdir(), "demo.h5")
+    h5open(h -> (h["measurements"] = rand(1_000, 50)), file, "w")
+    h5open(file)["measurements"]
+end
+
+# ---------------------------------------------------------------------------
+# Your own types. `Track` is shown as the table that `showas` returns.
+
+struct Track
+    points::Vector{Tuple{Float64,Float64}}
+end
+VariableExplorer.showas(t::Track) = [(; x, y) for (x, y) in t.points]
+VariableExplorer.preview(t::Track) = "Track with $(length(t.points)) points"
+
+custom_track = Track([(cos(t), sin(t)) for t in range(0, 2π; length = 50)])
+
+# ---------------------------------------------------------------------------
+
+variable_explorer()

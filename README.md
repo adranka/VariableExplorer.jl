@@ -47,6 +47,9 @@ right-click it and choose **Split right** or **Split down**. Both sides update a
 command. Drag tabs from one side to the other, and the line between them to resize. A side
 closes with its last tab.
 
+To see all of these at once, run [demo/supported_types_demo.jl](demo/supported_types_demo.jl), which
+makes a variable of each type and says what to try with it.
+
 ### Arrays with keys and named dimensions
 
 A `KeyedArray` or `NamedDimsArray` opens as a grid like any other array, with its keys in
