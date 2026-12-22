@@ -1,0 +1,15 @@
+[deps]
+AxisKeys = "94b1ba4f-4ee9-5380-92f1-94cde586c3c5"
+Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+DistributedArrays = "aaf54ef3-cdf8-58ed-94cc-d582ad619b94"
+Infiltrator = "5903a43b-9cc3-4c30-8d17-598619ec4e9b"
+JLArrays = "27aeb0d3-9eb9-45fb-866b-73c2ecf80fcb"
+REPL = "3fa0cd96-eef1-5676-8a61-b3b8758bbffb"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+VariableExplorer = "83d4ff78-634c-4899-a949-d8b415ba46d7"
+
+[sources]
+VariableExplorer = {path = ".."}
+
+[compat]
+JLArrays = "0.5"

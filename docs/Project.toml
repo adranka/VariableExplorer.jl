@@ -4,3 +4,6 @@ VariableExplorer = "83d4ff78-634c-4899-a949-d8b415ba46d7"
 
 [sources]
 VariableExplorer = {path = ".."}
+
+[compat]
+Documenter = "1"

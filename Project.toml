@@ -3,6 +3,9 @@ uuid = "83d4ff78-634c-4899-a949-d8b415ba46d7"
 version = "1.0.0-DEV"
 authors = ["Andrei Dranka <andrei.dranka@gmail.com> and contributors"]
 
+[workspace]
+projects = ["test", "docs"]
+
 [deps]
 Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
 Electron = "a1bb12fb-d4d1-54b4-b10a-ee7951ef7ad3"
@@ -36,7 +39,6 @@ Electron = "7.0.0"
 GPUArraysCore = "0.2"
 HTTP = "2.17.2"
 Infiltrator = "1.9.11"
-JLArrays = "0.5"
 JSON = "1.14.0"
 LinearAlgebra = "1.11.0"
 PrecompileTools = "1.2"
@@ -46,13 +48,3 @@ Statistics = "1.11.0"
 Tables = "1.14.0"
 UUIDs = "1.11.0"
 julia = "1.12"
-
-[extras]
-AxisKeys = "94b1ba4f-4ee9-5380-92f1-94cde586c3c5"
-DistributedArrays = "aaf54ef3-cdf8-58ed-94cc-d582ad619b94"
-Infiltrator = "5903a43b-9cc3-4c30-8d17-598619ec4e9b"
-JLArrays = "27aeb0d3-9eb9-45fb-866b-73c2ecf80fcb"
-Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
-
-[targets]
-test = ["AxisKeys", "DistributedArrays", "Infiltrator", "JLArrays", "Test"]
