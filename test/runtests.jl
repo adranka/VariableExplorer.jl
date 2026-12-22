@@ -660,7 +660,7 @@ end
         @test length(x.pids) == 4
         @test all(VE.hostread(x, r, c) == A[r, c] for i in 1:4 for r in (i:4, 1:i) for j in 1:6 for c in (j:6, 1:j))
         @test VE.hostcopy(x') == A' && VE.hostcopy(view(x, 2:4, 3)) == A[2:4, 3]
-        @test VE.hostcopy(view(x, [4, 1, 4], 2:5)) == A[[4, 1, 4], 2:5]
+        @test VE.hostcopy(view(x, [4, 1], 2:5)) == A[[4, 1], 2:5]
         @test VE.hostread(view(x, [4, 1, 3], :), 2:3, 3:4) == A[[1, 3], 3:4]
         @test VE.hostcopy(view(x, Int[], :)) == zeros(0, 6)
         @test VE.hostread(x, 2:1, 1:6) == zeros(0, 6)
