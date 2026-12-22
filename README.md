@@ -182,6 +182,10 @@ Run `variable_explorer()` in a cell of a [Pluto](https://plutojl.org) notebook t
 notebook's variables. The window updates when cells have run. It is read-only, because Pluto
 wouldn't run the cells that use a variable you changed there.
 
+Run `variable_explorer(Main)` to see the variables in `Main` of the notebook's process instead,
+and `variable_explorer()` to go back. `Main` holds what Pluto and packages put there, not the
+variables of your cells.
+
 ### Copying and exporting
 
 - **Copy** puts a whole value on the clipboard. Vectors, matrices and tables are copied

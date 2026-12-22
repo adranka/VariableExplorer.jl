@@ -5,6 +5,8 @@
 # So the explorer moves its tracker to the newest module. The notebook's process has Pluto's
 # `PlutoRunner` in `Main`, which counts these modules and keeps how long each cell took.
 #
+# `variable_explorer(Main)` shows `Main` of that process instead.
+#
 # A notebook is always read-only. Pluto wouldn't run the cells that use an edited variable, so
 # they would show results that no longer match it.
 
@@ -42,18 +44,26 @@ function _pluto_run()
     end
 end
 
+"The module to show: `mod` if given, and otherwise the notebook's, or `Main` outside of Pluto."
+function _shown_module(mod::Union{Module,Nothing})
+    mod === nothing || _isworkspace(mod) || return mod
+    return something(pluto_workspace(), mod, Main)
+end
+
+# The explorer follows a notebook from one module to the next, so all of them are the same to it.
+_sameshown(a::Module, b::Module) = a === b || (_isworkspace(a) && _isworkspace(b))
+
 """
-Move `t` to the notebook's newest module. Returns `true` if cells have run since the last call,
-so that values may have changed.
+If `t` shows a notebook, move it to the newest module. Returns `true` if cells have run since the
+last call, so that values may have changed, also in `Main`.
 """
 function follow_pluto!(t::Tracker)
-    _isworkspace(t.mod) || return false
     run = Base.invokelatest(_pluto_run)
     (run === nothing || run == t.plutorun) && return false
     # Between two cells, or before the first, the new module lacks variables. Wait for the last.
     sleep(0.05)
     run == Base.invokelatest(_pluto_run) || return false
-    mod = pluto_workspace()
+    mod = _isworkspace(t.mod) ? pluto_workspace() : t.mod
     mod === nothing && return false
     @lock t.scanlock begin
         t.mod = mod

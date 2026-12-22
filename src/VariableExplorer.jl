@@ -49,9 +49,9 @@ const EXPLORER_LOCK = ReentrantLock()
 const THREAD_HINT_SHOWN = Ref(false)
 
 """
-    variable_explorer(mod::Module = Main; browser = false, readonly = false, poll_interval = 0.5)
+    variable_explorer([mod::Module]; browser = false, readonly = false, poll_interval = 0.5)
 
-Open the variable explorer window for the variables in `mod`.
+Open the variable explorer window for the variables in `mod`, which is `Main` unless given.
 
 The window lists each variable's name, type, size and a preview, and updates after
 every REPL command. Double-click a variable to open a tab with all of it: text for
@@ -63,7 +63,8 @@ local variables there. So it does while VS Code's Julia debugger has paused the 
 is called from the debug console.
 
 In a Pluto notebook, the window lists the notebook's variables and updates when cells have run.
-Nothing can be edited there, as Pluto wouldn't run the cells that depend on the variable.
+They can't be edited, as Pluto wouldn't run the cells that depend on them.
+`variable_explorer(Main)` lists those in `Main` of the notebook's process instead.
 
 Cells of arrays and tables can be edited in place, and variables that hold a number,
 string, symbol, character, date or other value that can be read from text changed. With `readonly = true` nothing can be edited.
@@ -76,14 +77,13 @@ the explorer opens in your web browser instead.
 Calling it again brings the window back if it was closed. `close_variable_explorer()`
 stops it.
 """
-function variable_explorer(mod::Module = Main; browser::Bool = false, readonly::Bool = false, poll_interval::Real = 0.5)
+function variable_explorer(mod::Union{Module,Nothing} = nothing; browser::Bool = false, readonly::Bool = false, poll_interval::Real = 0.5)
     attach_vscode!()
-    if (mod === Main || _isworkspace(mod)) && pluto_workspace() !== nothing
-        mod, readonly = Main, true       # `_start_explorer` finds the notebook's module
-    end
+    mod = _shown_module(mod)
+    readonly |= _isworkspace(mod)
     ex = @lock EXPLORER_LOCK begin
         ex = EXPLORER[]
-        if ex !== nothing && (ex.mod !== mod || ex.server.readonly != readonly)
+        if ex !== nothing && (!_sameshown(ex.mod, mod) || ex.server.readonly != readonly)
             _shutdown!(ex)
             ex = nothing
         end
@@ -122,7 +122,7 @@ access token, so don't share it.
 explorer_url() = (ex = EXPLORER[]; ex === nothing ? nothing : server_url(ex.server))
 
 function _start_explorer(mod::Module, poll_interval::Real, readonly::Bool = false)
-    tracker = Tracker(mod === Main ? something(pluto_workspace(), mod) : mod)
+    tracker = Tracker(mod)
     server = start_server(tracker; readonly)
     tracker.onchange = (a, c, r, cmd) -> on_tracker_change(server, a, c, r, cmd)
     tracker.isactive = () -> hasclients(server)

@@ -46,7 +46,8 @@ The same works in the debugger of VS Code, if you run `variable_explorer()` in t
 while the program is paused.
 
 In a cell of a [Pluto](https://plutojl.org) notebook, `variable_explorer()` lists the notebook's
-variables, and updates when cells have run. Nothing can be edited there.
+variables, and updates when cells have run. They can't be edited. `variable_explorer(Main)`
+lists the variables in `Main` of the notebook's process instead.
 
 `close_variable_explorer()` closes the window and stops tracking. Running
 `variable_explorer()` again brings the window back if you closed it.

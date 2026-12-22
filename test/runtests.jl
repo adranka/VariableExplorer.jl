@@ -1318,6 +1318,7 @@ end
 
 @testset "Pluto notebooks" begin
     @test VE.pluto_workspace() === nothing && !VE.pluto_busy()
+    @test VE._shown_module(nothing) === Main
     # What Pluto does for each run: a new module, which imports the variables that stay.
     bump(id) = Core.eval(Main, Expr(:module, true, Symbol("workspace#", id), Expr(:block)))
     Core.eval(Main, :(module PlutoRunner
@@ -1349,6 +1350,12 @@ end
     # A cell that only changes an array in place counts as a run too.
     runner.cell_runtimes[1] = 0x01
     @test VE.follow_pluto!(t) && !VE.follow_pluto!(t)
+    # The notebook is shown unless `Main` or another module is asked for.
+    @test VE._shown_module(nothing) === t.mod && VE._shown_module(first_ws) === t.mod
+    @test VE._shown_module(Main) === Main && VE._shown_module(VE) === VE
+    @test VE._sameshown(first_ws, t.mod) && !VE._sameshown(Main, t.mod)
+    host = VE.Tracker(Main)
+    @test VE.follow_pluto!(host) && !VE.follow_pluto!(host) && host.mod === Main
 end
 
 @testset "Electron without X11" begin
