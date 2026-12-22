@@ -52,20 +52,43 @@ html, body {
   background: var(--bg-pane);
 }
 
-#splitter {
-  width: 5px;
+#splitter, #divider {
   cursor: col-resize;
   background: var(--border);
-  flex: none;
+  flex: 0 0 5px;
 }
-#splitter:hover, #splitter:focus-visible, #splitter.dragging { background: var(--accent); outline: none; }
+#splitter:hover, #splitter:focus-visible, #splitter.dragging,
+#divider:hover, #divider:focus-visible, #divider.dragging { background: var(--accent); outline: none; }
 
 #detail {
   flex: 1;
   min-width: 0;
   display: flex;
+  position: relative;
+}
+#detail.down { flex-direction: column; }
+#detail.down #divider { cursor: row-resize; }
+
+/* One or two of these are in #detail. */
+.pane {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
   flex-direction: column;
 }
+.split .pane { flex-grow: var(--split); }
+.split #divider ~ .pane { flex-grow: calc(1 - var(--split)); }
+
+/* Where a dragged tab would go. */
+#dropzone {
+  position: absolute;
+  z-index: 10;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  border: 2px solid var(--accent);
+}
+#dropzone[hidden] { display: none; }
 
 .pane-header {
   display: flex;
@@ -115,7 +138,7 @@ html, body {
 .grid { flex: 1; min-height: 0; }
 
 /* Tabs */
-#tabs {
+.tabs {
   display: flex;
   overflow-x: auto;
   border-bottom: 1px solid var(--border);
@@ -143,6 +166,7 @@ html, body {
 .tab .label { overflow: hidden; text-overflow: ellipsis; }
 .tab:hover { background: var(--bg-hover); }
 .tab.active { background: var(--bg); color: var(--fg); box-shadow: inset 0 -2px 0 var(--accent); }
+.split .pane:not(.focused) .tab.active { box-shadow: inset 0 -2px 0 var(--muted); }
 .tab.dragging { background: var(--bg-hover); cursor: grabbing; opacity: 0.8; }
 .tab.gone .label { text-decoration: line-through; }
 .tab .close {
@@ -158,7 +182,7 @@ html, body {
 }
 .tab .close:hover { background: var(--border); }
 
-#tabbodies { flex: 1; min-height: 0; position: relative; }
+.tabbodies { flex: 1; min-height: 0; position: relative; }
 .tabbody {
   position: absolute;
   inset: 0;
@@ -273,7 +297,7 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
 .error { padding: 12px; color: var(--danger); font-family: var(--mono); white-space: pre-wrap; }
 
 /* Copy and export */
-.info .actions { margin-left: auto; display: flex; gap: 6px; }
+.info .actions { margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .switch { display: inline-flex; }
 .switch[hidden] { display: none; }
 .switch button:first-child { border-radius: 4px 0 0 4px; }

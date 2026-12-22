@@ -36,6 +36,11 @@ Open tabs refresh after each command, so in-place edits such as `v[1] = 99` show
 Press Ctrl+W to close a tab. Drag a tab to move it, or press Ctrl+Shift+PageUp or
 Ctrl+Shift+PageDown.
 
+To see two variables at once, drag a tab to the right or bottom edge of the other tabs, or
+right-click it and choose **Split right** or **Split down**. Both sides update after every
+command. Drag tabs from one side to the other, and the line between them to resize. A side
+closes with its last tab.
+
 Click the top left corner of a grid to select all its cells, and press Ctrl+C to copy them.
 
 An array with keys has **Array** and **Table** buttons on its tab to switch between its two

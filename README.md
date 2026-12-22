@@ -42,6 +42,11 @@ Open tabs refresh after each command, so in-place edits such as `v[1] = 99` show
 Press Ctrl+W to close a tab. Drag a tab to move it, or press Ctrl+Shift+PageUp or
 Ctrl+Shift+PageDown.
 
+To see two variables at once, drag a tab to the right or bottom edge of the other tabs, or
+right-click it and choose **Split right** or **Split down**. Both sides update after every
+command. Drag tabs from one side to the other, and the line between them to resize. A side
+closes with its last tab.
+
 ### Arrays with keys and named dimensions
 
 A `KeyedArray` or `NamedDimsArray` opens as a grid like any other array, with its keys in

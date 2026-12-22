@@ -318,7 +318,99 @@ function updateCount() {
 // Tabs
 
 const tabs = new Map();
-let activeKey = null;
+
+// The tabs are in one pane, or in two beside or above each other. Each has its own tab bar and
+// shows one of its tabs. New tabs open in the focused one, whose tab the keyboard acts on.
+class Pane {
+  constructor() {
+    this.active = null;   // the tab shown
+    this.bar = el('nav', { class: 'tabs', role: 'tablist' });
+    this.bodies = el('div', { class: 'tabbodies' });
+    this.el = el('div', { class: 'pane' }, this.bar, this.bodies);
+    for (const type of ['pointerdown', 'focusin']) this.el.addEventListener(type, () => focusPane(this), true);
+  }
+
+  count() { return this.bar.children.length; }
+
+  show(tab) {
+    if (this.active && this.active !== tab) this.active.setActive(false);
+    this.active = tab;
+    if (!tab) return;
+    tab.setActive(true);
+    tab.button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+}
+
+const detail = document.getElementById('detail');
+const empty = document.getElementById('empty');   // out of the page for a moment when its pane goes
+const divider = el('div', { id: 'divider', role: 'separator', tabindex: '0', 'aria-label': 'Resize panes', title: 'Drag to resize, double-click for equal sizes' });
+const panes = [new Pane()];
+let focusedPane = panes[0];
+let splitRatio = 0.5;   // the share of the first pane
+detail.append(panes[0].el);
+focusPane(panes[0]);
+updateEmpty();
+
+function activeTab() { return focusedPane.active; }
+
+function focusPane(pane) {
+  if (!panes.includes(pane)) return;
+  focusedPane = pane;
+  for (const p of panes) p.el.classList.toggle('focused', p === pane);
+}
+
+function updateEmpty() {
+  empty.style.display = tabs.size ? 'none' : '';
+  panes[0].bodies.append(empty);
+}
+
+function setSplitRatio(ratio) {
+  splitRatio = Math.max(0.1, Math.min(0.9, ratio));
+  detail.style.setProperty('--split', String(splitRatio));
+}
+
+// Whether there is one pane, with a tab to leave behind.
+function canSplit() { return panes.length === 1 && panes[0].count() > 1; }
+
+// Move `tab` to a new pane, on the right or, if `down`, below.
+function splitWith(tab, down) {
+  if (!canSplit()) return;
+  const pane = new Pane();
+  panes.push(pane);
+  detail.classList.add('split');
+  detail.classList.toggle('down', down);
+  divider.setAttribute('aria-orientation', down ? 'horizontal' : 'vertical');
+  setSplitRatio(0.5);
+  detail.append(divider, pane.el);
+  moveToPane(tab, pane);
+}
+
+// Move `tab` to the other pane, before the tab button `next`, or last without one.
+function moveToPane(tab, pane, next = null) {
+  const from = tab.pane;
+  if (from === pane) return;
+  const neighbour = tab.neighbour();
+  // Elements lose their scroll position when they move in the document.
+  const scrolled = [...tab.body.querySelectorAll('*')].filter((n) => n.scrollTop || n.scrollLeft).map((n) => [n, n.scrollTop, n.scrollLeft]);
+  if (from.active === tab) from.show(null);
+  pane.bar.insertBefore(tab.button, next);
+  pane.bodies.append(tab.body);
+  tab.pane = pane;
+  if (!from.active) from.show(neighbour);
+  if (!from.count()) removePane(from);
+  activateTab(tab.key);
+  for (const [n, top, left] of scrolled) { n.scrollTop = top; n.scrollLeft = left; }
+}
+
+function removePane(pane) {
+  if (panes.length === 1) return;
+  panes.splice(panes.indexOf(pane), 1);
+  pane.el.remove();
+  divider.remove();
+  detail.classList.remove('split', 'down');
+  updateEmpty();
+  focusPane(panes[0]);
+}
 
 function tabKey(ref, path) { return ref.scope + '\u0000' + ref.name + '\u0000' + JSON.stringify(path); }
 
@@ -333,45 +425,84 @@ function openTab(ref, path, title) {
 }
 
 function activateTab(key) {
-  activeKey = key;
-  for (const [k, tab] of tabs) tab.setActive(k === key);
-  document.getElementById('empty').style.display = tabs.size ? 'none' : '';
   const tab = tabs.get(key);
-  if (tab) tab.button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  if (!tab) return;
+  tab.pane.show(tab);
+  focusPane(tab.pane);
+  updateEmpty();
 }
 
 function closeTab(key) {
   const tab = tabs.get(key);
   if (!tab) return;
-  const keys = [...tabs.keys()];
-  const i = keys.indexOf(key);
+  const { pane } = tab;
+  const neighbour = tab.neighbour();
+  if (pane.active === tab) pane.show(null);
   tab.destroy();
   tabs.delete(key);
-  if (activeKey === key) {
-    const next = keys[i + 1] ?? keys[i - 1];
-    activeKey = null;
-    if (next && tabs.has(next)) activateTab(next);
-  }
-  document.getElementById('empty').style.display = tabs.size ? 'none' : '';
+  if (!pane.active) pane.show(neighbour);
+  if (!pane.count()) removePane(pane);
+  updateEmpty();
 }
 
-// Rearranging tabs: drag one along the bar, or press Ctrl+Shift+PageUp or PageDown.
+// Rearranging tabs: drag one along the bar, or press Ctrl+Shift+PageUp or PageDown. Dragging it to
+// the right or bottom edge splits the view, and to the other pane moves it there.
 
-// Put `tab` before the tab button `next`, or last without one. `tabs` keeps the order of the bar.
+// Put `tab` before the tab button `next` of its bar, or last without one.
 function moveTab(tab, next) {
-  const bar = document.getElementById('tabs');
   if (next === tab.button || tab.button.nextElementSibling === next) return;
-  bar.insertBefore(tab.button, next);
-  const byButton = new Map([...tabs].map(([key, t]) => [t.button, key]));
-  const order = [...bar.children].map((b) => byButton.get(b)).map((key) => [key, tabs.get(key)]);
-  tabs.clear();
-  for (const [key, t] of order) tabs.set(key, t);
+  tab.pane.bar.insertBefore(tab.button, next);
+}
+
+function showTabMenu(tab, ev) {
+  const other = panes.find((p) => p !== tab.pane);
+  showMenu(ev, [
+    ...(canSplit() ? [
+      { label: 'Split right', action: () => splitWith(tab, false) },
+      { label: 'Split down', action: () => splitWith(tab, true) },
+    ] : []),
+    ...(other ? [{ label: 'Move to other pane', action: () => moveToPane(tab, other) }] : []),
+    { label: 'Close', hint: 'Ctrl+W', action: () => closeTab(tab.key) },
+  ]);
+}
+
+const dropZone = el('div', { id: 'dropzone', hidden: '' });
+detail.append(dropZone);
+
+// Where `tab` goes if it is dropped at a point, and the box to highlight: a new pane if it is in
+// the last third of the only one, or the other pane. `null` if it stays in its pane.
+function dropTarget(tab, x, y) {
+  const inside = (r) => x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+  const other = panes.find((p) => p !== tab.pane);
+  if (other) {
+    const box = other.el.getBoundingClientRect();
+    if (!inside(box)) return null;
+    return { box, drop: () => {
+      const bar = other.bar.getBoundingClientRect();
+      const next = inside(bar) ? [...other.bar.children].find((b) => { const r = b.getBoundingClientRect(); return x < r.left + r.width / 2; }) : null;
+      moveToPane(tab, other, next || null);
+    } };
+  }
+  const r = tab.pane.bodies.getBoundingClientRect();
+  if (!canSplit() || !inside(r)) return null;
+  const right = (x - r.left) / r.width, down = (y - r.top) / r.height;
+  if (Math.max(right, down) < 2 / 3) return null;
+  const below = down > right;
+  const box = below ? new DOMRect(r.left, r.top + r.height / 2, r.width, r.height / 2) : new DOMRect(r.left + r.width / 2, r.top, r.width / 2, r.height);
+  return { box, drop: () => splitWith(tab, below) };
+}
+
+function showDropZone(target) {
+  dropZone.hidden = !target;
+  if (!target) return;
+  const { box } = target, base = detail.getBoundingClientRect();
+  Object.assign(dropZone.style, { left: `${box.left - base.left}px`, top: `${box.top - base.top}px`, width: `${box.width}px`, height: `${box.height}px` });
 }
 
 function startTabDrag(tab, down) {
   if (down.button !== 0 || down.target.classList.contains('close')) return;
-  const bar = document.getElementById('tabs');
-  let x = down.clientX, timer = null;
+  const { bar } = tab.pane;
+  let x = down.clientX, y = down.clientY, timer = null, target = null;
   // Move the tab past each neighbour whose middle the pointer has crossed.
   const place = () => {
     const middle = (b) => { const r = b.getBoundingClientRect(); return r.left + r.width / 2; };
@@ -387,36 +518,50 @@ function startTabDrag(tab, down) {
   const move = (e) => {
     if (!(e.buttons & 1) || !tabs.has(tab.key)) { stop(); return; }   // released outside the window, or closed
     x = e.clientX;
+    y = e.clientY;
     if (!timer) {
-      if (Math.abs(x - down.clientX) < 5) return;   // a click
+      if (Math.hypot(x - down.clientX, y - down.clientY) < 5) return;   // a click
       activateTab(tab.key);
       tab.button.classList.add('dragging');
       // Scroll the bar while the pointer is at one of its ends.
       timer = setInterval(() => {
+        if (target) return;
         const box = bar.getBoundingClientRect(), was = bar.scrollLeft;
         bar.scrollLeft += x < box.left + 20 ? -15 : x > box.right - 20 ? 15 : 0;
         if (bar.scrollLeft !== was) place();
       }, 30);
     }
-    place();
+    target = dropTarget(tab, x, y);
+    showDropZone(target);
+    if (!target) place();
   };
+  const drop = () => {
+    const to = target;
+    stop();
+    if (to && tabs.has(tab.key)) to.drop();
+  };
+  const cancel = (e) => { if (e.key === 'Escape') { e.stopPropagation(); stop(); } };
   const stop = () => {
     clearInterval(timer);
+    target = null;
+    showDropZone(null);
     tab.button.classList.remove('dragging');
     window.removeEventListener('pointermove', move);
-    window.removeEventListener('pointerup', stop);
+    window.removeEventListener('pointerup', drop);
     window.removeEventListener('pointercancel', stop);
+    window.removeEventListener('keydown', cancel, true);
   };
   window.addEventListener('pointermove', move);
-  window.addEventListener('pointerup', stop);
+  window.addEventListener('pointerup', drop);
   window.addEventListener('pointercancel', stop);
+  window.addEventListener('keydown', cancel, true);   // before whatever has the focus
 }
 
 document.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.key === 'PageUp' || e.key === 'PageDown') && activeKey) {
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.key === 'PageUp' || e.key === 'PageDown') && activeTab()) {
     e.preventDefault();
     e.stopPropagation();
-    const tab = tabs.get(activeKey), { previousElementSibling: prev, nextElementSibling: next } = tab.button;
+    const tab = activeTab(), { previousElementSibling: prev, nextElementSibling: next } = tab.button;
     if (e.key === 'PageUp' && prev) moveTab(tab, prev);
     if (e.key === 'PageDown' && next) moveTab(tab, next.nextElementSibling);
     tab.button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -424,16 +569,16 @@ document.addEventListener('keydown', (e) => {
 }, true);   // before a grid scrolls by a page
 
 document.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w' && activeKey) {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w' && activeTab()) {
     e.preventDefault();
-    closeTab(activeKey);
+    closeTab(activeTab().key);
   }
-  if (e.target === document.body && activeKey) tabs.get(activeKey).selection?.keydown(e);
+  if (e.target === document.body) activeTab()?.selection?.keydown(e);
   // In a text field or cell editor, Ctrl+Z undoes typing.
-  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && activeKey &&
-      !e.target.closest('input, textarea') && !tabs.get(activeKey).undoBtn.hidden) {
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && activeTab() &&
+      !e.target.closest('input, textarea') && !activeTab().undoBtn.hidden) {
     e.preventDefault();
-    tabs.get(activeKey).undo();
+    activeTab().undo();
   }
 });
 
@@ -452,6 +597,7 @@ class Tab {
   // `source`, the path and title of a table, makes this the tab of its pivot table.
   constructor(key, ref, path, title, source = null) {
     this.key = key;
+    this.pane = focusedPane;
     this.ref = ref;
     this.pivot = source && new PivotPane(this, source);
     this.path = source ? this.pivot.path() : path;
@@ -482,8 +628,9 @@ class Tab {
       else activateTab(key);
     });
     this.button.addEventListener('pointerdown', (e) => startTabDrag(this, e));
+    this.button.addEventListener('contextmenu', (e) => showTabMenu(this, e));
     this.button.addEventListener('auxclick', (e) => { if (e.button === 1) closeTab(key); });
-    document.getElementById('tabs').append(this.button);
+    this.pane.bar.append(this.button);
 
     this.nameEl = el('span', { class: 'name' }, title);
     this.typeEl = el('span', { class: 'type' });
@@ -505,7 +652,7 @@ class Tab {
       el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl, this.viewEl,
         el('span', { class: 'actions' }, this.viewSwitch, this.undoBtn, this.summaryBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn)),
       this.banner, source ? el('div', { class: 'pivotrow' }, this.content, this.pivot.el) : this.content);
-    document.getElementById('tabbodies').append(this.body);
+    this.pane.bodies.append(this.body);
     this.load();
   }
 
@@ -546,6 +693,12 @@ class Tab {
       if (r > c) title = `permutedims(${title})`;
     }
     return { ref: this.ref, path: this.gridPath(), title, view: kind === 'table' ? this.view : null };
+  }
+
+  // The tab beside this one, to show when it goes.
+  neighbour() {
+    const button = this.button.nextElementSibling || this.button.previousElementSibling;
+    return [...tabs.values()].find((t) => t.button === button) || null;
   }
 
   setActive(on) {
@@ -1821,29 +1974,48 @@ window.addEventListener('blur', closeMenu);
 window.addEventListener('resize', closeMenu);
 
 // ---------------------------------------------------------------------------
-// Resizing the workspace pane
+// Resizing the workspace and the panes
+
+// `start` is called when a drag of `splitter` starts, and returns what to do as the pointer moves.
+function onSplitterDrag(splitter, start) {
+  splitter.addEventListener('pointerdown', (down) => {
+    const move = start(down);
+    const up = () => {
+      splitter.classList.remove('dragging');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+    splitter.classList.add('dragging');
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
+}
 
 (function initSplitter() {
   const splitter = document.getElementById('splitter');
   const pane = document.getElementById('workspace');
-  let startX = 0, startW = 0;
-  const move = (e) => { pane.style.width = `${Math.max(240, startW + e.clientX - startX)}px`; };
-  const up = () => {
-    splitter.classList.remove('dragging');
-    window.removeEventListener('pointermove', move);
-    window.removeEventListener('pointerup', up);
-  };
-  splitter.addEventListener('pointerdown', (e) => {
-    startX = e.clientX;
-    startW = pane.getBoundingClientRect().width;
-    splitter.classList.add('dragging');
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+  onSplitterDrag(splitter, (down) => {
+    const startW = pane.getBoundingClientRect().width;
+    return (e) => { pane.style.width = `${Math.max(240, startW + e.clientX - down.clientX)}px`; };
   });
   splitter.addEventListener('keydown', (e) => {
     const w = pane.getBoundingClientRect().width;
     if (e.key === 'ArrowLeft') pane.style.width = `${Math.max(240, w - 20)}px`;
     if (e.key === 'ArrowRight') pane.style.width = `${w + 20}px`;
+  });
+})();
+
+(function initDivider() {
+  onSplitterDrag(divider, (down) => {
+    const startRatio = splitRatio, box = detail.getBoundingClientRect();
+    const isDown = detail.classList.contains('down');
+    return (e) => setSplitRatio(startRatio + (isDown ? (e.clientY - down.clientY) / box.height : (e.clientX - down.clientX) / box.width));
+  });
+  divider.addEventListener('dblclick', () => setSplitRatio(0.5));
+  divider.addEventListener('keydown', (e) => {
+    const [less, more] = detail.classList.contains('down') ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
+    if (e.key === less) setSplitRatio(splitRatio - 0.05);
+    if (e.key === more) setSplitRatio(splitRatio + 0.05);
   });
 })();
 
