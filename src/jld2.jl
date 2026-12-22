@@ -61,15 +61,37 @@ end
 jld2_names(file::AbstractString) = JLD2.jldopen(io -> collect(String, keys(io)), file, "r")
 
 """
-    read_jld2(file) -> (; vars, skipped)
+    read_jld2(file) -> (; vars, skipped, packages, missing_packages)
 
 The variables in a JLD2 file, as name => value. A group in the file becomes a dictionary.
+
+JLD2 finds the types of the values only in packages that are loaded. So the packages of this
+environment that the file needs are loaded first: `packages` has their names, and
+`missing_packages` those of others that couldn't be.
 """
 function read_jld2(file::AbstractString)
+    result, needed = _read_jld2(file)
+    packages, missing_packages = String[], String[]
+    for name in needed
+        push!(_load_package(name) ? packages : missing_packages, name)
+    end
+    # The packages' methods are visible only in the latest world.
+    isempty(packages) || (result = first(Base.invokelatest(_read_jld2, file)))
+    return (; result..., packages, missing_packages)
+end
+
+function _read_jld2(file)
     vars = Pair{Symbol,Any}[]
     skipped = Dict{String,Any}[]
+    needed = Set{String}()
+    # JLD2 calls this for each type in the file, whose name starts with that of its package.
+    typemap = function (io, path, params)
+        root = String(first(eachsplit(path, '.')))
+        root == "Main" || _isloaded(root) || push!(needed, root)
+        return JLD2.default_typemap(io, path, params)
+    end
     _quietly() do
-        JLD2.jldopen(file, "r") do io
+        JLD2.jldopen(file, "r"; typemap) do io
             for name in keys(io)
                 try
                     push!(vars, Symbol(name) => _ungroup(io[name]))
@@ -79,7 +101,22 @@ function read_jld2(file::AbstractString)
             end
         end
     end
-    return (; vars, skipped)
+    return (; vars, skipped), sort!(collect(needed))
+end
+
+_isloaded(package::String) = any(m -> String(nameof(m)) == package, Base.loaded_modules_array())
+
+function _load_package(name::String)
+    _isloaded(name) && return true        # another one has loaded it
+    id = Base.identify_package(name)
+    id === nothing && return false
+    return try
+        Base.require(id)
+        true
+    catch err
+        @debug "VariableExplorer: can't load a package" name exception = (err, catch_backtrace())
+        false
+    end
 end
 
 _ungroup(@nospecialize(x)) = x
@@ -232,12 +269,13 @@ function load_variables!(srv::ExplorerServer, file; replace::Bool = false)
         existing = filter(n -> isdefinedglobal(mod, Symbol(n)), names)
         isempty(existing) || return Dict{String,Any}("existing" => existing)
     end
-    (; vars, skipped) = read_jld2(file)
+    (; vars, skipped, packages, missing_packages) = read_jld2(file)
     # A command may have started while the file was read.
     _require_idle(srv)
     result = assign_variables!(mod, vars)
     _rescan(srv)
     values = Dict(vars)
     return Dict{String,Any}("loaded" => result.loaded, "skipped" => [skipped; result.skipped],
+        "packages" => packages, "missing_packages" => missing_packages,
         "rebuilt" => filter(n -> _isrebuilt(values[Symbol(n)]), result.loaded))
 end

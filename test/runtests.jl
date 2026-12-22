@@ -1404,6 +1404,31 @@ end
     VE.JLD2.jldopen(io -> (io["g/x"] = 1; io["g/h/y"] = 2), file, "w")
     @test VE.read_jld2(file).vars == [:g => Dict("x" => 1, "h" => Dict("y" => 2))]
 
+    # Packages that the file needs are loaded. Another process writes it, so that this one
+    # doesn't have them yet.
+    pkgs = mktempdir()
+    for p in ("SavedTypesA", "SavedTypesB")
+        mkpath(joinpath(pkgs, p, "src"))
+        write(joinpath(pkgs, p, "src", "$p.jl"), "module $p\nmutable struct T; x::Any; end\nend")
+    end
+    code = """
+        push!(LOAD_PATH, $(repr(pkgs)))
+        import VariableExplorer, SavedTypesA, SavedTypesB
+        VariableExplorer.write_jld2($(repr(file)), [:a => SavedTypesA.T([1, missing]), :nested => Any[SavedTypesB.T(2)]])
+        """
+    run(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $code`)
+    rm(joinpath(pkgs, "SavedTypesB"); recursive = true)
+    push!(LOAD_PATH, pkgs)
+    try
+        r = VE.read_jld2(file)
+        @test r.packages == ["SavedTypesA"] && r.missing_packages == ["SavedTypesB"]
+        a = Dict(r.vars)[:a]
+        @test !VE._isrebuilt(a) && string(typeof(a)) == "SavedTypesA.T" && isequal(a.x, [1, missing])
+        @test isempty(VE.read_jld2(file).packages)         # loaded already
+    finally
+        filter!(!=(pkgs), LOAD_PATH)
+    end
+
     # Variables are set as in the REPL: constants and declared types are respected.
     m = Module(:LoadTest)
     Core.eval(m, :(const c = 1; n::Int = 2; f() = 1))

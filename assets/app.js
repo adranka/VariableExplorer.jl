@@ -1633,7 +1633,9 @@ async function loadVariables(file) {
     }
     const lines = [`Loaded ${countVariables(res.loaded.length)} from ${file.name}`];
     if (res.skipped.length) lines.push(`Not loaded:\n${skippedText(res.skipped)}`);
-    if (res.rebuilt.length) lines.push(`Types not defined in Julia: ${listNames(res.rebuilt)}. Load their packages, then load the file again.`);
+    if (res.packages.length) lines.push(`Also loaded the packages of their types: ${listNames(res.packages)}`);
+    if (res.missing_packages.length) lines.push(`Types are missing from packages that can't be loaded: ${listNames(res.missing_packages)}. Add them to this environment, then load the file again.`);
+    else if (res.rebuilt.length) lines.push(`Types not defined in Julia: ${listNames(res.rebuilt)}. Define them, then load the file again.`);
     toast(lines.join('\n'), lines.length > 1);
   } catch (err) {
     toast(err.message, true);

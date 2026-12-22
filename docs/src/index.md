@@ -125,8 +125,10 @@ too; a group in the file becomes a dictionary.
 
 - Tasks, locks, open files and pointers can't be saved, and constants can't be replaced. The
   window lists what it left out.
-- Load the packages that define the types of your variables before you load the file. JLD2
-  makes up a type for a value whose own type isn't defined.
+- Packages that define the types of the variables, such as DataFrames, are loaded with the file
+  if the current environment has them. You still need `using DataFrames` to work with them.
+- JLD2 makes up a type, shown as `Reconstruct@…`, for a value whose own type it can't find. Add
+  the missing package, or define the type, and load the file again.
 - GPU and distributed arrays are saved as an ordinary `Array`.
 - Load only files you trust.
 - `variable_explorer(readonly = true)` turns loading off.
