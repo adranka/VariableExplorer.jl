@@ -73,7 +73,8 @@ Double-click `p` to see the plot. It is drawn again after every command, so `plo
 changes show up. **Fields** on the tab shows what is inside `p`, and **Image** goes back.
 
 - **Plots:** anything that can be shown as PNG or SVG is drawn, by the package it comes from. For
-  Makie.jl, load a backend that draws PNG, such as CairoMakie.jl.
+  Makie.jl, load a backend that draws PNG, such as CairoMakie.jl. Drawing a figure of Plots.jl with
+  its GR backend opens no window, and doesn't change one that is already open.
 - **Images:** a matrix of colors, such as `load("photo.png")` of
   [Images.jl](https://github.com/JuliaImages/Images.jl) returns, is shown with one pixel for each
   element. A matrix of numbers is shown as a grid: wrap it, as in `Gray.(x)`, to see it as an image.

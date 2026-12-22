@@ -9,6 +9,7 @@ using Base64: base64decode
 using Colors: Gray, HSV, N0f8, RGB, RGBA
 import DiskArrays
 import HDF5
+import GR
 using DimensionalData: DimensionalData, DimArray, Dim, X, Y, Ti
 using SparseArrays: nnz, sparse, sparsevec, spzeros
 using Unitful: Unitful, @u_str
@@ -1188,6 +1189,41 @@ end
     finally
         VE.stop_server(srv)
     end
+end
+
+@testset "GR draws without a window" begin
+    ext = Base.get_extension(VE, :GRExt)
+    state() = ext._state(ext._gks(:gks_inq_operating_state))
+    active() = ext._active(ext._gks(:gks_inq_active_ws))
+    output() = (GR.clearws(); (ENV["GKSwstype"], active()))   # opens the default output if none is
+    GR.init()
+    GR.emergencyclosegks()
+    # `nul` instead of the default, which it doesn't replace.
+    withenv("GKSwstype" => "nowindow") do
+        @test ext.without_window(output) == ("nul", [1])
+        @test state() == 0 && ENV["GKSwstype"] == "nowindow"
+        @test_throws "no bytes" ext.without_window(() -> (output(); error("no bytes")))
+        @test state() == 0
+    end
+    # What the user has open isn't drawn to, and stays open.
+    withenv("GKSwstype" => "nul") do
+        GR.clearws()
+        @test active() == [1]
+        @test ext.without_window(() -> (GR.clearws(); active())) == []
+        @test active() == [1]
+        # Nor is it updated, which would show a window again that the user has closed.
+        update() = GR.libGR_ptrs.gr_updatews
+        GR.updatews()
+        original = update()
+        @test original != C_NULL && ext.without_window(update) != original
+        @test update() == original
+        @test_throws "no bytes" ext.without_window(() -> error("no bytes"))
+        @test active() == [1] && update() == original
+        ext.without_window(GR.emergencyclosegks)
+        @test state() == 0
+    end
+    # Pictures are drawn this way.
+    @test VE.DRAW_HOOK[] === ext.without_window
 end
 
 @testset "column summaries" begin

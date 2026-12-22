@@ -58,9 +58,12 @@ function draw(@nospecialize(x); maxside::Real = Inf)
     return on_main_thread(() -> _show_bytes(mime, x), PICTURE_TIMEOUT), mime, 1
 end
 
+"Runs the function that draws a figure. The extension for GR keeps it from opening a window."
+const DRAW_HOOK = Ref{Any}(f -> f())
+
 function _show_bytes(mime, @nospecialize(x))
     io = IOBuffer()
-    show(io, mime, x)
+    DRAW_HOOK[](() -> show(io, mime, x))
     return take!(io)
 end
 
