@@ -1316,6 +1316,41 @@ end
     end
 end
 
+@testset "Pluto notebooks" begin
+    @test VE.pluto_workspace() === nothing && !VE.pluto_busy()
+    # What Pluto does for each run: a new module, which imports the variables that stay.
+    bump(id) = Core.eval(Main, Expr(:module, true, Symbol("workspace#", id), Expr(:block)))
+    Core.eval(Main, :(module PlutoRunner
+        const moduleworkspace_count = Ref(1)
+        const cell_runtimes = Dict{Int,Any}()
+    end))
+    runner = @invokelatest Main.PlutoRunner
+    bump(1)
+    first_ws = VE.pluto_workspace()
+    Core.eval(first_ws, :(x = 1; v = [1, 2]; gone = 3; struct Foo end; foo = Foo(); import Base.MathConstants: golden))
+    t = VE.Tracker(first_ws)
+    names_() = sort!([i["name"] for i in VE.snapshot(t)])
+    @test VE.follow_pluto!(t) && !VE.follow_pluto!(t)
+    VE.scan!(t)
+    @test names_() == ["foo", "gone", "v", "x"]
+    @test VE.typestring(something(VE.lookup(t, "foo"))) == "Foo"
+    for id in 2:3
+        bump(id)
+        runner.moduleworkspace_count[] = id
+        ws = VE.pluto_workspace()
+        for n in (:x, :v, :foo)
+            Core.eval(ws, :(import ..$(Symbol("workspace#", id - 1)).$n))
+        end
+        id == 3 && Core.eval(ws, :(y = 2))
+        @test VE.follow_pluto!(t) && t.mod === ws
+        VE.scan!(t)
+    end
+    @test names_() == ["foo", "v", "x", "y"]
+    # A cell that only changes an array in place counts as a run too.
+    runner.cell_runtimes[1] = 0x01
+    @test VE.follow_pluto!(t) && !VE.follow_pluto!(t)
+end
+
 @testset "Electron without X11" begin
     wayland = ["--ozone-platform=wayland"]
     @test VE._display_args(Dict("DISPLAY" => ":0", "WAYLAND_DISPLAY" => "wayland-0")) == String[]

@@ -176,6 +176,12 @@ function it is paused in, and follows as you step or continue.
 - The locals are those of the innermost function, whichever frame you pick in the call stack.
 - The window closes when the program ends.
 
+### Pluto notebooks
+
+Run `variable_explorer()` in a cell of a [Pluto](https://plutojl.org) notebook to list the
+notebook's variables. The window updates when cells have run. It is read-only, because Pluto
+wouldn't run the cells that use a variable you changed there.
+
 ### Copying and exporting
 
 - **Copy** puts a whole value on the clipboard. Vectors, matrices and tables are copied

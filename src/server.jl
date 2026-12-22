@@ -189,7 +189,7 @@ function hello_message(srv::ExplorerServer)
     return Dict{String,Any}(
         "type" => "hello",
         "protocol" => PROTOCOL_VERSION,
-        "module" => string(srv.tracker.mod),
+        "module" => _isworkspace(srv.tracker.mod) ? "Notebook" : string(srv.tracker.mod),
         "julia" => string(VERSION),
         "readonly" => srv.readonly,
         "vars" => snapshot(srv.tracker),
@@ -204,7 +204,7 @@ function session(srv::ExplorerServer, ws)
         # meanwhile didn't clear the cache either.
         @lock srv.lock empty!(srv.tablecache)
         if wait_idle(srv.tracker, IDLE_TIMEOUT)
-            sync_locals!(srv, :full)
+            sync!(srv, :full)
             Base.invokelatest(scan!, srv.tracker; full = true)
         else
             request_scan(srv.tracker, :command)   # runs once the command ends

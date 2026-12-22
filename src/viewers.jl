@@ -67,7 +67,8 @@ function showvariable(name::Symbol, @nospecialize(value))
     return true
 end
 
-typestring(@nospecialize(x)) = _truncate(sprint(show, typeof(x); context = :compact => true), MAX_PREVIEW_CHARS)
+# Types defined in a Pluto notebook are shown without the module it runs in.
+typestring(@nospecialize(x)) = _truncate(replace(sprint(show, typeof(x); context = :compact => true), r"(Main\.)?var\"workspace#\d+\"\." => ""), MAX_PREVIEW_CHARS)
 
 """
     sizestring(x) -> String

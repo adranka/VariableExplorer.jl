@@ -43,6 +43,7 @@ _any_session() = something(vscode_session(), DEBUG_HOOK[] === nothing ? nothing 
 function julia_idle()
     paused = vscode_paused()
     paused === nothing || return paused
+    pluto_busy() && return false
     repl_idle() && return true
     s = debug_session()
     return s !== nothing && Base.invokelatest(s.idle)::Bool
@@ -58,6 +59,9 @@ end
 function locals_message(child)
     return Dict{String,Any}("type" => "locals", "title" => child.session.title, "vars" => snapshot(child.tracker))
 end
+
+"Called before each scan. Returns `true` if values may have changed, as after a command."
+sync!(srv, kind::Symbol) = follow_pluto!(srv.tracker) | sync_locals!(srv, kind)
 
 """
 Make `srv.locals` match the debugger's state, and tell the windows. Returns `true` if the

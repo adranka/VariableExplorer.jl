@@ -29,12 +29,13 @@ mutable struct Tracker
     hook::Any
     watching::Threads.Atomic{Bool}
     shown::Any                   # (name, value) -> Bool: which variables to track
-    sync::Any                    # (kind) -> Bool: called before each scan (see `sync_locals!`)
+    sync::Any                    # (kind) -> Bool: called before each scan (see `sync!`)
+    plutorun::Any                # the last run of a Pluto notebook that was seen
 end
 
 function Tracker(mod::Module; onchange = (args...) -> nothing, isactive = () -> true, isidle = julia_idle, shown = (name, value) -> true)
     return Tracker(mod, ReentrantLock(), ReentrantLock(), Dict{Symbol,VarEntry}(), 1, 0,
-        Channel{Symbol}(64), onchange, isactive, isidle, nothing, nothing, nothing, Threads.Atomic{Bool}(false), shown, kind -> false)
+        Channel{Symbol}(64), onchange, isactive, isidle, nothing, nothing, nothing, Threads.Atomic{Bool}(false), shown, kind -> false, nothing)
 end
 
 function fingerprint(@nospecialize(x))
@@ -70,8 +71,11 @@ current_variables(mod::Module, shown = (name, value) -> true) = Base.invokelates
 
 function _current_variables(mod::Module, shown)
     out = Pair{Symbol,Any}[]
-    for n in names(mod; all = true, imported = false)
+    # Pluto imports a notebook's variables from the modules of earlier runs.
+    workspace = _isworkspace(mod)
+    for n in names(mod; all = true, imported = workspace)
         isdefinedglobal(mod, n) || continue
+        workspace && !_isworkspace(Base.binding_module(mod, n)) && continue
         v = try
             getglobal(mod, n)
         catch

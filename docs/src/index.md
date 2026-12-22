@@ -45,6 +45,9 @@ variables there. **Main** and **Locals** above the list switch between the two.
 The same works in the debugger of VS Code, if you run `variable_explorer()` in the debug console
 while the program is paused.
 
+In a cell of a [Pluto](https://plutojl.org) notebook, `variable_explorer()` lists the notebook's
+variables, and updates when cells have run. Nothing can be edited there.
+
 `close_variable_explorer()` closes the window and stops tracking. Running
 `variable_explorer()` again brings the window back if you closed it.
 `variable_explorer(browser = true)` opens the explorer in your web browser instead of a

@@ -30,6 +30,7 @@ include("labels.jl")
 include("export.jl")
 include("edit.jl")
 include("tracker.jl")
+include("pluto.jl")
 include("server.jl")
 include("jld2.jl")
 include("debug.jl")
@@ -61,6 +62,9 @@ While a program is stopped at an `@infiltrate` of Infiltrator.jl, the window als
 local variables there. So it does while VS Code's Julia debugger has paused the program, if this
 is called from the debug console.
 
+In a Pluto notebook, the window lists the notebook's variables and updates when cells have run.
+Nothing can be edited there, as Pluto wouldn't run the cells that depend on the variable.
+
 Cells of arrays and tables can be edited in place, and variables that hold a number,
 string, symbol, character, date or other value that can be read from text changed. With `readonly = true` nothing can be edited.
 
@@ -74,6 +78,9 @@ stops it.
 """
 function variable_explorer(mod::Module = Main; browser::Bool = false, readonly::Bool = false, poll_interval::Real = 0.5)
     attach_vscode!()
+    if (mod === Main || _isworkspace(mod)) && pluto_workspace() !== nothing
+        mod, readonly = Main, true       # `_start_explorer` finds the notebook's module
+    end
     ex = @lock EXPLORER_LOCK begin
         ex = EXPLORER[]
         if ex !== nothing && (ex.mod !== mod || ex.server.readonly != readonly)
@@ -115,11 +122,11 @@ access token, so don't share it.
 explorer_url() = (ex = EXPLORER[]; ex === nothing ? nothing : server_url(ex.server))
 
 function _start_explorer(mod::Module, poll_interval::Real, readonly::Bool = false)
-    tracker = Tracker(mod)
+    tracker = Tracker(mod === Main ? something(pluto_workspace(), mod) : mod)
     server = start_server(tracker; readonly)
     tracker.onchange = (a, c, r, cmd) -> on_tracker_change(server, a, c, r, cmd)
     tracker.isactive = () -> hasclients(server)
-    tracker.sync = kind -> sync_locals!(server, kind)
+    tracker.sync = kind -> sync!(server, kind)
     start!(tracker; poll_interval)
     return Explorer(mod, tracker, server, nothing, nothing)
 end
