@@ -31,6 +31,7 @@ include("edit.jl")
 include("tracker.jl")
 include("server.jl")
 include("debug.jl")
+include("vscode.jl")
 
 mutable struct Explorer
     mod::Module
@@ -55,7 +56,8 @@ strings, a grid for vectors and matrices, a table for DataFrames and other table
 and a tree of fields for structs and dictionaries.
 
 While a program is stopped at an `@infiltrate` of Infiltrator.jl, the window also lists the
-local variables there.
+local variables there. So it does while VS Code's Julia debugger has paused the program, if this
+is called from the debug console.
 
 Cells of arrays and tables can be edited in place, and variables that hold a number,
 string, symbol, character, date or other value that can be read from text changed. With `readonly = true` nothing can be edited.
@@ -67,6 +69,7 @@ Calling it again brings the window back if it was closed. `close_variable_explor
 stops it.
 """
 function variable_explorer(mod::Module = Main; browser::Bool = false, readonly::Bool = false, poll_interval::Real = 0.5)
+    attach_vscode!()
     ex = @lock EXPLORER_LOCK begin
         ex = EXPLORER[]
         if ex !== nothing && (ex.mod !== mod || ex.server.readonly != readonly)
@@ -176,6 +179,13 @@ const ELECTRON_DOWNLOADS = """
 })()
 """
 
+# Electron uses X11 unless told otherwise, and quits if there is none, as in the sandbox of an
+# editor installed with Flatpak.
+function _display_args(env = ENV)
+    isset(name) = !isempty(get(env, name, ""))
+    return Sys.islinux() && !isset("DISPLAY") && isset("WAYLAND_DISPLAY") ? ["--ozone-platform=wayland"] : String[]
+end
+
 function _open_window!(ex::Explorer)
     url = server_url(ex.server)
     try
@@ -186,7 +196,7 @@ function _open_window!(ex::Explorer)
         if ex.app === nothing || !isopen(ex.app)
             # Electron inherits Julia's stderr when it starts and writes font, GPU and
             # other warnings to it, which would land in the REPL. Give it devnull.
-            ex.app = redirect_stderr(() -> Electron.Application(), devnull)
+            ex.app = redirect_stderr(() -> Electron.Application(; additional_electron_args = _display_args()), devnull)
             run(ex.app, replace(ELECTRON_WATCHDOG, "JULIA_PID" => string(getpid())))
             run(ex.app, ELECTRON_DOWNLOADS)
         end

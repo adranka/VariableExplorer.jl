@@ -68,6 +68,33 @@ Base.displaysize(::StreamTerminal) = (24, 80)
 
 infiltrated(data, k) = (total = sum(data) + k; Infiltrator.@infiltrate; total)
 
+# What the explorer reads of the debugger of VS Code's Julia extension, which isn't a package.
+module FakeDebugger
+mutable struct Frame
+    vars::Vector{Any}
+    pc::Int
+    scope::Any
+end
+leaf(f::Frame) = f
+locals(f::Frame) = f.vars
+whereis(f::Frame) = ("/some/prog.jl", 10 + f.pc)
+scopeof(f::Frame) = f.scope
+mutable struct Engine
+    frame::Any
+    next_cmd::Channel{Any}
+end
+mutable struct DebugSession
+    debug_engine::Any
+    varrefs::Vector{Any}
+end
+struct Handler
+    func::Function
+end
+mutable struct MsgDispatcher
+    _handlers::Dict{String,Handler}
+end
+end
+
 @testset "VariableExplorer.jl" begin
 
 @testset "viewkind" begin
@@ -1216,6 +1243,67 @@ end
         Infiltrator.clear_disabled!()
         Infiltrator.TEST_TERMINAL_REF[] = Infiltrator.TEST_REPL_REF[] = nothing
     end
+end
+
+@testset "VS Code's debugger" begin
+    F = FakeDebugger
+    var(name, value) = (; name, value)
+    boxed = Core.Box(); boxed.contents = 7
+    a = [1, 2]
+    frame = F.Frame([var(:a, a), var(:c, boxed), var(:empty, Core.Box()), var(Symbol("#self#"), sin)], 1, which(sin, (Float64,)))
+    engine = F.Engine(frame, Channel{Any}(Inf))
+    session = F.DebugSession(engine, [])
+    dispatcher = F.MsgDispatcher(Dict("evaluate" => F.Handler(params -> (session, params))))
+    main = Module(:Program)
+    Core.eval(main, :(top = $a))
+    old = VE.VSCODE[]
+    waiting() = (t = @async take!(engine.next_cmd); yield(); t)
+    try
+        VE.VSCODE[] = nothing
+        VE.attach_vscode!()                                  # not in the debug console
+        @test VE.VSCODE[] === nothing && VE.vscode_paused() === nothing
+        # The task that handles a message has the session among what it captured.
+        wait(@async (dispatcher; VE.attach_vscode!()))
+        @test VE.VSCODE[].session === session
+        srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(main), VE.HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+        previews() = Dict(v["name"] => v["preview"] for v in VE.snapshot(srv.locals.tracker))
+        @test !VE.julia_idle() && !VE.sync_locals!(srv) && srv.locals === nothing     # it runs
+        waiting()
+        @test VE.julia_idle() && VE.sync_locals!(srv)
+        @test previews() == Dict("a" => "[1, 2]", "c" => "7") && srv.locals.session.title == "sin at prog.jl:11"
+        @test !VE.sync_locals!(srv)
+        a[1] = 5                                             # as from the debug console
+        @test !VE.sync_locals!(srv) && previews()["a"] == "[5, 2]"
+        # A step in the same function, and then one into another.
+        child = srv.locals
+        put!(engine.next_cmd, :next)
+        yield()
+        @test !VE.julia_idle()
+        frame.pc = 2
+        frame.vars = [var(:a, a), var(:d, 1)]
+        waiting()
+        @test VE.sync_locals!(srv) && srv.locals === child && previews() == Dict("a" => "[5, 2]", "d" => "1")
+        @test child.session.title == "sin at prog.jl:12"
+        engine.frame = F.Frame([var(:z, "new")], 1, main)
+        @test VE.sync_locals!(srv) && srv.locals !== child && previews() == Dict("z" => "\"new\"")
+        @test srv.locals.session.title == "prog.jl:11"
+        # No locals at top level, and the end of the program.
+        engine.frame = F.Frame([], 1, main)
+        @test !VE.sync_locals!(srv) && srv.locals === nothing && VE.julia_idle()
+        session.debug_engine = nothing
+        @test VE.vscode_paused() === nothing && VE.debug_session() === nothing
+    finally
+        VE.VSCODE[] = old
+        close(engine.next_cmd)
+    end
+end
+
+@testset "Electron without X11" begin
+    wayland = ["--ozone-platform=wayland"]
+    @test VE._display_args(Dict("DISPLAY" => ":0", "WAYLAND_DISPLAY" => "wayland-0")) == String[]
+    @test VE._display_args(Dict("WAYLAND_DISPLAY" => "wayland-0")) == (Sys.islinux() ? wayland : String[])
+    @test VE._display_args(Dict("DISPLAY" => "", "WAYLAND_DISPLAY" => "wayland-0")) == (Sys.islinux() ? wayland : String[])
+    @test VE._display_args(Dict{String,String}()) == String[]
 end
 
 @testset "precompile workload" begin

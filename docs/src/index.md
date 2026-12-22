@@ -39,6 +39,8 @@ views.
 When a program stops at an `@infiltrate` of
 [Infiltrator.jl](https://github.com/JuliaDebug/Infiltrator.jl), the list shows the local
 variables there. **Main** and **Locals** above the list switch between the two.
+The same works in the debugger of VS Code, if you run `variable_explorer()` in the debug console
+while the program is paused.
 
 `close_variable_explorer()` closes the window and stops tracking. Running
 `variable_explorer()` again brings the window back if you closed it.

@@ -8,20 +8,26 @@
 """
 A place where a debugger waits for input. `mod` holds the variables that can be used there;
 `shown(name, value)` says which of them to list, and `idle()` whether it is waiting rather than
-running a command.
+running a command. `revision` goes up when the program has moved on. If `polled`, nothing tells
+when a command ends, so every timed scan looks for changes inside the values too.
 """
 mutable struct DebugSession
-    const title::String
+    title::String
     const mod::Module
     const shown::Any
     const idle::Any
+    const polled::Bool
+    revision::Int
+    seen::Int                # the last revision sent to the windows
 end
+
+DebugSession(title, mod, shown, idle; polled = false) = DebugSession(title, mod, shown, idle, polled, 0, 0)
 
 # An extension sets this to a function that returns the current `DebugSession`, or `nothing`.
 const DEBUG_HOOK = Ref{Any}(nothing)
 
 function debug_session()
-    hook = DEBUG_HOOK[]
+    hook = VSCODE[] === nothing ? DEBUG_HOOK[] : _any_session
     hook === nothing && return nothing
     return try
         Base.invokelatest(hook)::Union{Nothing,DebugSession}
@@ -31,8 +37,12 @@ function debug_session()
     end
 end
 
+_any_session() = something(vscode_session(), DEBUG_HOOK[] === nothing ? nothing : DEBUG_HOOK[](), Some(nothing))
+
 "Whether values can be read safely: the REPL waits for input, or a debugger does."
 function julia_idle()
+    paused = vscode_paused()
+    paused === nothing || return paused
     repl_idle() && return true
     s = debug_session()
     return s !== nothing && Base.invokelatest(s.idle)::Bool
@@ -51,7 +61,7 @@ end
 
 """
 Make `srv.locals` match the debugger's state, and tell the windows. Returns `true` if the
-program has just stopped somewhere.
+program has just stopped somewhere, or made a step.
 """
 function sync_locals!(srv, kind::Symbol = :poll)
     @lock srv.synclock begin
@@ -65,14 +75,18 @@ function sync_locals!(srv, kind::Symbol = :poll)
         end
         Base.invokelatest(s.idle)::Bool || return false
         if old !== nothing && old.session === s
-            Base.invokelatest(scan!, old.tracker; full = kind !== :poll, command = kind === :command)
-            return false
+            moved = s.revision != s.seen
+            s.seen = s.revision
+            Base.invokelatest(scan!, old.tracker; full = kind !== :poll || moved || s.polled, command = kind === :command)
+            moved && broadcast_message(srv, locals_message(old))
+            return moved
         end
         tracker = Tracker(s.mod; shown = s.shown, isidle = srv.tracker.isidle)
         # So that no version of a variable is used again at the next stop.
         tracker.nextversion = old === nothing ? srv.localsversion : old.tracker.nextversion
         child = ExplorerServer(srv.http, srv.port, srv.token, tracker, srv.clients, srv.lock, Dict{String,Any}(), srv.readonly, CellEdit[])
         child.session = s
+        s.seen = s.revision
         Base.invokelatest(scan!, tracker; full = true)
         tracker.onchange = (a, c, r, cmd) -> on_tracker_change(child, a, c, r, cmd)
         srv.locals = child

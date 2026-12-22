@@ -162,6 +162,19 @@ again, also in the tabs that are open. If you picked **Main**, it stays there.
 Cells of local arrays and tables can be edited, which changes the array the program is using.
 Local variables that hold a single value can't, because Infiltrator can't change them either.
 
+### Debugging in VS Code
+
+With the debugger of the Julia extension, wait until the program is paused and run
+`variable_explorer()` in the debug console. **Locals** then lists the local variables of the
+function it is paused in, and follows as you step or continue.
+
+- The program must have loaded the package, with `using VariableExplorer`. In a function of
+  another module, type `Main.variable_explorer()`.
+- Open it from the debug console, not from the program: only there can it find the debugger. If
+  the program opened it already, run it again in the console.
+- The locals are those of the innermost function, whichever frame you pick in the call stack.
+- The window closes when the program ends.
+
 ### Copying and exporting
 
 - **Copy** puts a whole value on the clipboard. Vectors, matrices and tables are copied
