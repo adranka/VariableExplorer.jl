@@ -30,6 +30,7 @@ include("export.jl")
 include("edit.jl")
 include("tracker.jl")
 include("server.jl")
+include("debug.jl")
 
 mutable struct Explorer
     mod::Module
@@ -52,6 +53,9 @@ The window lists each variable's name, type, size and a preview, and updates aft
 every REPL command. Double-click a variable to open a tab with all of it: text for
 strings, a grid for vectors and matrices, a table for DataFrames and other tables,
 and a tree of fields for structs and dictionaries.
+
+While a program is stopped at an `@infiltrate` of Infiltrator.jl, the window also lists the
+local variables there.
 
 Cells of arrays and tables can be edited in place, and variables that hold a number,
 string, symbol, character, date or other value that can be read from text changed. With `readonly = true` nothing can be edited.
@@ -108,6 +112,7 @@ function _start_explorer(mod::Module, poll_interval::Real, readonly::Bool = fals
     server = start_server(tracker; readonly)
     tracker.onchange = (a, c, r, cmd) -> on_tracker_change(server, a, c, r, cmd)
     tracker.isactive = () -> hasclients(server)
+    tracker.sync = kind -> sync_locals!(server, kind)
     start!(tracker; poll_interval)
     return Explorer(mod, tracker, server, nothing, nothing)
 end

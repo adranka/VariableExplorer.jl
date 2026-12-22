@@ -254,7 +254,13 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
 .switch[hidden] { display: none; }
 .switch button:first-child { border-radius: 4px 0 0 4px; }
 .switch button:last-child { border-radius: 0 4px 4px 0; border-left: none; }
-.info .switch button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+.pane-header h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#scopes { flex: none; }
+#scopes button { border: 1px solid var(--border); background: var(--bg-pane); color: var(--fg); padding: 1px 8px; font: inherit; cursor: pointer; }
+#scopes button:first-child { border-right: none; }
+#scopes button:last-child { border-left: 1px solid var(--border); }
+.tab .tag { font: 11px var(--sans); color: var(--muted); }
+#scopes button[aria-pressed="true"], .info .switch button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
 .info button:hover, .colpager button:not(:disabled):hover { background: var(--bg-hover); }
 
 .menu {

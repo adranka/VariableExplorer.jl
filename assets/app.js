@@ -56,10 +56,16 @@ function handleMessage(msg) {
       break;
     }
     case 'hello':
-      document.getElementById('module').textContent = `· ${msg.module}`;
       READONLY = !!msg.readonly;
-      setVariables(msg.vars);
-      for (const tab of tabs.values()) tab.markStale();
+      setVariables('', msg.module, msg.vars);
+      if (msg.locals) startLocals(msg.locals);
+      else endLocals(0);
+      break;
+    case 'locals':
+      startLocals(msg);
+      break;
+    case 'locals_end':
+      endLocals();
       break;
     case 'update':
       applyUpdate(msg);
@@ -160,8 +166,15 @@ function fullValue(v, isFloat) {
 // ---------------------------------------------------------------------------
 // Variable list
 
-const vars = new Map();
+// The variables of the module, and, while a debugger such as Infiltrator.jl has stopped the
+// program, those it can use there. A variable is known by a `ref`: its name and scope.
+const scopes = { '': { title: '', vars: new Map() }, locals: null };
+let shownScope = '';
+let followLocals = true;   // show the locals when the program stops, unless the user went back
+let localsTimer = null;
 let varApi = null;
+
+function varRef(name) { return { name, scope: shownScope }; }
 
 function initVariableList() {
   varApi = createGrid(document.getElementById('vargrid'), {
@@ -174,10 +187,10 @@ function initVariableList() {
     defaultColDef: { resizable: true, sortable: true },
     getRowId: (p) => p.data.name,
     rowSelection: { mode: 'singleRow', checkboxes: false, enableClickSelection: true },
-    onRowDoubleClicked: (e) => openTab(e.data.name, [], e.data.name),
+    onRowDoubleClicked: (e) => openTab(varRef(e.data.name), [], e.data.name),
     onCellKeyDown: (e) => {
       if (!e.data) return;
-      if (e.event.key === 'Enter') openTab(e.data.name, [], e.data.name);
+      if (e.event.key === 'Enter') openTab(varRef(e.data.name), [], e.data.name);
       else if (isCopyKey(e.event)) { e.event.preventDefault(); copyValue(varTarget(e.data.name)); }
       else if (isCopyKey(e.event, true)) { e.event.preventDefault(); copyValue(varTarget(e.data.name), 'julia'); }
     },
@@ -186,8 +199,8 @@ function initVariableList() {
       e.node.setSelected(true, true);
       const t = varTarget(e.data.name);
       showMenu(e.event, [
-        { label: 'Open', action: () => openTab(t.name, [], t.title) },
-        ...(e.data.kind === 'table' ? [{ label: 'Pivot table', action: () => openPivot(t.name, [], t.title) }] : []),
+        { label: 'Open', action: () => openTab(t.ref, [], t.title) },
+        ...(e.data.kind === 'table' ? [{ label: 'Pivot table', action: () => openPivot(t.ref, [], t.title) }] : []),
         { label: 'Copy', hint: 'Ctrl+C', action: () => copyValue(t) },
         { label: 'Copy as Julia code', hint: 'Ctrl+Shift+C', action: () => copyValue(t, 'julia') },
         { label: exportLabel(e.data.tabular), action: () => exportValue(t) },
@@ -204,15 +217,60 @@ function initVariableList() {
   });
 }
 
-function setVariables(list) {
-  vars.clear();
-  for (const v of list) vars.set(v.name, v);
-  varApi.setGridOption('rowData', list);
+function setVariables(scope, title, list) {
+  scopes[scope] = { title, vars: new Map(list.map((v) => [v.name, v])) };
+  if (scope === shownScope) showScope(scope);
+  drawScopeSwitch();
+  for (const tab of tabs.values()) {
+    if (tab.ref.scope !== scope) continue;
+    if (scopes[scope].vars.has(tab.ref.name)) tab.markStale();
+    else tab.setGone(true);
+  }
+}
+
+function showScope(scope) {
+  shownScope = scope;
+  varApi.setGridOption('rowData', [...scopes[scope].vars.values()]);
   updateCount();
-  for (const tab of tabs.values()) if (!vars.has(tab.name)) tab.setGone(true);
+  drawScopeSwitch();
+}
+
+function drawScopeSwitch() {
+  const { title } = scopes[shownScope];
+  const label = document.getElementById('module');
+  label.textContent = `· ${title}`;
+  label.title = title;
+  const box = document.getElementById('scopes');
+  box.hidden = !scopes.locals;
+  const button = (scope, text) => el('button', {
+    'aria-pressed': String(scope === shownScope),
+    title: scope ? `Variables at ${scopes[scope].title}` : `Variables of ${scopes[scope].title}`,
+    onclick: () => { followLocals = !!scope; showScope(scope); },
+  }, text);
+  box.replaceChildren(...(scopes.locals ? [button('', scopes[''].title), button('locals', 'Locals')] : []));
+}
+
+function startLocals(msg) {
+  clearTimeout(localsTimer);
+  setVariables('locals', msg.title, msg.vars);
+  if (followLocals) showScope('locals');
+}
+
+// The program went on. It may stop again at once, as in a loop, so don't flicker.
+function endLocals(delay = 600) {
+  clearTimeout(localsTimer);
+  localsTimer = setTimeout(() => {
+    if (!scopes.locals) return;
+    scopes.locals = null;
+    showScope('');
+    for (const tab of tabs.values()) if (tab.ref.scope === 'locals') tab.setGone(true);
+  }, delay);
 }
 
 function applyUpdate(msg) {
+  const scope = msg.scope || '';
+  if (!scopes[scope]) return;
+  const { vars } = scopes[scope];
   const add = [], update = [], remove = [];
   for (const v of [...msg.added, ...msg.changed]) {
     (vars.has(v.name) ? update : add).push(v);
@@ -222,7 +280,7 @@ function applyUpdate(msg) {
     if (vars.has(name)) remove.push(vars.get(name));
     vars.delete(name);
   }
-  if (add.length || update.length || remove.length) {
+  if (scope === shownScope && (add.length || update.length || remove.length)) {
     varApi.applyTransaction({ add, update, remove });
     const flash = update.map((v) => varApi.getRowNode(v.name)).filter(Boolean);
     if (flash.length) varApi.flashCells({ rowNodes: flash, columns: ['preview', 'size', 'type'] });
@@ -231,16 +289,17 @@ function applyUpdate(msg) {
   const changed = new Set([...msg.added, ...msg.changed].map((v) => v.name));
   const removed = new Set(msg.removed);
   for (const tab of tabs.values()) {
-    if (removed.has(tab.name)) tab.setGone(true);
+    if (tab.ref.scope !== scope) continue;
+    if (removed.has(tab.ref.name)) tab.setGone(true);
     // After each command every open tab refreshes, because an in-place edit such as
     // `v[1] = 99` changes the contents without changing the variable.
-    else if (msg.command || changed.has(tab.name)) tab.markStale();
+    else if (msg.command || changed.has(tab.ref.name)) tab.markStale();
   }
 }
 
 function updateCount() {
   const shown = varApi.getDisplayedRowCount();
-  const total = vars.size;
+  const total = scopes[shownScope].vars.size;
   document.getElementById('count').textContent =
     shown === total ? `${total} variable${total === 1 ? '' : 's'}` : `${shown} of ${total}`;
 }
@@ -251,13 +310,13 @@ function updateCount() {
 const tabs = new Map();
 let activeKey = null;
 
-function tabKey(name, path) { return name + '\u0000' + JSON.stringify(path); }
+function tabKey(ref, path) { return ref.scope + '\u0000' + ref.name + '\u0000' + JSON.stringify(path); }
 
-function openTab(name, path, title) {
-  const key = tabKey(name, path);
+function openTab(ref, path, title) {
+  const key = tabKey(ref, path);
   let tab = tabs.get(key);
   if (!tab) {
-    tab = new Tab(key, name, path, title);
+    tab = new Tab(key, ref, path, title);
     tabs.set(key, tab);
   }
   activateTab(key);
@@ -313,9 +372,9 @@ function el(tag, attrs = {}, ...children) {
 
 class Tab {
   // `source`, the path and title of a table, makes this the tab of its pivot table.
-  constructor(key, name, path, title, source = null) {
+  constructor(key, ref, path, title, source = null) {
     this.key = key;
-    this.name = name;
+    this.ref = ref;
     this.pivot = source && new PivotPane(this, source);
     this.path = source ? this.pivot.path() : path;
     this.arrayPath = path;
@@ -337,6 +396,7 @@ class Tab {
 
     this.button = el('button', { class: 'tab', role: 'tab', title },
       el('span', { class: 'label' }, title),
+      ref.scope ? el('span', { class: 'tag' }, 'local') : null,
       el('span', { class: 'close', title: 'Close (Ctrl+W)', 'aria-label': 'Close tab' }, '×'));
     this.button.addEventListener('click', (e) => {
       if (e.target.classList.contains('close')) closeTab(key);
@@ -348,12 +408,12 @@ class Tab {
     this.nameEl = el('span', { class: 'name' }, title);
     this.typeEl = el('span', { class: 'type' });
     this.sizeEl = el('span', { class: 'muted' });
-    this.banner = el('div', { class: 'banner', hidden: '' }, `${title} no longer exists. Showing its last contents.`);
+    this.banner = el('div', { class: 'banner', hidden: '' }, `${title} ${ref.scope ? 'is out of scope' : 'no longer exists'}. Showing its last contents.`);
     this.content = el('div', { class: 'content' });
     this.viewEl = el('span', { class: 'muted' });
     this.exportBtn = el('button', { title: 'Save to a file', onclick: () => exportValue(this.target()) }, 'Export…');
     this.summaryBtn = el('button', { title: 'Statistics and plots of a column', hidden: '', onclick: () => this.toggleSummary() }, 'Summary');
-    this.pivotBtn = el('button', { title: 'Summarize this table in a pivot table', hidden: '', onclick: () => openPivot(this.name, this.path, this.title) }, 'Pivot');
+    this.pivotBtn = el('button', { title: 'Summarize this table in a pivot table', hidden: '', onclick: () => openPivot(this.ref, this.path, this.title) }, 'Pivot');
     this.undoBtn = el('button', { title: 'Undo the last cell edit in this tab (Ctrl+Z)', hidden: '', onclick: () => this.undo() }, 'Undo');
     this.editBtn = el('button', { title: 'Change the value', hidden: '', onclick: () => this.startEdit() }, 'Edit');
     this.viewBtns = [['Array', false, 'Show as a grid, with its keys as row and column headers'], ['Table', true, 'Show as a table, with one row for each element']]
@@ -404,7 +464,7 @@ class Tab {
       title += `[${pos.map((p, k) => (k === r || k === c ? ':' : p + this.desc.firsts[k] - 1)).join(', ')}]`;
       if (r > c) title = `permutedims(${title})`;
     }
-    return { name: this.name, path: this.gridPath(), title, view: kind === 'table' ? this.view : null };
+    return { ref: this.ref, path: this.gridPath(), title, view: kind === 'table' ? this.view : null };
   }
 
   setActive(on) {
@@ -433,7 +493,7 @@ class Tab {
     const asTable = this.asTable;
     try {
       if (this.pivot) await this.pivot.loadFields();
-      const d = await request('describe', { name: this.name, path: this.path, from: this.pageStart(this.path) });
+      const d = await request('describe', { ...this.ref, path: this.path, from: this.pageStart(this.path) });
       this.setGone(false);
       if (this.asTable && !d.labeled) this.showAsTable(false);   // the variable is something else now
       // Not what was asked for last, if the user switched views meanwhile.
@@ -621,7 +681,7 @@ class Tab {
     };
     const save = async () => {
       try {
-        await request('set_value', { name: this.name, value: input.value, version: d.version });
+        await request('set_value', { ...this.ref, value: input.value, version: d.version });
         toast(`Changed ${this.title}`);
         done();
       } catch (err) {
@@ -681,7 +741,7 @@ class Tab {
     const row = isTable ? e.data._r : e.data._r - rowfirst + 1;
     try {
       const res = await request('set_cell', {
-        name: this.name, path: this.editedPath, row, col,
+        ...this.ref, path: this.editedPath, row, col,
         tab: this.path, value: e.newValue == null ? '' : String(e.newValue), version: this.desc.version,
         old: this.editedValue,
       });
@@ -704,7 +764,7 @@ class Tab {
   async undo() {
     let res;
     try {
-      res = await request('undo', { name: this.name, path: this.path });
+      res = await request('undo', { ...this.ref, path: this.path });
     } catch (err) {
       toast(err.message, true);
       if (!err.busy) this.markStale();   // the edit was dropped, so the button may go
@@ -833,11 +893,10 @@ class Tab {
       columnDefs.push(def);
     }
 
-    const name = this.name;
     const datasource = {
       getRows: (params) => {
         const view = isTable ? this.setView(params.sortModel, params.filterModel, colIndex) : null;
-        request('slice', { name, path: this.gridPath(), r0: params.startRow, r1: params.endRow, c0, c1, ...(view || {}) })
+        request('slice', { ...this.ref, path: this.gridPath(), r0: params.startRow, r1: params.endRow, c0, c1, ...(view || {}) })
           .then((res) => {
             const rows = res.rows.map((r, k) => {
               const o = { _r: res.index ? res.index[k] : rowfirst + params.startRow + k };
@@ -869,7 +928,7 @@ class Tab {
       if (!e.data) return;
       const col = d.columns[colIndex.get(e.column.getColId())];
       const t = pivotCellRows(pivot, e.data._ids, (col && col.ids) || []);
-      openTab(this.name, t.path, t.title);
+      openTab(this.ref, t.path, t.title);
     };
 
     const host = el('div', { class: 'grid' });
@@ -939,7 +998,7 @@ class Tab {
         const open = inColumn ? this.cellPath(e, colIndex, rowfirst, isTable) : null;
         showMenu(e.event, [
           ...(pivot ? [{ label: 'Show the rows behind it', hint: 'Double-click', action: () => showRows(e) }] : []),
-          ...(open ? [{ label: 'Open in new tab', action: () => openTab(this.name, open.path, open.title) }] : []),
+          ...(open ? [{ label: 'Open in new tab', action: () => openTab(this.ref, open.path, open.title) }] : []),
           ...(inColumn ? [{ label: 'Summary and plots of the column', action: () => this.openSummary(colIndex.get(e.column.getColId())) }] : []),
           ...(canFormat(e.column.getColId()) ? [{ label: 'Number format…', action: () => formatMenu(e.event, e.column.getColId()) }] : []),
           selection.isBlock()
@@ -1014,7 +1073,7 @@ class Tab {
     const turn = this.summaryTurn = (this.summaryTurn || 0) + 1;
     let data;
     try {
-      data = await request('summary', { name: this.name, path: this.gridPath(), col: s.col, ...(this.view || {}) });
+      data = await request('summary', { ...this.ref, path: this.gridPath(), col: s.col, ...(this.view || {}) });
     } catch (err) {
       data = { error: err.busy ? 'Julia is running a command. The summary updates when it finishes.' : err.message };
     }
@@ -1122,7 +1181,7 @@ class Tab {
     const go = async (from) => {
       const turn = ++latest;
       try {
-        const data = await request('children', { name: this.name, path, from });
+        const data = await request('children', { ...this.ref, path, from });
         if (turn !== latest || !list.isConnected) return;
         show(data);
         list.scrollIntoView({ block: 'start' });
@@ -1169,7 +1228,7 @@ class Tab {
       else this.expanded.delete(pathKey);
       if (!expanded) { if (sub) sub.remove(); sub = null; return; }
       try {
-        const data = await request('children', { name: this.name, path, from: this.pageStart(path) });
+        const data = await request('children', { ...this.ref, path, from: this.pageStart(path) });
         if (!expanded) return;
         sub = this.treeList(data, path, title);
         li.append(sub);
@@ -1179,12 +1238,12 @@ class Tab {
       }
     };
     twisty.addEventListener('click', toggle);
-    row.addEventListener('dblclick', () => { if (path) openTab(this.name, path, title); });
+    row.addEventListener('dblclick', () => { if (path) openTab(this.ref, path, title); });
     row.addEventListener('contextmenu', (e) => {
       if (!path) return;
-      const t = { name: this.name, path, title };
+      const t = { ref: this.ref, path, title };
       showMenu(e, [
-        { label: 'Open', action: () => openTab(this.name, path, title) },
+        { label: 'Open', action: () => openTab(this.ref, path, title) },
         { label: 'Copy', action: () => copyValue(t) },
         { label: 'Copy as Julia code', action: () => copyValue(t, 'julia') },
         { label: exportLabel(child.tabular), action: () => exportValue(t) },
@@ -1381,14 +1440,14 @@ function isCopyKey(ev, shift = false) {
   return (ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.shiftKey === shift && ev.key.toLowerCase() === 'c';
 }
 
-function varTarget(name) { return { name, path: [], title: name, view: null }; }
+function varTarget(name) { return { ref: varRef(name), path: [], title: name, view: null }; }
 
 function isGridKind(kind) { return kind === 'grid' || kind === 'table'; }
 
 function exportLabel(tabular) { return tabular ? 'Export as CSV…' : 'Export as text…'; }
 
 function dataUrl(t, mode, extra = {}) {
-  const q = new URLSearchParams({ token: TOKEN, name: t.name, path: JSON.stringify(t.path), title: t.title, mode, ...extra });
+  const q = new URLSearchParams({ token: TOKEN, ...t.ref, path: JSON.stringify(t.path), title: t.title, mode, ...extra });
   if (t.view) {
     q.set('sort', JSON.stringify(t.view.sort));
     q.set('filter', JSON.stringify(t.view.filter));
@@ -1433,7 +1492,7 @@ async function copyText(text, message) {
 
 async function exportValue(t) {
   try {
-    const info = await request('export_info', { name: t.name, path: t.path, title: t.title });
+    const info = await request('export_info', { ...t.ref, path: t.path, title: t.title });
     const a = el('a', { href: dataUrl(t, 'export', { dir: info.dir }), download: info.filename });
     document.body.append(a);
     a.click();

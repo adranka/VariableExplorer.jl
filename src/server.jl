@@ -35,7 +35,14 @@ mutable struct ExplorerServer
     tablecache::Dict{String,Any}
     readonly::Bool
     undo::Vector{CellEdit}       # oldest first
+    synclock::ReentrantLock      # guards the fields below
+    locals::Union{Nothing,ExplorerServer}       # for the variables where a debugger has stopped
+    localsversion::Int           # the next version number for those variables
+    session::Any                 # the `DebugSession` whose variables this is for, or `nothing`
 end
+
+ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo) =
+    ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo, ReentrantLock(), nothing, 1, nothing)
 
 const PROTOCOL_VERSION = 1
 
@@ -163,6 +170,7 @@ function on_tracker_change(srv::ExplorerServer, added, changed, removed, command
         "changed" => changed,
         "removed" => removed,
         "command" => command,
+        "scope" => srv.session === nothing ? "" : "locals",
     ))
     return
 end
@@ -175,6 +183,7 @@ function hello_message(srv::ExplorerServer)
         "julia" => string(VERSION),
         "readonly" => srv.readonly,
         "vars" => snapshot(srv.tracker),
+        "locals" => (child = srv.locals; child === nothing ? nothing : locals_message(child)),
     )
 end
 
@@ -185,6 +194,7 @@ function session(srv::ExplorerServer, ws)
         # meanwhile didn't clear the cache either.
         @lock srv.lock empty!(srv.tablecache)
         if wait_idle(srv.tracker, IDLE_TIMEOUT)
+            sync_locals!(srv, :full)
             Base.invokelatest(scan!, srv.tracker; full = true)
         else
             request_scan(srv.tracker, :command)   # runs once the command ends
@@ -214,6 +224,18 @@ const IDLE_TIMEOUT = 0.25
 # Reading or changing a value while a command uses it is unsafe.
 _require_idle(srv::ExplorerServer) = wait_idle(srv.tracker, IDLE_TIMEOUT) || throw(Busy())
 
+"The server for the variables that `msg` is about: those of the module, or a debugger's."
+function _scoped(srv::ExplorerServer, msg)
+    get(msg, "scope", "") == "locals" || return srv
+    child = srv.locals
+    child === nothing && throw(VariableGone(string(get(msg, "name", ""))))
+    return child
+end
+
+# Rebinding a debugger's copy of a local variable wouldn't change the program's own.
+_editable(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && editable(srv.tracker.mod, name, path, x) &&
+    (srv.session === nothing || viewkind(x) !== :text)
+
 function handle_message(srv::ExplorerServer, raw)
     msg = try
         JSON.parse(raw isa AbstractString ? raw : String(raw))
@@ -223,7 +245,7 @@ function handle_message(srv::ExplorerServer, raw)
     id = get(msg, "id", nothing)
     try
         # A connection lives across REPL commands; only the latest world sees new globals.
-        data = Base.invokelatest(dispatch, srv, string(get(msg, "type", "")), msg)
+        data = Base.invokelatest(dispatch, _scoped(srv, msg), string(get(msg, "type", "")), msg)
         return Dict{String,Any}("type" => "reply", "id" => id, "ok" => true, "data" => data)
     catch err
         gone = err isa Union{VariableGone,EntryGone}
@@ -297,6 +319,8 @@ function _after_edit(srv::ExplorerServer, name, v)
     @lock srv.lock empty!(srv.tablecache)
     # Update the list and other tabs now, rather than at the next timed scan.
     Base.invokelatest(scan!, srv.tracker; full = true)
+    # A local variable and one of the module can be the same array.
+    (srv.session === nothing && srv.locals === nothing) || debugger_ran()
     return Dict{String,Any}("value" => cellvalue(v), "version" => version_of(srv.tracker, name))
 end
 
@@ -340,7 +364,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         d = describe(x; tablecache = v -> _columns(srv, name, path, v), from = Int(get(msg, "from", 0)))
         d["version"] = version_of(srv.tracker, name)
         d["undo"] = _undo_count(srv, name, JSON.json(path))
-        d["editable"] = !srv.readonly && editable(srv.tracker.mod, name, path, x)
+        d["editable"] = _editable(srv, name, path, x)
         if d["editable"] && d["kind"] == "text"
             d["edittext"] = edit_text(x)
             d["example"] = x isa SCALAR_TYPES ? "Type a value, such as 2.5, :name or missing." : "Type a value, such as $(edit_text(x))."
@@ -407,7 +431,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         # value, the version and cell value (`old`) the window saw, and the path of the tab.
         name, path, x = _target(srv, msg)
         _check_edit(srv, name, msg)
-        editable(srv.tracker.mod, name, path, x) || throw(EditError("`$name` can't be edited here"))
+        _editable(srv, name, path, x) || throw(EditError("`$name` can't be edited here"))
         row, col = Int(msg["row"]), Int(msg["col"])
         check_shown(x, row, col, get(msg, "old", nothing))
         root = objectid(something(lookup(srv.tracker, name)))
@@ -425,7 +449,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         # Rebinds a top-level scalar variable: name, the typed value and the version.
         name, path, x = _target(srv, msg)
         _check_edit(srv, name, msg)
-        editable(srv.tracker.mod, name, path, x) && isempty(path) && viewkind(x) === :text ||
+        _editable(srv, name, path, x) && isempty(path) && viewkind(x) === :text ||
             throw(EditError("`$name` can't be edited here"))
         v = set_variable!(srv.tracker.mod, name, x, string(msg["value"]))
         return _after_edit(srv, name, v)
@@ -436,7 +460,7 @@ end
 # ---------------------------------------------------------------------------
 # Copying and exporting
 #
-# GET /data?token=…&name=…&path=…&mode=copy|julia|export, with `sort` and `filter` as
+# GET /data?token=…&name=…&scope=…&path=…&mode=copy|julia|export, with `sort` and `filter` as
 # in a `slice` message so that a table is copied or exported as the window shows it.
 # `path`, `sort` and `filter` are JSON, as is `range`, the block of cells to copy (see
 # `write_range`). A copy is tab-separated or plain text, a Julia
@@ -450,6 +474,7 @@ function serve_data(srv::ExplorerServer, stream, query)
             haskey(query, k) && (msg[k] = JSON.parse(query[k]))
         end
         haskey(query, "title") && (msg["title"] = query["title"])
+        srv = _scoped(srv, Dict("name" => query["name"], "scope" => get(query, "scope", "")))
         _require_idle(srv)
         name, path, x = Base.invokelatest(_target, srv, msg)
     catch err

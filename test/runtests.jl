@@ -3,6 +3,8 @@ using Test
 using Dates
 using JLArrays: JLArray, JLArrays
 import DistributedArrays
+import Infiltrator
+import REPL
 using AxisKeys: KeyedArray, NamedDimsArray, axiskeys, dimnames
 
 # Reading single elements of these arrays is an error from here on.
@@ -53,6 +55,18 @@ end
 VE.preview(::BadMethods) = error("no preview")
 VE.viewkind(::BadMethods) = error("no viewkind")
 VE.showvariable(::Symbol, ::BadMethods) = error("no showvariable")
+
+# A terminal whose keyboard is a stream.
+struct StreamTerminal <: REPL.Terminals.UnixTerminal
+    in_stream::Base.BufferStream
+    out_stream::IOBuffer
+    err_stream::IOBuffer
+end
+REPL.Terminals.hascolor(::StreamTerminal) = false
+REPL.Terminals.raw!(::StreamTerminal, raw::Bool) = raw
+Base.displaysize(::StreamTerminal) = (24, 80)
+
+infiltrated(data, k) = (total = sum(data) + k; Infiltrator.@infiltrate; total)
 
 @testset "VariableExplorer.jl" begin
 
@@ -1110,6 +1124,97 @@ end
         end
     finally
         VE.stop_server(srv)
+    end
+end
+
+@testset "variables where a debugger has stopped" begin
+    main, inner = Module(:Outer), Module()
+    Core.eval(main, :(x = 1; data = [1.0, 2.0]))
+    Core.eval(inner, :(x = 5; v = $(main.data); inherited = 3))
+    busy = Ref(false)
+    current = Ref{Any}(nothing)
+    stop() = current[] = VE.DebugSession("f at a.jl:1", inner, (n, v) -> n !== :inherited, () -> !busy[])
+    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(main; isidle = () -> !busy[]), VE.HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    VE.scan!(srv.tracker)
+    ask(type, name, more...) = VE.handle_message(srv, JSON.json(Dict{String,Any}("type" => type, "name" => name, more...)))
+    here = "scope" => "locals"
+    old_hook = VE.DEBUG_HOOK[]
+    VE.DEBUG_HOOK[] = () -> current[]
+    try
+        @test !VE.sync_locals!(srv) && srv.locals === nothing && VE.hello_message(srv)["locals"] === nothing
+        r = ask("describe", "x", here)
+        @test !r["ok"] && r["gone"]
+        stop()
+        busy[] = true
+        @test !VE.sync_locals!(srv)                          # a command runs: nothing is read
+        busy[] = false
+        @test VE.sync_locals!(srv) && !VE.sync_locals!(srv)
+        l = VE.hello_message(srv)["locals"]
+        @test l["title"] == "f at a.jl:1" && [v["name"] for v in l["vars"]] == ["v", "x"]
+        # The same name in both scopes.
+        @test ask("describe", "x")["data"]["text"] == "1" && ask("describe", "x", here)["data"]["text"] == "5"
+        @test ask("describe", "x")["data"]["editable"] && !ask("describe", "x", here)["data"]["editable"]
+        @test !ask("set_value", "x", here, "value" => "7", "version" => VE.version_of(srv.locals.tracker, "x"))["ok"] && inner.x == 5
+        @test !ask("describe", "inherited", here)["ok"]
+        # The program's own array changes.
+        version = ask("describe", "v", here)["data"]["version"]
+        @test ask("set_cell", "v", here, "row" => 1, "col" => 0, "value" => "9", "old" => 1, "version" => version)["ok"]
+        @test main.data[1] == 9 && ask("undo", "v", here)["ok"] && main.data[1] == 1
+        Core.eval(inner, :(y = 2))
+        VE.sync_locals!(srv, :command)
+        @test ask("describe", "y", here)["ok"]
+        # The program goes on, and stops again.
+        versions = srv.locals.tracker.nextversion
+        current[] = nothing
+        @test !VE.sync_locals!(srv) && srv.locals === nothing && ask("describe", "x")["ok"]
+        stop()
+        @test VE.sync_locals!(srv) && VE.version_of(srv.locals.tracker, "v") >= versions
+        VE.DEBUG_HOOK[] = () -> error("changed internals")
+        @test VE.debug_session() === nothing && VE.julia_idle()
+    finally
+        VE.DEBUG_HOOK[] = old_hook
+    end
+end
+
+@testset "Infiltrator.jl" begin
+    keyboard = Base.BufferStream()
+    terminal = StreamTerminal(keyboard, IOBuffer(), IOBuffer())
+    Infiltrator.TEST_TERMINAL_REF[] = terminal
+    Infiltrator.TEST_REPL_REF[] = repl = REPL.LineEditREPL(terminal, false)
+    repl.history_file = false
+    until(f) = timedwait(f, 60; pollint = 0.01) === :ok
+    idle() = (s = VE.debug_session(); s !== nothing && s.idle())
+    names() = first.(VE.current_variables(VE.debug_session().mod, VE.debug_session().shown))
+    # The test runs in the world it started in, which can't see these new variables.
+    here(name) = Base.invokelatest(getglobal, VE.debug_session().mod, name)
+    stored(name) = Base.invokelatest(isdefined, Infiltrator.get_store(), name)
+    try
+        @test VE.debug_session() === nothing
+        data = [1, 2]
+        program = Threads.@spawn infiltrated(data, 10)
+        @test until(idle)
+        s = VE.debug_session()
+        @test startswith(s.title, "infiltrated at runtests.jl:") && sort(names()) == [:data, :k, :total]
+        @test here(:data) === data
+        # A command is seen to run, and what it defines is listed.
+        write(keyboard, "begin; sleep(1); extra = 4; end\n")
+        @test until(() -> !idle()) && VE.debug_session() === s
+        @test until(idle) && :extra in names()
+        write(keyboard, "@exfiltrate total\n")
+        @test until(() -> stored(:total)) && until(idle)
+        write(keyboard, "@continue\n")
+        @test fetch(program) == 13 && VE.debug_session() === nothing
+        # The next stop has the new locals, and the safehouse.
+        program = Threads.@spawn infiltrated([5], 1)
+        @test until(idle) && VE.debug_session() !== s && here(:data) == [5]
+        write(keyboard, "@toggle\n@continue\n")
+        @test fetch(program) == 6
+        # Disabled points don't stop.
+        @test all(_ -> infiltrated([1], 1) == 2 && VE.debug_session() === nothing, 1:100)
+    finally
+        close(keyboard)
+        Infiltrator.clear_disabled!()
+        Infiltrator.TEST_TERMINAL_REF[] = Infiltrator.TEST_REPL_REF[] = nothing
     end
 end
 

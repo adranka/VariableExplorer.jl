@@ -28,11 +28,13 @@ mutable struct Tracker
     task::Union{Nothing,Task}
     hook::Any
     watching::Threads.Atomic{Bool}
+    shown::Any                   # (name, value) -> Bool: which variables to track
+    sync::Any                    # (kind) -> Bool: called before each scan (see `sync_locals!`)
 end
 
-function Tracker(mod::Module; onchange = (args...) -> nothing, isactive = () -> true, isidle = repl_idle)
+function Tracker(mod::Module; onchange = (args...) -> nothing, isactive = () -> true, isidle = julia_idle, shown = (name, value) -> true)
     return Tracker(mod, ReentrantLock(), ReentrantLock(), Dict{Symbol,VarEntry}(), 1, 0,
-        Channel{Symbol}(64), onchange, isactive, isidle, nothing, nothing, nothing, Threads.Atomic{Bool}(false))
+        Channel{Symbol}(64), onchange, isactive, isidle, nothing, nothing, nothing, Threads.Atomic{Bool}(false), shown, kind -> false)
 end
 
 function fingerprint(@nospecialize(x))
@@ -64,9 +66,9 @@ Since Julia 1.12 a global is only visible from code running in a world at least 
 as the global, and long-running tasks stay in the world they started in, so this always
 looks in the latest world.
 """
-current_variables(mod::Module) = Base.invokelatest(_current_variables, mod)
+current_variables(mod::Module, shown = (name, value) -> true) = Base.invokelatest(_current_variables, mod, shown)
 
-function _current_variables(mod::Module)
+function _current_variables(mod::Module, shown)
     out = Pair{Symbol,Any}[]
     for n in names(mod; all = true, imported = false)
         isdefinedglobal(mod, n) || continue
@@ -75,7 +77,7 @@ function _current_variables(mod::Module)
         catch
             continue
         end
-        _isshown(n, v) || continue
+        _isshown(n, v) && shown(n, v) || continue
         push!(out, n => v)
     end
     return out
@@ -96,7 +98,7 @@ Compare `t.mod` with what was seen last time and report the differences to
 """
 function scan!(t::Tracker; full::Bool = false, command::Bool = false)
     @lock t.scanlock begin
-        current = current_variables(t.mod)
+        current = current_variables(t.mod, t.shown)
         added = Dict{String,Any}[]
         changed = Dict{String,Any}[]
         removed = String[]
@@ -155,7 +157,7 @@ function _lookup(t::Tracker, name::AbstractString)
     s = Symbol(name)
     isdefinedglobal(t.mod, s) || return nothing
     v = getglobal(t.mod, s)
-    _isshown(s, v) || return nothing
+    _isshown(s, v) && t.shown(s, v) || return nothing
     return Some(v)
 end
 
@@ -272,6 +274,8 @@ function _scanloop(t::Tracker)
             kind = (kind === :command || k === :command) ? :command : (kind === :full || k === :full) ? :full : :poll
         end
         Base.invokelatest(t.isactive) || continue
+        # If a debugger has just stopped the program, tabs that waited for it can load now.
+        Base.invokelatest(t.sync, kind) && (kind = :command)
         # Reading values while a command changes them is unsafe. A timed scan is skipped,
         # as the command's own scan follows; any other scan waits for the REPL.
         kind === :poll && !t.isidle() && continue

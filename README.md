@@ -148,6 +148,20 @@ had typed `x = …` in the REPL.
 
 `variable_explorer(readonly = true)` turns editing off.
 
+### Debugging with Infiltrator.jl
+
+When a program stops at an `@infiltrate` of
+[Infiltrator.jl](https://github.com/JuliaDebug/Infiltrator.jl), the list switches to the
+variables you can use there: the function's locals, what you define at the `infil>` prompt,
+and the safehouse. It updates after every command. **Main** and **Locals** above the list
+switch between the two, and tabs of local variables are marked *local*.
+
+After `@continue`, the list goes back to `Main`, or shows the new values if the program stops
+again, also in the tabs that are open. If you picked **Main**, it stays there.
+
+Cells of local arrays and tables can be edited, which changes the array the program is using.
+Local variables that hold a single value can't, because Infiltrator can't change them either.
+
 ### Copying and exporting
 
 - **Copy** puts a whole value on the clipboard. Vectors, matrices and tables are copied

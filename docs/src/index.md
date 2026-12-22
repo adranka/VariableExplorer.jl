@@ -36,6 +36,10 @@ Press Ctrl+W to close a tab.
 An array with keys has **Array** and **Table** buttons on its tab to switch between its two
 views.
 
+When a program stops at an `@infiltrate` of
+[Infiltrator.jl](https://github.com/JuliaDebug/Infiltrator.jl), the list shows the local
+variables there. **Main** and **Locals** above the list switch between the two.
+
 `close_variable_explorer()` closes the window and stops tracking. Running
 `variable_explorer()` again brings the window back if you closed it.
 `variable_explorer(browser = true)` opens the explorer in your web browser instead of a

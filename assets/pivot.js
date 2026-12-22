@@ -44,9 +44,9 @@ const PIVOT_GROUPS = [
 // The layouts chosen so far, so that a pivot table opens again as it was closed.
 const pivotLayouts = new Map();
 
-function openPivot(name, path, title) {
-  const key = tabKey(name, path) + '\u0000pivot';
-  if (!tabs.has(key)) tabs.set(key, new Tab(key, name, path, `${title} pivot`, { path, title }));
+function openPivot(ref, path, title) {
+  const key = tabKey(ref, path) + '\u0000pivot';
+  if (!tabs.has(key)) tabs.set(key, new Tab(key, ref, path, `${title} pivot`, { path, title }));
   activateTab(key);
 }
 
@@ -68,7 +68,7 @@ class PivotPane {
 
   // The columns of the table, which may have changed since the last time.
   async loadFields() {
-    const d = await request('describe', { name: this.tab.name, path: this.source.path });
+    const d = await request('describe', { ...this.tab.ref, path: this.source.path });
     if (d.kind !== 'table') throw new Error(`${this.source.title} is no longer a table.`);
     const before = JSON.stringify(this.fields);
     this.fields = d.columns;
@@ -364,7 +364,7 @@ class PivotPane {
       const { col, group, width } = filter;
       let res;
       try {
-        res = await request('pivot_items', { name: this.tab.name, path: this.source.path, field: { col, group, width }, search: search.value });
+        res = await request('pivot_items', { ...this.tab.ref, path: this.source.path, field: { col, group, width }, search: search.value });
       } catch (err) {
         more.textContent = err.message;
         return;

@@ -1,0 +1,82 @@
+# Showing the local variables where a debugger has stopped the program, such as at an
+# `@infiltrate` of Infiltrator.jl.
+#
+# The locals are a second scope beside the module that the explorer shows. They get a server
+# of their own, with its own tracker, cache and undo list, which shares the window
+# connections of the main one. Messages about them carry `"scope": "locals"`.
+
+"""
+A place where a debugger waits for input. `mod` holds the variables that can be used there;
+`shown(name, value)` says which of them to list, and `idle()` whether it is waiting rather than
+running a command.
+"""
+mutable struct DebugSession
+    const title::String
+    const mod::Module
+    const shown::Any
+    const idle::Any
+end
+
+# An extension sets this to a function that returns the current `DebugSession`, or `nothing`.
+const DEBUG_HOOK = Ref{Any}(nothing)
+
+function debug_session()
+    hook = DEBUG_HOOK[]
+    hook === nothing && return nothing
+    return try
+        Base.invokelatest(hook)::Union{Nothing,DebugSession}
+    catch err
+        @debug "VariableExplorer: can't find the debugger's variables" exception = (err, catch_backtrace())
+        nothing
+    end
+end
+
+"Whether values can be read safely: the REPL waits for input, or a debugger does."
+function julia_idle()
+    repl_idle() && return true
+    s = debug_session()
+    return s !== nothing && Base.invokelatest(s.idle)::Bool
+end
+
+"An extension calls this after each command in a debugger, and when the program goes on."
+function debugger_ran(; ended::Bool = false)
+    ex = EXPLORER[]
+    ex === nothing || request_scan(ex.tracker, ended ? :poll : :command)
+    return
+end
+
+function locals_message(child)
+    return Dict{String,Any}("type" => "locals", "title" => child.session.title, "vars" => snapshot(child.tracker))
+end
+
+"""
+Make `srv.locals` match the debugger's state, and tell the windows. Returns `true` if the
+program has just stopped somewhere.
+"""
+function sync_locals!(srv, kind::Symbol = :poll)
+    @lock srv.synclock begin
+        s = debug_session()
+        old = srv.locals
+        if s === nothing
+            old === nothing && return false
+            srv.locals, srv.localsversion = nothing, old.tracker.nextversion
+            broadcast_message(srv, Dict{String,Any}("type" => "locals_end"))
+            return false
+        end
+        Base.invokelatest(s.idle)::Bool || return false
+        if old !== nothing && old.session === s
+            Base.invokelatest(scan!, old.tracker; full = kind !== :poll, command = kind === :command)
+            return false
+        end
+        tracker = Tracker(s.mod; shown = s.shown, isidle = srv.tracker.isidle)
+        # So that no version of a variable is used again at the next stop.
+        tracker.nextversion = old === nothing ? srv.localsversion : old.tracker.nextversion
+        child = ExplorerServer(srv.http, srv.port, srv.token, tracker, srv.clients, srv.lock, Dict{String,Any}(), srv.readonly, CellEdit[])
+        child.session = s
+        Base.invokelatest(scan!, tracker; full = true)
+        tracker.onchange = (a, c, r, cmd) -> on_tracker_change(child, a, c, r, cmd)
+        srv.locals = child
+        broadcast_message(srv, locals_message(child))
+        return true
+    end
+end

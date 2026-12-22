@@ -20,11 +20,13 @@ UUIDs = "cf7118a7-6976-5b1a-9a39-7adc72f591a4"
 AxisKeys = "94b1ba4f-4ee9-5380-92f1-94cde586c3c5"
 DistributedArrays = "aaf54ef3-cdf8-58ed-94cc-d582ad619b94"
 GPUArraysCore = "46192b85-c4d5-4398-a991-12ede77f4527"
+Infiltrator = "5903a43b-9cc3-4c30-8d17-598619ec4e9b"
 
 [extensions]
 AxisKeysExt = "AxisKeys"
 DistributedArraysExt = "DistributedArrays"
 GPUArraysCoreExt = "GPUArraysCore"
+InfiltratorExt = "Infiltrator"
 
 [compat]
 AxisKeys = "0.2.17"
@@ -33,6 +35,7 @@ DistributedArrays = "0.6.9"
 Electron = "7.0.0"
 GPUArraysCore = "0.2"
 HTTP = "2.17.2"
+Infiltrator = "1.9.11"
 JLArrays = "0.5"
 JSON = "1.14.0"
 LinearAlgebra = "1.11.0"
@@ -47,8 +50,9 @@ julia = "1.12"
 [extras]
 AxisKeys = "94b1ba4f-4ee9-5380-92f1-94cde586c3c5"
 DistributedArrays = "aaf54ef3-cdf8-58ed-94cc-d582ad619b94"
+Infiltrator = "5903a43b-9cc3-4c30-8d17-598619ec4e9b"
 JLArrays = "27aeb0d3-9eb9-45fb-866b-73c2ecf80fcb"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["AxisKeys", "DistributedArrays", "JLArrays", "Test"]
+test = ["AxisKeys", "DistributedArrays", "Infiltrator", "JLArrays", "Test"]
