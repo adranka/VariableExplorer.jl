@@ -26,6 +26,12 @@ const STATIC_FILES = Dict(
     "/vendor/ag-grid-community.min.js" => ("vendor/ag-grid-community.min.js", "text/javascript; charset=utf-8"),
 )
 
+"A loaded file, kept because JLD2 made up types for some of its variables: name => value."
+struct StandIns
+    file::String
+    vars::Dict{Symbol,Any}
+end
+
 mutable struct ExplorerServer
     http::Any
     port::Int
@@ -41,10 +47,11 @@ mutable struct ExplorerServer
     localsversion::Int           # the next version number for those variables
     session::Any                 # the `DebugSession` whose variables this is for, or `nothing`
     saved::Union{Nothing,Tuple{String,String}}  # guarded by `lock`: id and path of a file to download
+    standins::Vector{StandIns}   # guarded by `lock`
 end
 
 ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo) =
-    ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo, ReentrantLock(), nothing, 1, nothing, nothing)
+    ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo, ReentrantLock(), nothing, 1, nothing, nothing, StandIns[])
 
 const PROTOCOL_VERSION = 1
 
@@ -72,6 +79,8 @@ function stop_server(srv::ExplorerServer)
     end
     saved = @lock srv.lock (was = srv.saved; srv.saved = nothing; was)
     saved === nothing || _discard(saved[2])
+    standins = @lock srv.lock (was = copy(srv.standins); empty!(srv.standins); was)
+    foreach(s -> _discard(s.file), standins)
     return
 end
 
@@ -126,10 +135,10 @@ function handle_stream(srv::ExplorerServer, stream)
     elseif path == "/data"
         _token_ok(srv, get(query, "token", nothing)) || return _respond(stream, 403, "Forbidden")
         serve_data(srv, stream, query)
-    elseif path in ("/save", "/saved", "/load")
+    elseif path in ("/save", "/saved", "/load", "/fix")
         _token_ok(srv, get(query, "token", nothing)) || return _respond(stream, 403, "Forbidden")
         req.method == (path == "/saved" ? "GET" : "POST") || return _respond(stream, 405, "Method not allowed")
-        serve = path == "/save" ? serve_save : path == "/saved" ? serve_saved : serve_load
+        serve = path == "/save" ? serve_save : path == "/saved" ? serve_saved : path == "/fix" ? serve_fix : serve_load
         # Loaded values can have types defined after the server started.
         Base.invokelatest(serve, srv, stream, query)
     elseif haskey(STATIC_FILES, path)
@@ -182,6 +191,7 @@ function on_tracker_change(srv::ExplorerServer, added, changed, removed, command
         "command" => command,
         "scope" => srv.session === nothing ? "" : "locals",
     ))
+    prune_standins!(srv) && broadcast_message(srv, standins_message(srv))
     return
 end
 
@@ -193,6 +203,7 @@ function hello_message(srv::ExplorerServer)
         "julia" => string(VERSION),
         "readonly" => srv.readonly,
         "vars" => snapshot(srv.tracker),
+        "standins" => standin_names(srv),
         "locals" => (child = srv.locals; child === nothing ? nothing : locals_message(child)),
     )
 end

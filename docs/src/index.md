@@ -128,7 +128,9 @@ too; a group in the file becomes a dictionary.
 - Packages that define the types of the variables, such as DataFrames, are loaded with the file
   if the current environment has them. You still need `using DataFrames` to work with them.
 - JLD2 makes up a type, shown as `Reconstruct@…`, for a value whose own type it can't find. Add
-  the missing package, or define the type, and load the file again.
+  the missing package, or define the type, and click **Fix types**, which appears beside
+  **Load…**. It reads only those variables from the file again, so changes made inside them are
+  lost. Variables that you have set to something else stay as they are.
 - GPU and distributed arrays are saved as an ordinary `Array`.
 - Load only files you trust.
 - `variable_explorer(readonly = true)` turns loading off.

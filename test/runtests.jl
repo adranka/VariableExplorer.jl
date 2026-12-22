@@ -1425,6 +1425,46 @@ end
         a = Dict(r.vars)[:a]
         @test !VE._isrebuilt(a) && string(typeof(a)) == "SavedTypesA.T" && isequal(a.x, [1, missing])
         @test isempty(VE.read_jld2(file).packages)         # loaded already
+        @test [first(v) for v in VE.read_jld2(file, ["nested"]).vars] == [:nested]
+
+        # Variables with made-up types are fixed once their types can be found.
+        nested = Dict(r.vars)[:nested]
+        @test VE._isrebuilt(nested) && VE._isrebuilt(Dict(:k => (1, nested))) && !VE._isrebuilt(Any[1, "a", [missing], a])
+        m = Module(:FixTest)
+        t = VE.Tracker(m; isidle = () -> true)
+        srv = VE.start_server(t)
+        t.onchange = (a, c, r, cmd) -> VE.on_tracker_change(srv, a, c, r, cmd)
+        try
+            load() = VE.load_variables!(srv, cp(file, joinpath(mktempdir(), "upload.jld2")); replace = true, keep = true)
+            @test load()["rebuilt"] == ["nested"] && VE.hello_message(srv)["standins"] == ["nested"]
+            kept = only(srv.standins).file
+            @test isfile(kept)
+            r = VE.fix_variables!(srv)
+            @test isempty(r["fixed"]) && r["left"] == ["nested"] && r["missing_packages"] == ["SavedTypesB"]
+            # Set to something else: it is left alone, and the file isn't needed any more.
+            Core.eval(m, :(nested = 5))
+            VE.scan!(t)
+            @test isempty(srv.standins) && !ispath(kept)
+            @test isempty(VE.fix_variables!(srv)["fixed"]) && Core.eval(m, :nested) == 5
+            # The package is added.
+            load()
+            kept = only(srv.standins).file
+            Core.eval(m, :(a = 7))
+            mkpath(joinpath(pkgs, "SavedTypesB", "src"))
+            write(joinpath(pkgs, "SavedTypesB", "src", "SavedTypesB.jl"), "module SavedTypesB\nmutable struct T; x::Any; end\nend")
+            res = HTTP.post("http://127.0.0.1:$(srv.port)/fix?token=wrong"; status_exception = false)
+            @test res.status == 403
+            srv.readonly = true
+            @test HTTP.post("http://127.0.0.1:$(srv.port)/fix?token=$(srv.token)"; status_exception = false).status == 403
+            srv.readonly = false
+            res = HTTP.post("http://127.0.0.1:$(srv.port)/fix?token=$(srv.token)")
+            r = JSON.parse(String(res.body))
+            @test r["fixed"] == ["nested"] && isempty(r["left"]) && r["packages"] == ["SavedTypesB"]
+            @test string(typeof(Core.eval(m, :nested)[1])) == "SavedTypesB.T" && Core.eval(m, :a) == 7
+            @test isempty(srv.standins) && !ispath(kept)
+        finally
+            VE.stop_server(srv)
+        end
     finally
         filter!(!=(pkgs), LOAD_PATH)
     end

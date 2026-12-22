@@ -59,6 +59,7 @@ function handleMessage(msg) {
       READONLY = !!msg.readonly;
       document.getElementById('load').hidden = READONLY;
       setVariables('', msg.module, msg.vars);
+      setStandins(msg.standins);
       if (msg.locals) startLocals(msg.locals);
       else endLocals(0);
       break;
@@ -67,6 +68,9 @@ function handleMessage(msg) {
       break;
     case 'locals_end':
       endLocals();
+      break;
+    case 'standins':
+      setStandins(msg.names);
       break;
     case 'update':
       applyUpdate(msg);
@@ -1634,14 +1638,45 @@ async function loadVariables(file) {
     const lines = [`Loaded ${countVariables(res.loaded.length)} from ${file.name}`];
     if (res.skipped.length) lines.push(`Not loaded:\n${skippedText(res.skipped)}`);
     if (res.packages.length) lines.push(`Also loaded the packages of their types: ${listNames(res.packages)}`);
-    if (res.missing_packages.length) lines.push(`Types are missing from packages that can't be loaded: ${listNames(res.missing_packages)}. Add them to this environment, then load the file again.`);
-    else if (res.rebuilt.length) lines.push(`Types not defined in Julia: ${listNames(res.rebuilt)}. Define them, then load the file again.`);
+    if (res.missing_packages.length) lines.push(`Types are missing from packages that can't be loaded: ${listNames(res.missing_packages)}. Add them to this environment, then click Fix types.`);
+    else if (res.rebuilt.length) lines.push(`Types not defined in Julia: ${listNames(res.rebuilt)}. Define them, then click Fix types.`);
     toast(lines.join('\n'), lines.length > 1);
   } catch (err) {
     toast(err.message, true);
   } finally {
     clearTimeout(timer);
     button.disabled = !!shownScope;
+  }
+}
+
+// Variables from a file whose types weren't defined, so that JLD2 made some up.
+let standins = [];
+
+function setStandins(names) {
+  standins = names;
+  const button = document.getElementById('fix');
+  button.hidden = READONLY || !names.length;
+  button.title = `Read these variables from their file again, now that their types are defined: ${listNames(names)}`;
+}
+
+async function fixTypes() {
+  if (!await confirmDialog('Read these variables from their file again? Changes made inside them since are lost.', listNames(standins), 'Fix types')) return;
+  const button = document.getElementById('fix');
+  const timer = setTimeout(() => toast('Fixing types…'), 300);
+  button.disabled = true;
+  try {
+    const res = await postFile('/fix', {});
+    const lines = [];
+    if (res.fixed.length) lines.push(`Fixed ${listNames(res.fixed)}`);
+    if (res.left.length) lines.push(`Types still not defined: ${listNames(res.left)}`);
+    if (res.missing_packages.length) lines.push(`Packages that can't be loaded: ${listNames(res.missing_packages)}`);
+    if (res.skipped.length) lines.push(skippedText(res.skipped));
+    toast(lines.join('\n') || 'Nothing to fix', !!(res.left.length || res.skipped.length));
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    clearTimeout(timer);
+    button.disabled = false;
   }
 }
 
@@ -1660,6 +1695,7 @@ function confirmDialog(question, detail, action) {
   const input = document.getElementById('loadfile');
   document.getElementById('save').addEventListener('click', () => saveVariables());
   document.getElementById('load').addEventListener('click', () => input.click());
+  document.getElementById('fix').addEventListener('click', fixTypes);
   input.addEventListener('change', () => {
     const file = input.files[0];
     input.value = '';   // so that the same file can be picked again

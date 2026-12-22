@@ -61,26 +61,27 @@ end
 jld2_names(file::AbstractString) = JLD2.jldopen(io -> collect(String, keys(io)), file, "r")
 
 """
-    read_jld2(file) -> (; vars, skipped, packages, missing_packages)
+    read_jld2(file, only = nothing) -> (; vars, skipped, packages, missing_packages)
 
-The variables in a JLD2 file, as name => value. A group in the file becomes a dictionary.
+The variables in a JLD2 file, as name => value: all, or those named in `only`. A group in the
+file becomes a dictionary.
 
 JLD2 finds the types of the values only in packages that are loaded. So the packages of this
 environment that the file needs are loaded first: `packages` has their names, and
 `missing_packages` those of others that couldn't be.
 """
-function read_jld2(file::AbstractString)
-    result, needed = _read_jld2(file)
+function read_jld2(file::AbstractString, only = nothing)
+    result, needed = _read_jld2(file, only)
     packages, missing_packages = String[], String[]
     for name in needed
         push!(_load_package(name) ? packages : missing_packages, name)
     end
     # The packages' methods are visible only in the latest world.
-    isempty(packages) || (result = first(Base.invokelatest(_read_jld2, file)))
+    isempty(packages) || (result = first(Base.invokelatest(_read_jld2, file, only)))
     return (; result..., packages, missing_packages)
 end
 
-function _read_jld2(file)
+function _read_jld2(file, only)
     vars = Pair{Symbol,Any}[]
     skipped = Dict{String,Any}[]
     needed = Set{String}()
@@ -93,6 +94,7 @@ function _read_jld2(file)
     _quietly() do
         JLD2.jldopen(file, "r"; typemap) do io
             for name in keys(io)
+                only === nothing || name in only || continue
                 try
                     push!(vars, Symbol(name) => _ungroup(io[name]))
                 catch err
@@ -122,8 +124,37 @@ end
 _ungroup(@nospecialize(x)) = x
 _ungroup(g::JLD2.Group) = Dict{String,Any}(k => _ungroup(g[k]) for k in keys(g))
 
-# JLD2 makes up a type for a value whose own type isn't defined.
-_isrebuilt(@nospecialize(x)) = occursin("JLD2.Reconstructed", string(typeof(x)))
+"Whether JLD2 made up a type for `x`, or a value inside it, as its own type isn't defined."
+function _isrebuilt(@nospecialize(x))
+    left = Any[x]
+    seen = Base.IdSet{Any}()
+    types = IdDict{Any,Bool}()
+    while !isempty(left)
+        v = pop!(left)
+        T = typeof(v)
+        get!(() -> occursin("JLD2.Reconstructed", string(T)), types, T) && return true
+        _isleaf(T) && continue
+        if ismutable(v)
+            v in seen && continue
+            push!(seen, v)
+        end
+        if v isa Union{Array,GenericMemory}
+            _isleaf(eltype(v)) && continue
+            for i in eachindex(v)
+                isassigned(v, i) && push!(left, v[i])
+            end
+        else
+            for i in 1:nfields(v)
+                isdefined(v, i) && push!(left, getfield(v, i))
+            end
+        end
+    end
+    return false
+end
+
+# Types of values that have no other value inside whose type could be made up.
+_isleaf(@nospecialize(T)) = T isa Union ? all(_isleaf, Base.uniontypes(T)) :
+    isbitstype(T) || T <: Union{AbstractString,Symbol,Number,Module,Type,Function}
 
 """
     assign_variables!(mod, vars) -> (; loaded, skipped)
@@ -153,6 +184,7 @@ end
 #   POST /load?replace=…        loads the file that is the body of the request. If that would
 #                               replace variables, it is refused with their names unless
 #                               `replace` is 1.
+#   POST /fix                   reads the variables that have made-up types again
 
 _respond_json(stream, status, data) = _respond(stream, status, _json(data); contenttype = "application/json")
 
@@ -244,7 +276,7 @@ function serve_load(srv::ExplorerServer, stream, query)
             file = joinpath(dir, "upload.jld2")
             open(io -> _copy(stream, io), file, "w")
             _require_idle(srv)
-            load_variables!(srv, file; replace = get(query, "replace", "") == "1")
+            load_variables!(srv, file; replace = get(query, "replace", "") == "1", keep = true)
         end
         haskey(reply, "existing") && (status = 409)
     catch err
@@ -255,9 +287,10 @@ end
 
 """
 Load the variables of a JLD2 file. Unless `replace`, nothing is loaded if some exist already:
-the reply then has their names, as `existing`.
+the reply then has their names, as `existing`. With `keep`, the file is moved to a folder of its
+own if some variables have made-up types, for `fix_variables!`.
 """
-function load_variables!(srv::ExplorerServer, file; replace::Bool = false)
+function load_variables!(srv::ExplorerServer, file; replace::Bool = false, keep::Bool = false)
     mod = srv.tracker.mod
     names = try
         jld2_names(file)
@@ -275,7 +308,79 @@ function load_variables!(srv::ExplorerServer, file; replace::Bool = false)
     result = assign_variables!(mod, vars)
     _rescan(srv)
     values = Dict(vars)
+    rebuilt = filter(n -> _isrebuilt(values[Symbol(n)]), result.loaded)
+    if keep && !isempty(rebuilt)
+        kept = mv(file, joinpath(mktempdir(; prefix = "VariableExplorer_"), "variables.jld2"))
+        @lock srv.lock push!(srv.standins, StandIns(kept, Dict{Symbol,Any}(Symbol(n) => values[Symbol(n)] for n in rebuilt)))
+        prune_standins!(srv)
+        broadcast_message(srv, standins_message(srv))
+    end
     return Dict{String,Any}("loaded" => result.loaded, "skipped" => [skipped; result.skipped],
         "packages" => packages, "missing_packages" => missing_packages,
-        "rebuilt" => filter(n -> _isrebuilt(values[Symbol(n)]), result.loaded))
+        "rebuilt" => rebuilt)
+end
+
+# ---------------------------------------------------------------------------
+# Variables that JLD2 made up types for
+
+standin_names(srv::ExplorerServer) = @lock srv.lock sort!(String[String(n) for s in srv.standins for n in keys(s.vars)])
+
+standins_message(srv::ExplorerServer) = Dict{String,Any}("type" => "standins", "names" => standin_names(srv))
+
+"Forget variables that have been set to something else since. Returns whether there were any."
+function prune_standins!(srv::ExplorerServer)
+    @lock srv.lock begin
+        isempty(srv.standins) && return false
+        n = sum(s -> length(s.vars), srv.standins)
+        for s in srv.standins
+            filter!(s.vars) do (name, value)
+                now = lookup(srv.tracker, String(name))
+                now !== nothing && something(now) === value
+            end
+            isempty(s.vars) && _discard(s.file)
+        end
+        filter!(s -> !isempty(s.vars), srv.standins)
+        return n != sum(s -> length(s.vars), srv.standins; init = 0)
+    end
+end
+
+function serve_fix(srv::ExplorerServer, stream, query)
+    local reply
+    try
+        srv.readonly && throw(EditError("the explorer is read-only"))
+        _require_idle(srv)
+        reply = fix_variables!(srv)
+    catch err
+        return _respond_error(stream, err)
+    end
+    return _respond_json(stream, 200, reply)
+end
+
+"""
+Read the variables that have made-up types from their files again, as their types may be defined
+now. Those for which they aren't stay as they are, and so do variables set since.
+"""
+function fix_variables!(srv::ExplorerServer)
+    prune_standins!(srv)
+    fixed, failed = String[], Dict{String,Any}[]
+    packages, missing_packages = Set{String}(), Set{String}()
+    for s in @lock(srv.lock, copy(srv.standins))
+        r = read_jld2(s.file, Set(String(n) for n in keys(s.vars)))
+        union!(packages, r.packages)
+        union!(missing_packages, r.missing_packages)
+        append!(failed, r.skipped)
+        # A command may have started, or set a variable, while the file was read.
+        _require_idle(srv)
+        prune_standins!(srv)
+        vars = filter(((n, v),) -> haskey(s.vars, n) && !Base.invokelatest(_isrebuilt, v), r.vars)
+        result = assign_variables!(srv.tracker.mod, vars)
+        append!(fixed, result.loaded)
+        append!(failed, result.skipped)
+    end
+    _rescan(srv)
+    if prune_standins!(srv) || !isempty(fixed)
+        broadcast_message(srv, standins_message(srv))
+    end
+    return Dict{String,Any}("fixed" => sort!(fixed), "left" => standin_names(srv), "skipped" => failed,
+        "packages" => sort!(collect(packages)), "missing_packages" => sort!(collect(missing_packages)))
 end
