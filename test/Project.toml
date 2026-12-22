@@ -25,3 +25,4 @@ VariableExplorer = {path = ".."}
 
 [compat]
 JLArrays = "0.5"
+REPL = "1.11"
