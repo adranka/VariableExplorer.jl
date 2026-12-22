@@ -37,7 +37,8 @@ value in that cell in its own tab, such as the vector in `v = [1, 2, [3, 4, 5]]`
 copied, exported and edited like any other.
 
 Open tabs refresh after each command, so in-place edits such as `v[1] = 99` show up too.
-Press Ctrl+W to close a tab.
+Press Ctrl+W to close a tab. Drag a tab to move it, or press Ctrl+Shift+PageUp or
+Ctrl+Shift+PageDown.
 
 ### Arrays with keys and named dimensions
 
@@ -194,7 +195,7 @@ function it is paused in, and follows as you step or continue.
 
 Drag over cells to select a block of them, as in a spreadsheet, or Shift+click or press
 Shift and an arrow key to extend it. Drag over the row numbers to select whole rows, and
-press Ctrl+A to select everything. Ctrl+C copies the selected cells, without column names.
+press Ctrl+A or click the top left corner of the grid to select everything. Ctrl+C copies the selected cells, without column names.
 
 Copy and Export are buttons on each tab, and in the right-click menu of a variable in the
 list or of an entry in a tree. Ctrl+C on a selected variable copies it, Ctrl+Shift+C
@@ -206,6 +207,25 @@ million cells are too big to copy: export them instead.
 `variable_explorer()` again brings the window back if you closed it.
 `variable_explorer(browser = true)` opens the explorer in your web browser instead of a
 window, and `variable_explorer(MyModule)` shows the variables of another module.
+
+### Saving and loading variables
+
+**Save…** above the list saves all the variables listed to a
+[JLD2](https://github.com/JuliaIO/JLD2.jl) file, also those that the filter box hides. To save
+only one, right-click it and choose **Save as JLD2…**. While a debugger has stopped the
+program, **Save…** under **Locals** saves the local variables.
+
+**Load…** sets the variables of a JLD2 file in the module shown, and asks first if that
+replaces some that exist. Files written with JLD2 itself, such as by `jldsave`, can be loaded
+too; a group in the file becomes a dictionary.
+
+- Tasks, locks, open files and pointers can't be saved, and constants can't be replaced. The
+  window lists what it left out.
+- Load the packages that define the types of your variables before you load the file. JLD2
+  makes up a type for a value whose own type isn't defined.
+- GPU and distributed arrays are saved as an ordinary `Array`.
+- Load only files you trust.
+- `variable_explorer(readonly = true)` turns loading off.
 
 ### Keeping the window responsive
 

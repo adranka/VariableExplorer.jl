@@ -31,7 +31,10 @@ A named tuple or dictionary of vectors is shown as a table if the vectors have t
 length, and as a tree otherwise.
 
 Open tabs refresh after each command, so in-place edits such as `v[1] = 99` show up too.
-Press Ctrl+W to close a tab.
+Press Ctrl+W to close a tab. Drag a tab to move it, or press Ctrl+Shift+PageUp or
+Ctrl+Shift+PageDown.
+
+Click the top left corner of a grid to select all its cells, and press Ctrl+C to copy them.
 
 An array with keys has **Array** and **Table** buttons on its tab to switch between its two
 views.
@@ -105,6 +108,25 @@ Metric, Binary and Finance round to 4 significant digits, and Commas rounds numb
 1,000 or more to 2 decimals. Only the display changes: hover over a cell to see its full
 value, which is also what sorting, filtering, editing, copying and exporting use. A
 format lasts until you close the tab.
+
+### Saving and loading variables
+
+**Save…** above the list saves all the variables listed to a
+[JLD2](https://github.com/JuliaIO/JLD2.jl) file, also those that the filter box hides. To save
+only one, right-click it and choose **Save as JLD2…**. While a debugger has stopped the
+program, **Save…** under **Locals** saves the local variables.
+
+**Load…** sets the variables of a JLD2 file in the module shown, and asks first if that
+replaces some that exist. Files written with JLD2 itself, such as by `jldsave`, can be loaded
+too; a group in the file becomes a dictionary.
+
+- Tasks, locks, open files and pointers can't be saved, and constants can't be replaced. The
+  window lists what it left out.
+- Load the packages that define the types of your variables before you load the file. JLD2
+  makes up a type for a value whose own type isn't defined.
+- GPU and distributed arrays are saved as an ordinary `Array`.
+- Load only files you trust.
+- `variable_explorer(readonly = true)` turns loading off.
 
 ### Keeping the window responsive
 

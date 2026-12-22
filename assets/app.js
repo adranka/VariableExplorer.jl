@@ -57,6 +57,7 @@ function handleMessage(msg) {
     }
     case 'hello':
       READONLY = !!msg.readonly;
+      document.getElementById('load').hidden = READONLY;
       setVariables('', msg.module, msg.vars);
       if (msg.locals) startLocals(msg.locals);
       else endLocals(0);
@@ -204,6 +205,7 @@ function initVariableList() {
         { label: 'Copy', hint: 'Ctrl+C', action: () => copyValue(t) },
         { label: 'Copy as Julia code', hint: 'Ctrl+Shift+C', action: () => copyValue(t, 'julia') },
         { label: exportLabel(e.data.tabular), action: () => exportValue(t) },
+        { label: 'Save as JLD2…', action: () => saveVariables(t.ref) },
       ]);
     },
     preventDefaultOnContextMenu: true,
@@ -231,6 +233,10 @@ function setVariables(scope, title, list) {
 function showScope(scope) {
   shownScope = scope;
   varApi.setGridOption('rowData', [...scopes[scope].vars.values()]);
+  // Loading sets variables of the module; a debugger's locals can't be set.
+  const load = document.getElementById('load');
+  load.disabled = !!scope;
+  load.title = scope ? `Go to ${scopes[''].title} to load variables` : 'Load the variables of a JLD2 file';
   updateCount();
   drawScopeSwitch();
 }
@@ -345,6 +351,74 @@ function closeTab(key) {
   document.getElementById('empty').style.display = tabs.size ? 'none' : '';
 }
 
+// Rearranging tabs: drag one along the bar, or press Ctrl+Shift+PageUp or PageDown.
+
+// Put `tab` before the tab button `next`, or last without one. `tabs` keeps the order of the bar.
+function moveTab(tab, next) {
+  const bar = document.getElementById('tabs');
+  if (next === tab.button || tab.button.nextElementSibling === next) return;
+  bar.insertBefore(tab.button, next);
+  const byButton = new Map([...tabs].map(([key, t]) => [t.button, key]));
+  const order = [...bar.children].map((b) => byButton.get(b)).map((key) => [key, tabs.get(key)]);
+  tabs.clear();
+  for (const [key, t] of order) tabs.set(key, t);
+}
+
+function startTabDrag(tab, down) {
+  if (down.button !== 0 || down.target.classList.contains('close')) return;
+  const bar = document.getElementById('tabs');
+  let x = down.clientX, timer = null;
+  // Move the tab past each neighbour whose middle the pointer has crossed.
+  const place = () => {
+    const middle = (b) => { const r = b.getBoundingClientRect(); return r.left + r.width / 2; };
+    let next = tab.button.nextElementSibling, prev = tab.button.previousElementSibling;
+    if (next && x > middle(next)) {
+      while (next && x > middle(next)) next = next.nextElementSibling;
+      moveTab(tab, next);
+    } else if (prev && x < middle(prev)) {
+      while (prev.previousElementSibling && x < middle(prev.previousElementSibling)) prev = prev.previousElementSibling;
+      moveTab(tab, prev);
+    }
+  };
+  const move = (e) => {
+    if (!(e.buttons & 1) || !tabs.has(tab.key)) { stop(); return; }   // released outside the window, or closed
+    x = e.clientX;
+    if (!timer) {
+      if (Math.abs(x - down.clientX) < 5) return;   // a click
+      activateTab(tab.key);
+      tab.button.classList.add('dragging');
+      // Scroll the bar while the pointer is at one of its ends.
+      timer = setInterval(() => {
+        const box = bar.getBoundingClientRect(), was = bar.scrollLeft;
+        bar.scrollLeft += x < box.left + 20 ? -15 : x > box.right - 20 ? 15 : 0;
+        if (bar.scrollLeft !== was) place();
+      }, 30);
+    }
+    place();
+  };
+  const stop = () => {
+    clearInterval(timer);
+    tab.button.classList.remove('dragging');
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', stop);
+    window.removeEventListener('pointercancel', stop);
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', stop);
+  window.addEventListener('pointercancel', stop);
+}
+
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.key === 'PageUp' || e.key === 'PageDown') && activeKey) {
+    e.preventDefault();
+    e.stopPropagation();
+    const tab = tabs.get(activeKey), { previousElementSibling: prev, nextElementSibling: next } = tab.button;
+    if (e.key === 'PageUp' && prev) moveTab(tab, prev);
+    if (e.key === 'PageDown' && next) moveTab(tab, next.nextElementSibling);
+    tab.button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+}, true);   // before a grid scrolls by a page
+
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w' && activeKey) {
     e.preventDefault();
@@ -402,6 +476,7 @@ class Tab {
       if (e.target.classList.contains('close')) closeTab(key);
       else activateTab(key);
     });
+    this.button.addEventListener('pointerdown', (e) => startTabDrag(this, e));
     this.button.addEventListener('auxclick', (e) => { if (e.button === 1) closeTab(key); });
     document.getElementById('tabs').append(this.button);
 
@@ -818,7 +893,7 @@ class Tab {
     const rowKeys = labeled && d.haskeys[rowDim];
     // The rows of a pivot table are known by their labels, not by a number.
     const columnDefs = pivot ? [] : [{
-      headerName: corner, headerTooltip: corner || undefined, field: '_r', colId: '_r', pinned: 'left', minWidth: 40,
+      headerName: corner, headerTooltip: corner ? `${corner} (click to select all)` : 'Select all', headerClass: 'corner', field: '_r', colId: '_r', pinned: 'left', minWidth: 40,
       width: labeled ? Math.min(260, Math.max(rowKeys ? 110 : 64, corner.length * 8 + 24)) : 64,
       valueFormatter: (p) => (p.data ? String(p.data._key ?? p.data._r) : ''),
       tooltipValueGetter: rowKeys ? (p) => (p.data ? `${p.data._key} (row ${p.data._r})` : '') : undefined,
@@ -1501,6 +1576,94 @@ async function exportValue(t) {
     toast(err.gone ? `${t.title} no longer exists` : err.message, true);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Saving to and loading from JLD2 files
+//
+// Julia writes the file to a temporary folder, and the page downloads it, as for an export.
+// A file to load is uploaded.
+
+async function postFile(address, params, body) {
+  const res = await fetch(`${address}?${new URLSearchParams({ token: TOKEN, ...params })}`, { method: 'POST', body });
+  const data = await res.json();
+  if (!res.ok && !data.existing) throw new Error(data.error);
+  return data;
+}
+
+function countVariables(n) { return `${formatCount(n)} variable${n === 1 ? '' : 's'}`; }
+
+function listNames(names) {
+  return names.slice(0, 8).join(', ') + (names.length > 8 ? ` and ${formatCount(names.length - 8)} more` : '');
+}
+
+function skippedText(skipped) {
+  const lines = skipped.slice(0, 5).map((s) => `${s.name}: ${s.reason}`);
+  if (skipped.length > 5) lines.push(`and ${formatCount(skipped.length - 5)} more`);
+  return lines.join('\n');
+}
+
+// Save one variable, given as a `ref`, or all that are listed.
+async function saveVariables(ref = { scope: shownScope }) {
+  const timer = setTimeout(() => toast('Saving…'), 300);
+  try {
+    const info = await postFile('/save', ref);
+    const q = new URLSearchParams({ token: TOKEN, id: info.id, filename: info.filename, dir: info.dir });
+    const a = el('a', { href: `/saved?${q}`, download: info.filename });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    if (info.skipped.length) toast(`The file has ${countVariables(info.saved.length)}, but not:\n${skippedText(info.skipped)}`, true);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function loadVariables(file) {
+  const button = document.getElementById('load');
+  const timer = setTimeout(() => toast(`Loading ${file.name}…`), 300);
+  button.disabled = true;
+  try {
+    let res = await postFile('/load', {}, file);
+    if (res.existing) {
+      clearTimeout(timer);
+      if (!await confirmDialog(`${file.name} has variables that exist already. Replace them?`, listNames(res.existing), 'Replace')) return;
+      res = await postFile('/load', { replace: '1' }, file);
+    }
+    const lines = [`Loaded ${countVariables(res.loaded.length)} from ${file.name}`];
+    if (res.skipped.length) lines.push(`Not loaded:\n${skippedText(res.skipped)}`);
+    if (res.rebuilt.length) lines.push(`Types not defined in Julia: ${listNames(res.rebuilt)}. Load their packages, then load the file again.`);
+    toast(lines.join('\n'), lines.length > 1);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    clearTimeout(timer);
+    button.disabled = !!shownScope;
+  }
+}
+
+function confirmDialog(question, detail, action) {
+  return new Promise((resolve) => {
+    const done = (yes) => { box.remove(); resolve(yes); };
+    const box = el('dialog', { class: 'confirm', oncancel: () => done(false) }, el('p', {}, question), el('p', { class: 'mono' }, detail),
+      el('div', {}, el('button', { onclick: () => done(false) }, 'Cancel'),
+        el('button', { class: 'primary', onclick: () => done(true) }, action)));
+    document.body.append(box);
+    box.showModal();
+  });
+}
+
+(function initFiles() {
+  const input = document.getElementById('loadfile');
+  document.getElementById('save').addEventListener('click', () => saveVariables());
+  document.getElementById('load').addEventListener('click', () => input.click());
+  input.addEventListener('change', () => {
+    const file = input.files[0];
+    input.value = '';   // so that the same file can be picked again
+    if (file) loadVariables(file);
+  });
+})();
 
 let toastTimer = null;
 function toast(text, bad = false) {

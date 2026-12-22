@@ -9,6 +9,7 @@ module VariableExplorer
 
 import Electron
 import HTTP
+import JLD2
 import JSON
 import Random
 import REPL
@@ -30,6 +31,7 @@ include("export.jl")
 include("edit.jl")
 include("tracker.jl")
 include("server.jl")
+include("jld2.jl")
 include("debug.jl")
 include("vscode.jl")
 
@@ -61,6 +63,8 @@ is called from the debug console.
 
 Cells of arrays and tables can be edited in place, and variables that hold a number,
 string, symbol, character, date or other value that can be read from text changed. With `readonly = true` nothing can be edited.
+
+**Save…** and **Load…** save the listed variables to a JLD2 file, and load those of a file.
 
 The window is an Electron window. With `browser = true`, or if Electron can't start,
 the explorer opens in your web browser instead.

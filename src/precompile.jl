@@ -71,6 +71,13 @@ function _workload(m::Module)
         write_julia(IOBuffer(), x; cols)
     end
 
+    # Saving and loading.
+    mktempdir() do dir
+        file = joinpath(dir, "workload.jld2")
+        write_jld2(file, current_variables(m))
+        read_jld2(file)
+    end
+
     version = version_of(srv.tracker, "floats")
     ask("set_cell", "floats", "row" => 1, "col" => 0, "value" => "2.5", "old" => 1.0, "version" => version)
     ask("undo", "floats")

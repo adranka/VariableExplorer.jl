@@ -13,7 +13,8 @@
 # the command tells the window to ask again.
 #
 # Copying and exporting go over plain HTTP instead (`/data`), so that a big value can be
-# streamed to a file without passing through a WebSocket message.
+# streamed to a file without passing through a WebSocket message. So do saving and loading
+# JLD2 files (see jld2.jl).
 
 const ASSETS = normpath(joinpath(@__DIR__, "..", "assets"))
 
@@ -39,10 +40,11 @@ mutable struct ExplorerServer
     locals::Union{Nothing,ExplorerServer}       # for the variables where a debugger has stopped
     localsversion::Int           # the next version number for those variables
     session::Any                 # the `DebugSession` whose variables this is for, or `nothing`
+    saved::Union{Nothing,Tuple{String,String}}  # guarded by `lock`: id and path of a file to download
 end
 
 ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo) =
-    ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo, ReentrantLock(), nothing, 1, nothing)
+    ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo, ReentrantLock(), nothing, 1, nothing, nothing)
 
 const PROTOCOL_VERSION = 1
 
@@ -68,6 +70,8 @@ function stop_server(srv::ExplorerServer)
         HTTP.forceclose(srv.http)
     catch
     end
+    saved = @lock srv.lock (was = srv.saved; srv.saved = nothing; was)
+    saved === nothing || _discard(saved[2])
     return
 end
 
@@ -122,6 +126,12 @@ function handle_stream(srv::ExplorerServer, stream)
     elseif path == "/data"
         _token_ok(srv, get(query, "token", nothing)) || return _respond(stream, 403, "Forbidden")
         serve_data(srv, stream, query)
+    elseif path in ("/save", "/saved", "/load")
+        _token_ok(srv, get(query, "token", nothing)) || return _respond(stream, 403, "Forbidden")
+        req.method == (path == "/saved" ? "GET" : "POST") || return _respond(stream, 405, "Method not allowed")
+        serve = path == "/save" ? serve_save : path == "/saved" ? serve_saved : serve_load
+        # Loaded values can have types defined after the server started.
+        Base.invokelatest(serve, srv, stream, query)
     elseif haskey(STATIC_FILES, path)
         file, ctype = STATIC_FILES[path]
         _respond(stream, 200, read(joinpath(ASSETS, file)); contenttype = ctype)
@@ -315,13 +325,19 @@ function _check_edit(srv::ExplorerServer, name, msg)
 end
 
 function _after_edit(srv::ExplorerServer, name, v)
+    _rescan(srv)
+    return Dict{String,Any}("value" => cellvalue(v), "version" => version_of(srv.tracker, name))
+end
+
+"Show the windows what they changed."
+function _rescan(srv::ExplorerServer)
     # Sorted and filtered rows may have moved.
     @lock srv.lock empty!(srv.tablecache)
     # Update the list and other tabs now, rather than at the next timed scan.
     Base.invokelatest(scan!, srv.tracker; full = true)
     # A local variable and one of the module can be the same array.
     (srv.session === nothing && srv.locals === nothing) || debugger_ran()
-    return Dict{String,Any}("value" => cellvalue(v), "version" => version_of(srv.tracker, name))
+    return
 end
 
 function _record_edit(srv::ExplorerServer, e::CellEdit)
@@ -529,12 +545,7 @@ function _serve_value(srv::ExplorerServer, stream, name, path, x, msg, mode::Str
     end
     title = string(something(get(msg, "title", nothing), name))
     filename = export_filename(title, x)
-    HTTP.setstatus(stream, 200)
-    HTTP.setheader(stream, "Content-Type" => tabular ? "text/csv; charset=utf-8" : "text/plain; charset=utf-8")
-    HTTP.setheader(stream, "Content-Disposition" => _content_disposition(filename))
-    HTTP.setheader(stream, "Cache-Control" => "no-store")
-    HTTP.setheader(stream, "X-Content-Type-Options" => "nosniff")
-    HTTP.startwrite(stream)
+    _start_download(stream, filename, tabular ? "text/csv; charset=utf-8" : "text/plain; charset=utf-8")
     # Stream the file in pieces, so a big table never sits in memory as one string.
     out = _ChunkedWriter(stream, body)
     try
@@ -544,6 +555,16 @@ function _serve_value(srv::ExplorerServer, stream, name, path, x, msg, mode::Str
         write(out, "\n<error while exporting: ", sprint(showerror, err), ">\n")
     end
     flush(out)
+    return
+end
+
+function _start_download(stream, filename, contenttype)
+    HTTP.setstatus(stream, 200)
+    HTTP.setheader(stream, "Content-Type" => contenttype)
+    HTTP.setheader(stream, "Content-Disposition" => _content_disposition(filename))
+    HTTP.setheader(stream, "Cache-Control" => "no-store")
+    HTTP.setheader(stream, "X-Content-Type-Options" => "nosniff")
+    HTTP.startwrite(stream)
     return
 end
 

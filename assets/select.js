@@ -2,7 +2,7 @@
 
 // Selecting a block of cells in a grid, as in a spreadsheet: drag, Shift+click, or
 // Shift+arrow keys. (AG Grid has this only in its paid edition.) Dragging over row numbers
-// selects whole rows. Rows are known by their position in the grid, columns by their id.
+// selects whole rows, and a click on the corner above them selects everything. Rows are known by their position in the grid, columns by their id.
 
 const MOVE_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', 'Tab'];
 
@@ -69,7 +69,16 @@ class CellSelection {
     this.set({ ...this.range, to: { row, col: col === '_r' ? this.columns()[0] : col } });
   }
 
+  // The top left corner of the grid, above the row numbers.
+  inCorner(target) { return !!target.closest('.ag-header-cell[col-id="_r"]') && !target.closest('.ag-header-cell-resize'); }
+
+  selectAll() {
+    const ids = this.columns(), last = this.api.getDisplayedRowCount() - 1;
+    if (ids.length && last >= 0) this.set({ from: { row: 0, col: ids[0] }, to: { row: last, col: ids[ids.length - 1] }, whole: true });
+  }
+
   mousedown(ev) {
+    if (this.api && ev.button === 0 && this.inCorner(ev.target)) { this.selectAll(); return; }
     const at = this.cellAt(ev);
     if (!at || !this.api || ev.target.closest('input, textarea')) return;   // or in a cell editor
     const { row, col: id } = at;
@@ -128,14 +137,15 @@ class CellSelection {
 
   keydown(e) {
     if (!this.api || this.api.isDestroyed() || this.api.getEditingCells().length) return;
-    // The page has the focus once the focused cell is scrolled out of view.
-    if (!e.target.closest('.ag-cell') && !(e.target === document.body && this.range)) return;
+    // The page has the focus once the focused cell is scrolled out of view, and the corner
+    // once it is clicked.
+    const corner = this.inCorner(e.target);
+    if (!e.target.closest('.ag-cell') && !corner && !(e.target === document.body && this.range)) return;
     const handled = () => { e.preventDefault(); e.stopPropagation(); };
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a') {
-      const ids = this.columns(), last = this.api.getDisplayedRowCount() - 1;
-      if (ids.length && last >= 0) this.set({ from: { row: 0, col: ids[0] }, to: { row: last, col: ids[ids.length - 1] }, whole: true });
+      this.selectAll();
       handled();
-    } else if (isCopyKey(e) && this.isBlock()) {
+    } else if (isCopyKey(e) && (this.isBlock() || (corner && this.box))) {
       this.copy();
       handled();
     } else if (e.shiftKey && e.key.startsWith('Arrow')) {

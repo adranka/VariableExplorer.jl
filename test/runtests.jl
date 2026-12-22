@@ -1338,6 +1338,106 @@ end
     Sys.isunix() && @test filemode(dirname(page)) & 0o077 == 0
 end
 
+@testset "saving and loading JLD2 files" begin
+    m = Module(:SaveTest)
+    shared = [1.0, 2.0]
+    Core.eval(m, quote
+        a = $shared
+        holder = Any[$shared]
+        tbl = (x = [1, 2], y = ["p", missing])
+        point = $(Point(1, 2, ["t"]))
+        gpu = $(JLArray([1, 2, 3]))
+        job = $(Task(() -> 1))
+        f(x) = x
+    end)
+    Core.eval(m, :($(Symbol("a/b")) = 1))
+    file = joinpath(mktempdir(), "x.jld2")
+    result = VE.write_jld2(file, VE.current_variables(m))
+    @test sort(result.saved) == ["a", "gpu", "holder", "point", "tbl"]
+    @test sort([s["name"] for s in result.skipped]) == ["a/b", "job"]
+    @test sort(VE.jld2_names(file)) == sort(result.saved)
+
+    (; vars, skipped) = VE.read_jld2(file)
+    d = Dict(vars)
+    @test isempty(skipped)
+    @test d[:a] == shared && d[:holder][1] === d[:a]     # still one array
+    @test isequal(d[:tbl], Core.eval(m, :tbl)) && d[:point].tags == ["t"]
+    @test d[:gpu] isa Vector{Int} && d[:gpu] == 1:3
+    @test !VE._isrebuilt(d[:point])
+
+    # Groups become dictionaries.
+    VE.JLD2.jldopen(io -> (io["g/x"] = 1; io["g/h/y"] = 2), file, "w")
+    @test VE.read_jld2(file).vars == [:g => Dict("x" => 1, "h" => Dict("y" => 2))]
+
+    # Variables are set as in the REPL: constants and declared types are respected.
+    m = Module(:LoadTest)
+    Core.eval(m, :(const c = 1; n::Int = 2; f() = 1))
+    result = VE.assign_variables!(m, [:new => shared, :c => 2, :n => 3.0, :f => 1])
+    @test result.loaded == ["new", "n"]
+    @test [s["name"] => s["reason"] for s in result.skipped] == ["c" => "it is a constant", "f" => "it is a constant"]
+    @test Core.eval(m, :new) === shared && Core.eval(m, :n) === 3
+    @test only(VE.assign_variables!(m, [:n => "text"]).skipped)["name"] == "n"
+
+    # Over HTTP.
+    m = Module(:SaveServerTest)
+    Core.eval(m, :(v = [1, 2, 3]; s = "text"))
+    t = VE.Tracker(m; isidle = () -> true)
+    srv = VE.start_server(t)
+    base = "http://127.0.0.1:$(srv.port)"
+    folder = ""
+    url(path, q...) = "$base$path?" * HTTP.escapeuri(Dict{String,String}("token" => srv.token, q...))
+    post(path, body, q...) = HTTP.post(url(path, q...), [], body; status_exception = false)
+    get(path, q...) = HTTP.get(url(path, q...); status_exception = false)
+    try
+        VE.scan!(t; full = true)
+        @test HTTP.post("$base/save?token=wrong", [], ""; status_exception = false).status == 403
+        @test HTTP.post("$base/load?token=wrong", [], ""; status_exception = false).status == 403
+        @test HTTP.get("$base/saved?token=wrong"; status_exception = false).status == 403
+        @test get("/save").status == 405 && get("/load").status == 405
+
+        r = post("/save", "")
+        info = JSON.parse(String(r.body))
+        @test r.status == 200 && sort(info["saved"]) == ["s", "v"] && isempty(info["skipped"])
+        @test info["filename"] == "variables.jld2" && info["dir"] == pwd()
+        folder = dirname(srv.saved[2])
+        @test get("/saved", "id" => "wrong").status == 404
+        r = get("/saved", "id" => info["id"], "filename" => info["filename"])
+        saved = r.body
+        @test r.status == 200 && occursin("filename=\"variables.jld2\"", HTTP.header(r, "Content-Disposition"))
+        @test timedwait(() -> !ispath(folder), 5) === :ok
+        @test get("/saved", "id" => info["id"]).status == 404          # only once
+
+        info = JSON.parse(String(post("/save", "", "name" => "v").body))
+        @test info["saved"] == ["v"] && info["filename"] == "v.jld2"
+        @test post("/save", "", "name" => "gone").status == 404
+
+        # Nothing is replaced without asking.
+        Core.eval(m, :(v[1] = 99))
+        r = post("/load", saved)
+        @test r.status == 409 && sort(JSON.parse(String(r.body))["existing"]) == ["s", "v"]
+        @test Core.eval(m, :v) == [99, 2, 3]
+        before = VE.version_of(t, "v")
+        r = post("/load", saved, "replace" => "1")
+        @test r.status == 200 && sort(JSON.parse(String(r.body))["loaded"]) == ["s", "v"]
+        @test Core.eval(m, :v) == [1, 2, 3] && VE.version_of(t, "v") > before
+
+        r = post("/load", "not a JLD2 file")
+        @test r.status == 400 && occursin("isn't a JLD2 file", String(r.body))
+
+        t.isidle = () -> false
+        @test post("/save", "").status == 503 && post("/load", saved, "replace" => "1").status == 503
+        t.isidle = () -> true
+        srv.readonly = true
+        r = post("/load", saved, "replace" => "1")
+        @test r.status == 403 && occursin("read-only", String(r.body))
+        @test post("/save", "").status == 200
+        folder = dirname(srv.saved[2])
+    finally
+        VE.stop_server(srv)
+    end
+    @test !ispath(folder)
+end
+
 @testset "REPL hook" begin
     m = Module(:HookTest)
     t = VE.Tracker(m)
