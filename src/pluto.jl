@@ -30,8 +30,10 @@ function _pluto_workspace()
     return mod isa Module ? mod : nothing
 end
 
-# Pluto captures the output of a cell while it runs, and gives `stdout` back at its end.
-pluto_busy() = _pluto_runner() !== nothing && stdout isa IOContext
+# Pluto captures the output of a cell while it runs, and gives `stdout` back at its end. Its own
+# `stdout` has the key `:is_pluto` (with the value `false`). That it is an `IOContext` isn't enough:
+# with the option `--color`, Julia's is one too if it isn't a terminal.
+pluto_busy() = _pluto_runner() !== nothing && haskey(stdout, :is_pluto)
 
 # This changes with every run, also one that makes no new variables.
 function _pluto_run()

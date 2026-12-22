@@ -151,7 +151,7 @@ No version of these is fixed anywhere, so they can change at any time.
 | `vscode_session`, `_frametitle` in `src/vscode.jl` | JuliaInterpreter.jl, found as the module of the frame's type: `leaf`, `locals`, `whereis` and `scopeof`, the field `pc` of a frame, and `name` and `value` of a variable | The same | fake |
 | `_pluto_runner`, `_pluto_workspace` in `src/pluto.jl` | Pluto: `Main.PlutoRunner` with `moduleworkspace_count`, and that cells run in modules `Main.var"workspace#1"`, `2`, … | `Main` is shown instead of the notebook | fake |
 | `_pluto_run` in `src/pluto.jl` | `PlutoRunner.cell_runtimes`, which changes with every run | The error is caught, and the list doesn't follow the notebook | fake |
-| `pluto_busy` in `src/pluto.jl` | `stdout` is an `IOContext` while a cell runs | Values are read while a cell changes them, or never | no |
+| `pluto_busy` in `src/pluto.jl` | `stdout` is an `IOContext` with the key `:is_pluto` while a cell runs | Values are read while a cell changes them | fake |
 | `typestring` in `src/viewers.jl` | The same module names, to leave them out of types | Types are shown with the module's name | fake |
 
 ## AG Grid 37.0

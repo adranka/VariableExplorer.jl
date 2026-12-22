@@ -1682,7 +1682,7 @@ end
         # A command is seen to run, and what it defines is listed.
         write(keyboard, "begin; sleep(1); extra = 4; end\n")
         @test until(() -> !idle()) && VE.debug_session() === s
-        @test until(idle) && :extra in names()
+        @test until(() -> idle() && :extra in names())
         write(keyboard, "@exfiltrate total\n")
         @test until(() -> stored(:total)) && until(idle)
         write(keyboard, "@continue\n")
@@ -1764,6 +1764,10 @@ end
         const cell_runtimes = Dict{Int,Any}()
     end))
     runner = @invokelatest Main.PlutoRunner
+    # Only the `stdout` that Pluto sets for a cell means that one runs, not the one of `--color=yes`.
+    redirect_stdout(() -> @test(!VE.pluto_busy()), IOContext(stdout, :color => true))
+    redirect_stdout(() -> @test(VE.pluto_busy() && !VE.julia_idle()), IOContext(stdout, :color => true, :is_pluto => false))
+    @test !VE.pluto_busy()
     bump(1)
     first_ws = VE.pluto_workspace()
     Core.eval(first_ws, :(x = 1; v = [1, 2]; gone = 3; struct Foo end; foo = Foo(); import Base.MathConstants: golden))
