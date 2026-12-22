@@ -1,7 +1,8 @@
 # How each value is described in the variable list and shown in a detail tab.
 #
 # Everything here is overridable per type: define a method of `viewkind`, `preview`,
-# `sizestring` or `showvariable` for your own type to change how it appears.
+# `sizestring` or `showvariable` for your own type to change how it appears. What else can be
+# overridden is in docs/src/extending.md.
 
 const MAX_PREVIEW_CHARS = 120
 const MAX_TEXT_CHARS = 5_000_000
@@ -9,6 +10,14 @@ const MAX_CELL_CHARS = 500
 const MAX_TREE_CHILDREN = 1000   # entries on one page of a tree
 const MAX_INLINE_ARRAY = 12
 const MAX_INLINE_TUPLE = 32
+
+"""
+    showas(x)
+
+The value to show in place of `x`, by default `x` itself. Add a method for a type that stands for
+an array or table but isn't one, and return one that wraps it.
+"""
+showas(@nospecialize(x)) = x
 
 """
     viewkind(x) -> Symbol
@@ -107,7 +116,7 @@ function preview(@nospecialize(x))
             summary(x)
         else
             # More than enough for the preview, even if line breaks are then collapsed.
-            _show_start(x isa AbstractArray ? hostcopy(_unlabeled(x)) : x, 4000)
+            x isa AbstractArray ? _show_short(hostcopy(_unlabeled(x))) : _show_start(x, 4000)
         end
     catch err
         "<error showing value: $(typeof(err))>"
@@ -120,6 +129,11 @@ The type, size, preview and viewer of a value, as the variable list and trees sh
 A value whose methods throw gets placeholders, so that it can't take the others down.
 """
 function listinfo(@nospecialize(x))
+    x = try
+        showas(x)
+    catch
+        x
+    end
     return Dict{String,Any}(
         "type" => _attempt(typestring, x, "?"),
         "size" => _attempt(sizestring, x, ""),
@@ -245,6 +259,8 @@ function cellvalue(@nospecialize(v))
     elseif v === nothing
         return "nothing"
     end
+    plain = plainvalue(v)
+    plain === v || return cellvalue(plain)
     s = try
         if _hastryparse(typeof(v))
             string(v)       # 2024-01-31 rather than Date("2024-01-31"), and easier to edit
@@ -276,18 +292,15 @@ _plaintype(::Type{T}) where {T} = Base.nonnothingtype(nonmissingtype(T))
 function grid_info(x::AbstractArray)
     nr = size(x, 1)
     nc = ndims(x) == 1 ? 1 : size(x, 2)
-    return Dict{String,Any}(
+    return merge!(element_info(x), Dict{String,Any}(
         "nrows" => nr,
         "ncols" => nc,
         "ndims" => ndims(x),
         "rowfirst" => isempty(axes(x, 1)) ? 1 : Int(first(axes(x, 1))),
         "colfirst" => ndims(x) == 1 ? 1 : Int(isempty(axes(x, 2)) ? 1 : first(axes(x, 2))),
-        "numeric" => isnumericcolumn(eltype(x)),
-        "float" => isfloatcolumn(eltype(x)),
-        "eltype" => sprint(show, eltype(x); context = :compact => true),
         "dims" => collect(Int, size(x)),
         "firsts" => [isempty(ax) ? 1 : Int(first(ax)) for ax in axes(x)],
-    )
+    ))
 end
 
 """
@@ -308,6 +321,7 @@ end
 "Rows `r0:r1-1` and columns `c0:c1-1` (counted from 0) of a vector or matrix."
 function grid_slice(x::AbstractArray, r0::Integer, r1::Integer, c0::Integer, c1::Integer)
     ndims(x) <= 2 || throw(ArgumentError("pick a slice of a $(ndims(x))-dimensional array first"))
+    x = unitless(x)
     nr = size(x, 1)
     nc = ndims(x) == 1 ? 1 : size(x, 2)
     r0, r1 = clamp(r0, 0, nr), clamp(r1, 0, nr)
@@ -359,13 +373,10 @@ function table_info(cols)
     nrows = isempty(names) ? 0 : length(Tables.getcolumn(cols, first(names)))
     columns = map(names) do n
         col = Tables.getcolumn(cols, n)
-        Dict{String,Any}(
+        merge!(element_info(col), Dict{String,Any}(
             "name" => string(n),
-            "eltype" => sprint(show, eltype(col); context = :compact => true),
-            "numeric" => isnumericcolumn(eltype(col)),
-            "float" => isfloatcolumn(eltype(col)),
             "time" => _holds(eltype(col), Union{Date,DateTime}),
-        )
+        ))
     end
     return Dict{String,Any}("nrows" => nrows, "ncols" => length(names), "columns" => columns)
 end
@@ -381,7 +392,7 @@ function table_slice(cols, r0::Integer, r1::Integer, c0::Integer, c1::Integer; r
     nr = rows !== nothing ? length(rows) : nc == 0 ? 0 : length(Tables.getcolumn(cols, first(names)))
     r0, r1 = clamp(r0, 0, nr), clamp(r1, 0, nr)
     c0, c1 = clamp(c0, 0, nc), clamp(c1, 0, nc)
-    columns = [Tables.getcolumn(cols, names[j]) for j in c0+1:c1]
+    columns = [unitless(Tables.getcolumn(cols, names[j])) for j in c0+1:c1]
     # The cells of remote columns, read in one go.
     blocks = map(columns) do col
         isremote(col) || return nothing
@@ -485,6 +496,7 @@ _element_at(x, idx...) = isremote(x) ? something(readcell(x, idx...)) : x[idx...
 "Follow `path` from `x` to the value it names. `pivot` makes pivot tables, or finds them in a cache."
 function resolve_path(@nospecialize(x), path; pivot = pivot_step)
     for step in path
+        x = showas(x)
         if haskey(step, "f")
             x = getfield(x, Int(step["f"]))
         elseif haskey(step, "i")
@@ -518,7 +530,7 @@ function resolve_path(@nospecialize(x), path; pivot = pivot_step)
             throw(ArgumentError("unknown path step $step"))
         end
     end
-    return x
+    return showas(x)
 end
 
 # ---------------------------------------------------------------------------
@@ -547,16 +559,16 @@ function describe(@nospecialize(x); tablecache = nothing, from::Integer = 0)
         d["text"] = s
         d["truncated"] = truncated
     elseif kind === :grid
-        merge!(d, grid_info(x), label_info(x))
+        merge!(d, grid_info(x), label_info(x), view_info(x))
     elseif kind === :table
         cols = tablecache === nothing ? tablecolumns(x) : tablecache(x)
         merge!(d, table_info(cols))
         d["namedtuple"] = x isa NamedTuple   # its cells are written `t.col[i]`
         x isa PivotTable && foreach(merge!, d["columns"], x.info)
-        if x isa ArrayTable
+        if x isa DerivedTable
             a = x.array
             # To find the element that a row stands for.
-            merge!(d, Dict{String,Any}("labeled" => true, "type" => typestring(a), "size" => sizestring(a),
+            merge!(d, view_info(a), Dict{String,Any}("labeled" => x isa ArrayTable, "type" => typestring(a), "size" => sizestring(a),
                 "dims" => collect(Int, size(a)), "firsts" => grid_info(a)["firsts"]))
         end
     elseif kind === :tree

@@ -33,14 +33,15 @@ end
 
 # Only a table that keeps its own columns can be edited: the columns of a vector of rows
 # are copies, so an edit to them would be lost, as are those of a pivot table. The table of
-# an array with keys is read-only too: its grid can be edited.
-_columnar(@nospecialize(x)) = !(x isa Union{AbstractVector,PivotOutput,ArrayTable}) && (x isa NamedTuple || Tables.columnaccess(x))
+# an array with keys, or of its stored values, is read-only too: its grid can be edited.
+_columnar(@nospecialize(x)) = !(x isa Union{AbstractVector,PivotOutput,DerivedTable}) && (x isa NamedTuple || Tables.columnaccess(x))
 
 # The window can't show bytes that aren't valid text, so saving would replace them.
 _lossytext(@nospecialize(x)) = x isa AbstractString && !isvalid(x)
 
-"The text an editor starts with for a scalar variable."
-edit_text(@nospecialize(x)) = x isa AbstractString ? String(x) : x isa SCALAR_TYPES ? repr(x) : string(x)
+"The text an editor starts with for a scalar variable: without its unit, if it has one."
+edit_text(@nospecialize(x)) = (u = _columnunit(typeof(x))) !== nothing ? repr(u.strip(x)) :
+    x isa AbstractString ? String(x) : x isa SCALAR_TYPES ? repr(x) : string(x)
 
 # ---------------------------------------------------------------------------
 # Parsing what was typed
@@ -143,8 +144,30 @@ Set the cell at position `row` (counted from 1, in the original order) and colum
 """
 function set_cell!(@nospecialize(x), row::Integer, col::Integer, text::AbstractString)
     a, idx = _cell_location(x, row, col)
-    _store!(a, parse_value(_edittype(a, idx), text), idx)
+    _store!(a, _parse_element(a, idx, text), idx)
     return something(readcell(a, idx...))
+end
+
+function _parse_element(a, idx, text)
+    values = choices(a)
+    values === nothing || return _pick(values, text, eltype(a))
+    u = _columnunit(eltype(a))
+    return u === nothing ? parse_value(_edittype(a, idx), text) : _parse_with_unit(u, eltype(a), text)
+end
+
+function _pick(values, text, T)
+    t = strip(text)
+    for v in values
+        _celltext(v) in (text, t) && return v
+    end
+    t == "missing" && Missing <: T && return missing
+    throw(EditError("`$t` isn't one of the values that this column can have"))
+end
+
+# The unit may be typed too.
+function _parse_with_unit(u, T, text)
+    n = parse_value(Union{u.number,typeintersect(T, Union{Missing,Nothing})}, chopsuffix(strip(text), u.label))
+    return n === missing || n === nothing ? n : u.attach(n)
 end
 
 # The type to read a new value as. A cell of a column that can hold any value keeps its type
@@ -169,7 +192,7 @@ function check_shown(@nospecialize(x), row::Integer, col::Integer, shown)
     v = something(cell)
     _lossytext(v) && throw(EditError("this text holds bytes that aren't valid UTF-8, so it can't be edited here"))
     # `==` because JavaScript has one number type: 1.0 comes back as 1.
-    cellvalue(v) == shown || throw(EditError(_CELL_CHANGED))
+    shownvalue(a, v) == shown || throw(EditError(_CELL_CHANGED))
     return
 end
 
@@ -254,8 +277,11 @@ fits it, and otherwise takes the type of what was typed, as `x = 2.5` would.
 function set_variable!(mod::Module, name::AbstractString, @nospecialize(x), text::AbstractString)
     sym = Symbol(name)
     isconst(mod, sym) && throw(EditError("`$name` is a constant"))
+    unit = _columnunit(typeof(x))
     v = if x isa AbstractString
         String(text)
+    elseif unit !== nothing
+        _parse_with_unit(unit, typeof(x), text)
     elseif x isa Union{Symbol,AbstractChar} || !(x isa SCALAR_TYPES)
         parse_value(typeof(x), text)
     elseif x isa Number

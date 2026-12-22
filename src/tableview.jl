@@ -15,19 +15,23 @@ function table_rows(cols, sortspec, filterspec)
     isempty(sortspec) && isempty(filterspec) && return nothing
     names = collect(Tables.columnnames(cols))
     nr = isempty(names) ? 0 : length(Tables.getcolumn(cols, first(names)))
+    _check_columns(cols)
     rows = collect(1:nr)
     for f in filterspec
-        col = hostcopy(Tables.getcolumn(cols, names[_specindex(f, length(names))]))
+        col = hostcopy(unitless(Tables.getcolumn(cols, names[_specindex(f, length(names))])))
         rows = _filter_rows(col, rows, _predicate(f["model"]))
     end
     # Julia's default sort is stable, so sorting by the last key first and the first
     # key last gives a lexicographic sort.
     for s in Iterators.reverse(sortspec)
-        col = hostcopy(Tables.getcolumn(cols, names[_specindex(s, length(names))]))
+        col = hostcopy(unitless(Tables.getcolumn(cols, names[_specindex(s, length(names))])))
         rows = _sort_rows(col, rows, get(s, "desc", false) === true)
     end
     return rows
 end
+
+# Even a list of the rows of a table in a file can be too big for the memory.
+_check_columns(cols) = foreach(n -> check_disk(Tables.getcolumn(cols, n)), Tables.columnnames(cols))
 
 function _specindex(spec, ncols)
     j = Int(spec["col"]) + 1

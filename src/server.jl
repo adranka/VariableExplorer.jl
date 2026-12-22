@@ -254,8 +254,14 @@ function _scoped(srv::ExplorerServer, msg)
 end
 
 # Rebinding a debugger's copy of a local variable wouldn't change the program's own.
+# Nor can a variable be set to a new value of what is only shown in its place (see `showas`).
 _editable(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && editable(srv.tracker.mod, name, path, x) &&
-    (srv.session === nothing || viewkind(x) !== :text)
+    (viewkind(x) !== :text || (srv.session === nothing && _showsitself(srv, name)))
+
+function _showsitself(srv::ExplorerServer, name)
+    found = lookup(srv.tracker, name)
+    return found !== nothing && showas(something(found)) === something(found)
+end
 
 function handle_message(srv::ExplorerServer, raw)
     msg = try
@@ -335,9 +341,9 @@ function _check_edit(srv::ExplorerServer, name, msg)
     return
 end
 
-function _after_edit(srv::ExplorerServer, name, v)
+function _after_edit(srv::ExplorerServer, name, value)
     _rescan(srv)
-    return Dict{String,Any}("value" => cellvalue(v), "version" => version_of(srv.tracker, name))
+    return Dict{String,Any}("value" => value, "version" => version_of(srv.tracker, name))
 end
 
 "Show the windows what they changed."
@@ -374,8 +380,9 @@ function _undo!(srv::ExplorerServer, name::String, tab::String)
     found === nothing && throw(VariableGone(name))
     root = something(found)
     objectid(root) == e.root || throw(EditError("can't undo: `$name` was replaced after the edit"))
-    v = undo_cell!(resolve_path(root, e.path), e)
-    reply = _after_edit(srv, name, v)
+    x = resolve_path(root, e.path)
+    v = undo_cell!(x, e)
+    reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, e.row, e.col)), v))
     # Where the edit was, so that the window can show it.
     merge!(reply, Dict{String,Any}("path" => e.path, "row" => e.row, "col" => e.col, "undo" => _undo_count(srv, name, tab)))
     return reply
@@ -436,9 +443,13 @@ function dispatch(srv::ExplorerServer, type::String, msg)
             names = Tables.columnnames(cols)
             0 <= col < length(names) || throw(ArgumentError("no column $col"))
             rows = _view_rows(srv, name, path, x, cols, msg)
-            return column_summary(Tables.getcolumn(cols, collect(names)[col+1]), rows)
+            d = column_summary(Tables.getcolumn(cols, collect(names)[col+1]), rows)
+            x isa StoredTable && (d["pattern"] = stored_pattern(x.array))
+            return d
         elseif viewkind(x) === :grid && ndims(x) <= 2
-            return column_summary(ndims(x) == 2 ? view(x, :, axes(x, 2)[col+1]) : vec(x))
+            d = column_summary(ndims(x) == 2 ? view(x, :, axes(x, 2)[col+1]) : vec(x))
+            d["pattern"] = stored_pattern(x)
+            return d
         end
         throw(ArgumentError("`$name` is not shown as a grid"))
     elseif type == "pivot_items"
@@ -466,7 +477,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         v = set_cell!(x, row, col, string(msg["value"]))
         tab = JSON.json(get(msg, "tab", path))
         _record_edit(srv, CellEdit(name, tab, root, path, row, col, old, v))
-        reply = _after_edit(srv, name, v)
+        reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, row, col)), v))
         reply["undo"] = _undo_count(srv, name, tab)
         return reply
     elseif type == "undo"
@@ -479,7 +490,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         _editable(srv, name, path, x) && isempty(path) && viewkind(x) === :text ||
             throw(EditError("`$name` can't be edited here"))
         v = set_variable!(srv.tracker.mod, name, x, string(msg["value"]))
-        return _after_edit(srv, name, v)
+        return _after_edit(srv, name, cellvalue(v))
     end
     throw(ArgumentError("unknown message type `$type`"))
 end

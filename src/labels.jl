@@ -97,7 +97,7 @@ function Tables.columns(t::ArrayTable)
     end
     push!(names, _uniquename(:value, names))
     keycolumns = [KeyColumn(hostcopy(something(l.keys[d], axes(x, d))), prod(size(x)[1:d-1]), length(x)) for d in 1:ndims(x)]
-    return ColumnTable(names, AbstractVector[keycolumns..., vec(l.data)])
+    return ColumnTable(names, AbstractVector[keycolumns..., isondisk(l.data) ? FlatColumn(l.data) : vec(l.data)])
 end
 
 function _uniquename(name::Symbol, taken)
@@ -108,6 +108,3 @@ function _uniquename(name::Symbol, taken)
     end
     return new
 end
-
-"`x` as a table, or `x` itself if it has no names or keys (any more)."
-tableview(@nospecialize(x)) = x isa AbstractArray && axislabels(x) !== nothing ? ArrayTable(x) : x

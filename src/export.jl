@@ -195,7 +195,7 @@ function write_julia(io::IO, @nospecialize(x); rows = nothing, cols = nothing)
     io = IOContext(io, :limit => false)
     x isa AbstractArray && axislabels(x) === nothing && (x = hostcopy(x))
     istable = viewkind(x) === :table
-    if !istable || (rows === nothing && !(x isa ArrayTable))
+    if !istable || (rows === nothing && !(x isa DerivedTable))
         code = sprint(showcode, x; context = io)
         if !istable || parses_as_julia(code)
             write(io, code)
@@ -209,13 +209,13 @@ function write_julia(io::IO, @nospecialize(x); rows = nothing, cols = nothing)
         nt = _column_tuple(cols === nothing ? tablecolumns(x) : cols, rows)
         T = typeof(x)
         if x isa Union{NamedTuple,AbstractDict}
-            show(io, nt)
+            _show_columns(io, nt)
         elseif isdefined(Main, nameof(T)) && getglobal(Main, nameof(T)) === T.name.wrapper
             print(io, nameof(T), '(')
-            show(io, nt)
+            _show_columns(io, nt)
             print(io, ')')
         else
-            show(io, nt)
+            _show_columns(io, nt)
         end
     end
     return
@@ -227,6 +227,20 @@ end
 Print Julia code that rebuilds `x`. Add a method for a type whose `show` doesn't.
 """
 showcode(io::IO, @nospecialize(x)) = show(io, x)
+
+# As `show` prints a named tuple, but with the code of each column.
+function _show_columns(io::IO, nt::NamedTuple)
+    isempty(nt) && return show(io, nt)
+    print(io, '(')
+    for (k, (name, col)) in enumerate(pairs(nt))
+        k > 1 && print(io, ", ")
+        Base.show_sym(io, name)
+        print(io, " = ")
+        showcode(io, col)
+    end
+    print(io, length(nt) == 1 ? ",)" : ")")
+    return
+end
 
 function _column_tuple(cols, rows)
     names = Tuple(Symbol.(Tables.columnnames(cols)))

@@ -1,8 +1,8 @@
-# Arrays whose elements live elsewhere: on a GPU, or in other processes.
+# Arrays whose elements live elsewhere: on a GPU, in other processes, or in a file.
 #
 # Reading these one element at a time is very slow, or an error, so everything that reads
 # elements goes through `hostread`, which copies a whole block to an ordinary `Array`. The
-# extensions in `ext` mark the array types of GPUArraysCore and DistributedArrays.
+# extensions in `ext` mark the array types of GPUArraysCore, DistributedArrays, DiskArrays and HDF5.
 
 """
     isremote(x) -> Bool
@@ -47,8 +47,62 @@ function hostread(x::Union{Adjoint,Transpose}, r::AbstractUnitRange, c::Abstract
     return x isa Adjoint ? conj(block) : block
 end
 
-"`x` itself, or a copy as an `Array` if it is remote."
-hostcopy(x::AbstractArray) = isremote(x) ? hostread(x, axes(x)...) : x
+"`x` itself, or a copy as an `Array` if it is remote. Too big an array in a file is an error."
+hostcopy(x::AbstractArray) = isremote(x) ? (check_disk(x); hostread(x, axes(x)...)) : x
+
+"""
+    isondisk(x) -> Bool
+
+Whether the remote array `x` is read from a file, and so can be bigger than the memory. Rows are
+read as you scroll, but what needs the whole of an array, such as sorting or a summary, is
+refused above 256 MiB.
+"""
+isondisk(@nospecialize(x)) = false
+isondisk(x::AbstractArray) = (p = parent(x); p !== x && isondisk(p))
+
+const MAX_DISK_BYTES = 256 * 2^20
+
+function check_disk(x::AbstractArray)
+    isondisk(x) || return
+    bytes = length(x) * maximum(T -> isbitstype(T) ? sizeof(T) : 16, Base.uniontypes(eltype(x)); init = 1)
+    bytes > MAX_DISK_BYTES && throw(ArgumentError(
+        "this needs all of an array in a file ($(Base.format_bytes(bytes))), which is too big to read. Read a part of it into a variable first, such as `part = x[1:1000, :]`."))
+    return
+end
+
+"The elements of an array in a file, in memory order, as a column of a table."
+struct FlatColumn{T,A<:AbstractArray{T}} <: AbstractVector{T}
+    array::A
+end
+Base.parent(c::FlatColumn) = c.array
+Base.size(c::FlatColumn) = (length(c.array),)
+Base.getindex(c::FlatColumn, i::Int) = only(hostread(c, i:i))
+
+function hostread(c::FlatColumn{T}, range::AbstractUnitRange) where {T}
+    out = T[]
+    isempty(range) || _read_flat!(out, c.array, Int(first(range)), Int(last(range)), ndims(c.array), ())
+    return out
+end
+
+# Read the elements `lo:hi` of the first `n` dimensions, at `rest` in the others. Only the
+# first and last block along dimension `n` can be needed in part.
+function _read_flat!(out, x, lo, hi, n, rest)
+    if n == 1
+        append!(out, hostread(x, axes(x, 1)[lo:hi], rest...))
+        return
+    end
+    block = prod(size(x)[1:n-1])
+    at(k) = (i = axes(x, n)[k]; i:i)
+    a, b = fld1(lo, block), fld1(hi, block)
+    if a == b
+        _read_flat!(out, x, lo - (a - 1) * block, hi - (a - 1) * block, n - 1, (at(a), rest...))
+        return
+    end
+    _read_flat!(out, x, lo - (a - 1) * block, block, n - 1, (at(a), rest...))
+    b > a + 1 && append!(out, hostread(x, axes(x)[1:n-1]..., axes(x, n)[a+1:b-1], rest...))
+    _read_flat!(out, x, 1, hi - (b - 1) * block, n - 1, (at(b), rest...))
+    return
+end
 
 "The element of `x` at `idx` as `Some(value)`, or `nothing` if it is `#undef`."
 function readcell(x::AbstractArray, idx...)

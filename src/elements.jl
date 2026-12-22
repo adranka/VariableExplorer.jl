@@ -1,0 +1,98 @@
+# How the elements of an array or column are shown and edited, for element types that wrap a
+# simpler value: a category, or a number with a unit.
+
+"""
+    plainvalue(v)
+
+The value whose text stands for `v` in a cell, by default `v` itself. Add a method for a type
+that wraps a simpler value and prints more than that.
+"""
+plainvalue(@nospecialize(v)) = v
+
+"""
+    choices(a::AbstractArray) -> Union{Nothing,AbstractVector}
+
+The values that the elements of `a` can have, in order, or `nothing` if there is no such list.
+A cell is then edited by picking one of them.
+"""
+choices(a::AbstractArray) = (p = parent(a); p === a ? nothing : choices(p))
+
+"""
+    columnunit(::Type{T}) -> Union{Nothing,NamedTuple}
+
+For a type `T` of numbers that all have the same unit, which is then shown once, above the
+column: `(; label, number, strip, attach)`.
+
+- `label`: the text of the unit;
+- `number`: the type of the number without its unit;
+- `strip(v)`: the number of the value `v`;
+- `attach(n)`: the value for the number `n`.
+"""
+columnunit(::Type) = nothing
+
+"The `columnunit` of the values of a column with element type `T`, apart from missing ones."
+function _columnunit(T::Type)
+    P = _plaintype(T)
+    return P !== Union{} && isconcretetype(P) ? columnunit(P) : nothing
+end
+
+"The numbers of `parent` without their unit."
+struct UnitlessArray{T,N,A<:AbstractArray,F} <: AbstractArray{T,N}
+    parent::A
+    strip::F
+end
+Base.parent(x::UnitlessArray) = x.parent
+Base.size(x::UnitlessArray) = size(x.parent)
+Base.axes(x::UnitlessArray) = axes(x.parent)
+Base.isassigned(x::UnitlessArray, i::Int...) = isassigned(x.parent, i...)
+Base.@propagate_inbounds function Base.getindex(x::UnitlessArray{T,N}, i::Vararg{Int,N}) where {T,N}
+    v = x.parent[i...]
+    return v === missing || v === nothing ? v : x.strip(v)
+end
+
+"`a`, without the unit if all its elements have the same."
+function unitless(a::AbstractArray{T,N}) where {T,N}
+    u = _columnunit(T)
+    u === nothing && return a
+    return UnitlessArray{Union{u.number,typeintersect(T, Union{Missing,Nothing})},N,typeof(a),typeof(u.strip)}(a, u.strip)
+end
+
+hostread(x::UnitlessArray, ranges::AbstractUnitRange...) = collect(unitless(hostread(parent(x), ranges...)))
+
+"What the window shows of the value `v` of the array `a`."
+function shownvalue(a::AbstractArray, @nospecialize(v))
+    u = v === missing || v === nothing ? nothing : _columnunit(eltype(a))
+    return cellvalue(u === nothing ? v : u.strip(v))
+end
+
+"What a tab needs to know of the elements of `a`."
+function element_info(a::AbstractArray)
+    u = _columnunit(eltype(a))
+    T = u === nothing ? eltype(a) : eltype(unitless(a))
+    d = Dict{String,Any}(
+        "eltype" => sprint(show, T; context = :compact => true) * (u === nothing ? "" : " in $(u.label)"),
+        "numeric" => isnumericcolumn(T),
+        "float" => isfloatcolumn(T),
+    )
+    u === nothing || (d["unit"] = u.label)
+    c = choices(a)
+    if c !== nothing && length(c) <= MAX_CHOICES
+        d["choices"] = String[_celltext(v) for v in c]
+        Missing <: eltype(a) && push!(d["choices"], "missing")
+    end
+    return d
+end
+
+"Longer lists of choices aren't sent to the window, where a value is then typed."
+const MAX_CHOICES = 1000
+
+"A short array as the preview shows it: `[\"a\", \"b\"]` for categories, and `[1.0, 2.0] m` with a unit."
+function _show_short(a::AbstractArray)
+    u = _columnunit(eltype(a))
+    u === nothing || return string(_show_start(collect(unitless(a)), 4000), ' ', u.label)
+    wraps(i) = isassigned(a, i) && plainvalue(a[i]) !== a[i]
+    if all(i -> isassigned(a, i), eachindex(a)) && any(wraps, eachindex(a))
+        a = [plainvalue(v) for v in a]
+    end
+    return _show_start(a, 4000)
+end

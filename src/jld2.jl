@@ -49,6 +49,7 @@ function _try_write_jld2(file, vars)
         session = JLD2.JLDWriteSession()
         for (k, (name, v)) in enumerate(vars)
             try
+                v = showas(v)
                 write(io, String(name), v isa AbstractArray ? hostcopy(v) : v, session)
             catch err
                 return k, err

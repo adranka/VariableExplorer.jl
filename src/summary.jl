@@ -7,6 +7,7 @@
 const MAX_SUMMARY_ROWS = 10_000_000
 const MAX_LINE_POINTS = 600
 const MAX_TOP_VALUES = 10
+const MAX_SUMMARY_LEVELS = 50
 
 """
     column_summary(col, rows = nothing) -> Dict
@@ -15,9 +16,14 @@ Statistics of the column `col`, and the data for its plots. `rows` are the rows 
 in order, counted from 1; by default all.
 """
 function column_summary(col::AbstractVector, rows = nothing)
-    col = hostcopy(col)
+    col = hostcopy(unitless(col))
     rows = something(rows, 1:length(col))
     d = Dict{String,Any}("rows" => length(rows))
+    levels = choices(col)
+    if levels !== nothing
+        d["levels"] = String[_truncate(_celltext(v), 100) for v in first(levels, MAX_SUMMARY_LEVELS)]
+        d["nlevels"] = length(levels)
+    end
     sample = nothing
     if length(rows) > MAX_SUMMARY_ROWS
         sample = round.(Int, range(1, length(rows); length = MAX_SUMMARY_ROWS))

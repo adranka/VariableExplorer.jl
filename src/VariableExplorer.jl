@@ -21,12 +21,19 @@ using Statistics: mean, median!, quantile, std
 
 export variable_explorer, close_variable_explorer
 
+# What other packages can add methods to, to say how their types are shown.
+public viewkind, preview, sizestring, showvariable, showcode, showas
+public plainvalue, choices, columnunit, axislabels, storedentries
+public isremote, isondisk, hostread, canstore, remotestore!
+
 include("remote.jl")
 include("viewers.jl")
+include("elements.jl")
 include("tableview.jl")
 include("summary.jl")
 include("pivot.jl")
 include("labels.jl")
+include("stored.jl")
 include("export.jl")
 include("edit.jl")
 include("tracker.jl")

@@ -14,6 +14,7 @@ makedocs(;
     ),
     pages=[
         "Home" => "index.md",
+        "Supporting your own types" => "extending.md",
     ],
 )
 

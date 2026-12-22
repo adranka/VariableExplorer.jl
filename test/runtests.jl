@@ -4,6 +4,12 @@ using Dates
 using JLArrays: JLArray, JLArrays
 import DistributedArrays
 import Infiltrator
+import CategoricalArrays
+import DiskArrays
+import HDF5
+using DimensionalData: DimensionalData, DimArray, Dim, X, Y, Ti
+using SparseArrays: nnz, sparse, sparsevec, spzeros
+using Unitful: Unitful, @u_str
 import REPL
 using AxisKeys: KeyedArray, NamedDimsArray, axiskeys, dimnames
 
@@ -786,6 +792,230 @@ end
     @test ask("slice", table, page...)["rows"][24] == ["y", 30.0, ":s", 24]
     @test length(srv.tablecache) == cached                  # not collected again
     @test ask("summary", table, "col" => 3)["max"] == 24
+end
+
+# Send messages about the variables of `m`, as the window does.
+function asker(m)
+    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    VE.scan!(srv.tracker)
+    page = ("r0" => 0, "r1" => 100, "c0" => 0, "c1" => 100)
+    ask(type, name, more...) = VE.dispatch(srv, type, Dict{String,Any}("name" => name, (type == "slice" ? page : ())..., more...))
+    edit(name, row, col, old, new) = ask("set_cell", name, "row" => row, "col" => col, "old" => old, "value" => new, "version" => VE.version_of(srv.tracker, name))
+    return srv, ask, edit
+end
+
+juliacode(x) = sprint(VE.write_julia, x)
+
+@testset "sparse arrays" begin
+    A = sparse([1, 3, 3], [2, 2, 4], [1.5, 2.5, 0.0], 100, 200)
+    entries(x) = (t = VE.tablecolumns(VE.tableview(x)); VE.table_slice(t, 0, 99, 0, 9))
+    @test entries(A) == [[1, 2, 1.5], [3, 2, 2.5], [3, 4, 0.0]]
+    @test entries(A') == entries(transpose(A)) == [[2, 1, 1.5], [2, 3, 2.5], [4, 3, 0.0]]
+    @test entries(sparse([1, 2], [1, 3], [1 + 2im, 3im])') == [[1, 1, "1 - 2im"], [3, 2, "0 - 3im"]]
+    @test entries(sparsevec([2, 9], [7, 8], 10)) == [[2, 7], [9, 8]]
+    # Against every element, with empty columns at both ends and between.
+    B = sparse([2, 4, 1, 4], [2, 2, 5, 5], 1:4, 4, 6)
+    @test entries(B) == [[i, j, B[i, j]] for j in 1:6 for i in 1:4 if B[i, j] != 0]
+    # Room for more values than are in use.
+    C = copy(B)
+    resize!(C.rowval, 9)
+    resize!(C.nzval, 9)
+    @test entries(C) == entries(B)
+
+    d = VE.describe(A)
+    @test d["kind"] == "grid" && d["tableview"] == "Stored values" && d["note"] == "3 stored (0.02%)" && d["opentable"]
+    @test !VE.describe(B)["opentable"] && VE.describe(spzeros(0, 3))["note"] == "0 stored (0.0%)"
+    @test !haskey(VE.describe([1 0; 0 1]), "tableview")
+    d = VE.describe(VE.tableview(A))
+    @test d["kind"] == "table" && d["tableview"] == "Stored values" && !d["labeled"] && d["nrows"] == 3 && d["size"] == "100×200"
+
+    p = VE.stored_pattern(sparse([1, 1, 500, 1000], [1, 2, 30, 30], ones(4), 1000, 30))
+    @test length(p["counts"]) == 100 && length(p["counts"][1]) == 30 && sum(sum, p["counts"]) == 4
+    @test p["counts"][1][1:2] == [1, 1] && p["counts"][50][30] == 1 && p["counts"][100][30] == 1
+    @test VE.stored_pattern([1 2; 3 4]) === nothing && VE.stored_pattern(sparsevec([1], [1], 3)) === nothing
+
+    m = Module(:SparseTest)
+    Core.eval(m, :(A = $A))
+    srv, ask, edit = asker(m)
+    stored = "path" => [Dict("v" => "table")]
+    @test ask("slice", "A", stored, "sort" => [Dict("col" => 2, "desc" => true)])["rows"][1] == [3, 2, 2.5]
+    @test ask("summary", "A", stored, "col" => 2)["pattern"]["nrows"] == 100 && ask("summary", "A", "col" => 0)["pattern"]["ncols"] == 200
+    # Editing the grid stores a new value.
+    @test !ask("describe", "A", stored)["editable"] && edit("A", 5, 0, 0.0, "9")["value"] == 9 && nnz(A) == 4
+    @test ask("slice", "A", stored)["rows"][1] == [5, 1, 9.0]
+    @test eval(Meta.parse(juliacode(A))) == A && startswith(sprint(VE.write_delimited, VE.tableview(A), ','), "row,column,value\n5,1,9.0\n")
+end
+
+@testset "categories" begin
+    c = CategoricalArrays.categorical(["low", "high", missing, "low"]; levels = ["low", "mid", "high"], ordered = true)
+    @test VE.preview(c) == "Union{Missing, String}[\"low\", \"high\", missing, \"low\"]"
+    @test VE.cellvalue(c[1]) == "low" && VE.describe(c)["choices"] == ["low", "mid", "high", "missing"]
+    s = VE.column_summary(c)
+    @test s["levels"] == ["low", "mid", "high"] && s["nlevels"] == 3 && s["top"][1] == Dict("value" => "low", "count" => 2)
+    @test !haskey(VE.column_summary(["a"]), "levels") && !haskey(VE.describe(["a"]), "choices")
+    many = CategoricalArrays.categorical(1:2000)
+    @test !haskey(VE.describe(many), "choices") && VE.set_cell!(many, 1, 0, "7") == 7      # typed instead
+    using_ca = Module(:UsingCategories)
+    Core.eval(using_ca, :(using CategoricalArrays))
+    back = Core.eval(using_ca, Meta.parse(juliacode(c)))
+    @test isequal(back, c) && CategoricalArrays.levels(back) == CategoricalArrays.levels(c) && CategoricalArrays.isordered(back)
+
+    m = Module(:CategoryTest)
+    Core.eval(m, :(t = (c = $c, n = [1, 2, 3, 4])))
+    srv, ask, edit = asker(m)
+    @test ask("describe", "t")["columns"][1]["choices"] == ["low", "mid", "high", "missing"]
+    by_c = "sort" => [Dict("col" => 0, "desc" => false)]
+    @test ask("slice", "t", by_c)["index"] == [1, 4, 2, 3]                 # by level, not by letter
+    @test ask("slice", "t", "filter" => [Dict("col" => 0, "model" => Dict("filterType" => "text", "type" => "equals", "filter" => "high"))])["index"] == [2]
+    @test edit("t", 1, 0, "low", "mid")["value"] == "mid" && c[1] == "mid"
+    @test edit("t", 1, 0, "mid", "missing")["value"] == "missing" && c[1] === missing
+    @test ask("undo", "t")["value"] == "mid" && c[1] == "mid"
+    @test_throws "isn't one of the values" edit("t", 1, 0, "mid", "other")
+    @test CategoricalArrays.levels(c) == ["low", "mid", "high"]
+    layout = Dict("rows" => [Dict("col" => "c")], "values" => [Dict("col" => "n", "agg" => "sum")])
+    @test ask("slice", "t", "path" => [Dict("p" => layout)])["rows"][1:2] == [["low", 4], ["mid", 1]]
+end
+
+@testset "numbers with units" begin
+    q = [1.5, 2.5, 4.0]u"m"
+    gaps = [2u"km/s", missing]
+    d = VE.describe(q)
+    @test d["unit"] == "m" && d["eltype"] == "Float64 in m" && d["numeric"] && d["float"]
+    @test VE.grid_slice(q, 0, 9, 0, 1) == [[1.5], [2.5], [4.0]] && VE.grid_slice(gaps, 0, 9, 0, 1) == [[2], ["missing"]]
+    @test VE.preview(q) == "[1.5, 2.5, 4.0] m" && VE.preview(3.5u"kg") == "3.5 kg"
+    @test VE.column_summary(q)["max"] == 4 && VE.column_summary(q)["kind"] == "number"
+    # Units that differ stay in the cells.
+    mixed = [1.0u"m", 2.0u"s"]
+    @test VE.grid_slice(mixed, 0, 9, 0, 1) == [["1.0 m"], ["2.0 s"]] && !haskey(VE.describe(mixed), "unit")
+    @test !haskey(VE.describe([1.0u"m" / u"m"]), "unit") && !haskey(VE.describe([missing]), "unit")
+    @test VE.set_cell!([20.0, 21.0]u"°C", 1, 0, "25") == 25.0u"°C"
+    using_u = Module(:UsingUnits)
+    Core.eval(using_u, :(using Unitful))
+    @test all(x -> isequal(Core.eval(using_u, Meta.parse(juliacode(x))), x), (q, gaps, [1.0 2.0]u"kg*m^2/s"))
+
+    m = Module(:UnitTest)
+    Core.eval(m, :(t = (len = $q, g = ["a", "b", "a"]); w = $(3.5u"kg")))
+    srv, ask, edit = asker(m)
+    over_2 = "filter" => [Dict("col" => 0, "model" => Dict("filterType" => "number", "type" => "greaterThan", "filter" => 2))]
+    @test ask("slice", "t", over_2, "sort" => [Dict("col" => 0, "desc" => true)])["index"] == [3, 2]
+    @test edit("t", 1, 0, 1.5, "2.25")["value"] == 2.25 && q[1] == 2.25u"m"
+    @test edit("t", 1, 0, 2.25, "7 m")["value"] == 7 && ask("undo", "t")["value"] == 2.25 && q[1] == 2.25u"m"
+    @test_throws VE.EditError edit("t", 1, 0, 2.25, "7 s")
+    layout = Dict("rows" => [Dict("col" => "g")], "values" => [Dict("col" => "len", "agg" => "sum")])
+    pivot = "path" => [Dict("p" => layout)]
+    @test ask("slice", "t", pivot)["rows"][1] == ["a", 6.25] && ask("describe", "t", pivot)["columns"][2]["name"] == "Sum of len (m)"
+    # A variable keeps its unit.
+    @test ask("describe", "w")["edittext"] == "3.5"
+    ask("set_value", "w", "value" => "4", "version" => VE.version_of(srv.tracker, "w"))
+    @test m.w === 4.0u"kg"
+end
+
+@testset "arrays of DimensionalData" begin
+    data = reshape(collect(1:24), 2, 3, 4)
+    x = DimArray(copy(data), (X([10, 20]), Dim{:city}(["a", "b", "c"]), Ti(Date(2024):Day(1):Date(2024, 1, 4))); name = :t)
+    d = VE.describe(x)
+    @test d["kind"] == "grid" && d["tableview"] == "Table" && d["dimnames"] == ["X", "city", "Ti"] && d["haskeys"] == [true, true, true]
+    @test d["dimkeys"][2:3] == [["a", "b", "c"], ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"]]
+    for (r, c) in ((1, 2), (3, 2))
+        s = VE.array_slice(x, [2, 1, 3], r, c)
+        @test VE.grid_slice(s, 0, 9, 0, 9) == VE.grid_slice(VE.array_slice(data, [2, 1, 3], r, c), 0, 9, 0, 9)
+        @test VE.slice_labels(s, 0, 2, 0, 9) == Dict("rowkeys" => r == 1 ? ["10", "20"] : ["2024-01-01", "2024-01-02"], "colkeys" => ["a", "b", "c"])
+    end
+    t = VE.tablecolumns(VE.tableview(x))
+    @test VE.Tables.columnnames(t) == [:X, :city, :Ti, :value] && VE.table_slice(t, 23, 24, 0, 4) == [[20, "c", "2024-01-04", 24]]
+    v, plain = DimArray([1, 2], Ti([5, 6])), DimArray([1 2; 3 4], (X, Y))
+    @test VE.viewkind(v) === :grid && VE.set_cell!(v, 2, 0, "9") == 9 && v[2] == 9
+    @test VE.describe(plain)["haskeys"] == [false, false] && VE.describe(plain)["dimnames"] == ["X", "Y"]
+    for a in (x[Ti = 1], v, plain)
+        back = eval(Meta.parse(juliacode(a)))
+        @test back == a && DimensionalData.lookup(back) == DimensionalData.lookup(a) && DimensionalData.name(DimensionalData.dims(back)) == DimensionalData.name(DimensionalData.dims(a))
+    end
+end
+
+@testset "arrays in files" begin
+    A, B = reshape(collect(1.0:200), 20, 10), reshape(collect(1:60), 3, 4, 5)
+    T = DiskArrays.TestTypes
+    disk(a; chunksize = size(a)) = T.AccessCountDiskArray(a; chunksize)
+    x, y = disk(A; chunksize = (5, 5)), disk(B)
+    reads(f, x) = (empty!(x.getindex_log); f(); length(x.getindex_log))
+    @test VE.isremote(x) && VE.isondisk(x) && VE.isondisk(x') && VE.isondisk(view(x, :, 2)) && !VE.isondisk(A) && !VE.isondisk(JLArray([1]))
+    # Cells are read together, not one at a time.
+    @test reads(() -> (@test VE.grid_slice(x, 5, 15, 2, 8) == VE.grid_slice(A, 5, 15, 2, 8)), x) <= 9
+    @test reads(() -> VE.listinfo(x), x) == 0
+    for (r, h) in ((x', A'), (view(x, 3:9, 2), view(A, 3:9, 2)), (PermutedDimsArray(x, (2, 1)), PermutedDimsArray(A, (2, 1))),
+                   (VE.array_slice(y, [2, 1, 3], 3, 2), VE.array_slice(B, [2, 1, 3], 3, 2)))
+        @test VE.grid_slice(r, 1, 4, 0, 3) == VE.grid_slice(h, 1, 4, 0, 3) && VE.hostcopy(r) == h
+    end
+    @test VE.column_summary(view(x, :, 2))["max"] == 40 && sprint(VE.write_delimited, x, ',') == sprint(VE.write_delimited, A, ',')
+    @test !VE.editable(Main, "x", [], x) && !VE.editable(Main, "x", [], x')
+    @test_throws "can't be changed" VE.set_cell!(x, 1, 0, "5")
+
+    # The elements as one column, though such an array can't be reshaped.
+    flat = VE.FlatColumn(y)
+    @test all(VE.hostread(flat, i:j) == vec(B)[i:j] for i in 1:60 for j in i-1:60)
+    empty!(y.getindex_log)
+    VE.hostread(flat, 2:3)
+    @test y.getindex_log == [(2:3, 1:1, 1:1)]                              # only what is needed
+    labeled = DimArray(y, (X(1:3), Y(11:14), Ti(1:5)))
+    @test VE.table_slice(VE.tablecolumns(VE.tableview(labeled)), 58, 60, 0, 4) == [[2, 14, 5, 59], [3, 14, 5, 60]]
+
+    # What would need all of a big file is refused, but not its rows.
+    huge = T.UnchunkedDiskArray(VE.KeyColumn([1.0, 2.0], 1, 10^9))
+    @test VE.table_slice((a = huge,), 0, 2, 0, 1) == [[1.0], [2.0]] && VE.grid_slice(huge, 10^8, 10^8 + 2, 0, 1) == [[1.0], [2.0]]
+    for f in (() -> VE.hostcopy(huge), () -> VE.column_summary(huge), () -> VE.table_rows((a = huge,), [Dict("col" => 0, "desc" => true)], []),
+              () -> VE.pivot_step((a = huge,), Dict("p" => Dict())))
+        @test_throws "too big to read" f()
+    end
+    file = joinpath(mktempdir(), "x.jld2")
+    result = VE.write_jld2(file, [:huge => huge, :x => x])
+    @test result.saved == ["x"] && occursin("too big", only(result.skipped)["reason"]) && last(only(VE.read_jld2(file).vars)) == A
+end
+
+@testset "HDF5 datasets" begin
+    A = reshape(collect(1.0:12), 4, 3)
+    file = joinpath(mktempdir(), "x.h5")
+    HDF5.h5open(file, "w") do h
+        h["a"], h["words"], h["n"] = A, ["x", "y"], 5
+    end
+    h = HDF5.h5open(file)
+    m = Module(:HDF5Test)
+    Core.eval(m, :(a = $(h["a"]); words = $(h["words"]); n = $(h["n"])))
+    srv, ask, edit = asker(m)
+    info = Dict(v["name"] => v for v in VE.snapshot(srv.tracker))
+    @test info["a"]["type"] == "HDF5 dataset of Float64" && info["a"]["size"] == "4×3" && info["a"]["kind"] == "grid"
+    @test info["words"]["preview"] == "[\"x\", \"y\"]" && info["n"]["preview"] == "5"
+    @test ask("slice", "a", "r0" => 1, "r1" => 3, "c0" => 1, "c1" => 3)["rows"] == [[6, 10], [7, 11]]
+    @test ask("summary", "a", "col" => 1)["mean"] == 6.5 && ask("slice", "words")["rows"] == [["x"], ["y"]]
+    # Nothing in the file, nor the variable that stands for it, can be changed.
+    @test !any(n -> ask("describe", n)["editable"], ("a", "words", "n"))
+    jld = joinpath(dirname(file), "x.jld2")
+    VE.write_jld2(jld, [:a => h["a"]])
+    @test last(only(VE.read_jld2(jld).vars)) == A
+    a = h["a"]
+    close(h)
+    @test VE.listinfo(a)["kind"] == "tree" && VE.scan!(srv.tracker; full = true) !== nothing     # not an error
+end
+
+# A type that says how it is shown, as docs/src/extending.md explains.
+struct Track
+    points::Vector{Tuple{Float64,Float64}}
+end
+struct Celsius
+    degrees::Float64
+end
+VE.showas(t::Track) = [(; x, y) for (x, y) in t.points]
+VE.columnunit(::Type{Celsius}) = (; label = "°C", number = Float64, strip = c -> c.degrees, attach = Celsius)
+
+@testset "types that say how they are shown" begin
+    t = Track([(1, 2), (3, 4)])
+    @test VE.listinfo(t)["kind"] == "table" && VE.resolve_path((1, t), [Dict("i" => 2), Dict("t" => [2, 1])]) == 3
+    @test VE.describe(VE.resolve_path(t, []))["ncols"] == 2
+    c = [Celsius(20), Celsius(21)]
+    @test VE.preview(c) == "[20.0, 21.0] °C" && VE.set_cell!(c, 1, 0, "25") == Celsius(25) == c[1]
+    for name in (:viewkind, :preview, :sizestring, :showvariable, :showcode, :showas, :plainvalue, :choices, :columnunit, :axislabels,
+                 :storedentries, :isremote, :isondisk, :hostread, :canstore, :remotestore!)
+        @test Base.ispublic(VE, name) && Base.Docs.hasdoc(VE, name)
+    end
 end
 
 @testset "column summaries" begin

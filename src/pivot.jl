@@ -69,7 +69,7 @@ _itemid(@nospecialize(v)) = ismissing(v) ? nothing : String(_celltext(v))
 function _pivot_column(@nospecialize(cols), name)
     n = Symbol(string(name))
     n in Tables.columnnames(cols) || throw(ArgumentError("the table has no column `$name`"))
-    return hostcopy(Tables.getcolumn(cols, n))
+    return hostcopy(unitless(Tables.getcolumn(cols, n)))
 end
 
 "The values of `col` in `rows`, with `nothing` as `missing`, and the narrowest type."
@@ -266,6 +266,7 @@ function _pivot_value(@nospecialize(cols), spec, rows)
     haskey(PIVOT_AGGREGATES, agg) || throw(ArgumentError("unknown calculation `$agg`"))
     title, f, needsnumbers = PIVOT_AGGREGATES[agg]
     values = _pivot_values(_pivot_column(cols, name), rows)
+    unit = agg in ("count", "distinct") ? nothing : _columnunit(eltype(Tables.getcolumn(cols, Symbol(name))))
     T = nonmissingtype(eltype(values))
     calculate = function (by)
         needsnumbers && !(T <: Union{Number,Dates.Period}) &&
@@ -277,7 +278,7 @@ function _pivot_value(@nospecialize(cols), spec, rows)
             throw(ArgumentError("can't calculate the $(lowercase(title)) of `$name`: $(sprint(showerror, err))"))
         end
     end
-    return PivotValue("$title of $name$suffix", share, calculate)
+    return PivotValue("$title of $name$(unit === nothing ? "" : " ($(unit.label))")$suffix", share, calculate)
 end
 
 _share(v, whole) = v isa Real && whole isa Real && !iszero(whole) ? v / whole : missing
@@ -536,6 +537,7 @@ end
 "The value of a path step `{\"p\": layout}` or `{\"d\": {\"spec\", \"rows\", \"columns\"}}` from the table `x`."
 function pivot_step(@nospecialize(x), step)
     cols = tablecolumns(x)
+    _check_columns(cols)
     haskey(step, "p") && return pivot_table(cols, step["p"])
     d = step["d"]
     return pivot_details(cols, d["spec"], d["rows"], d["columns"])

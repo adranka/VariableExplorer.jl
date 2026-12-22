@@ -63,6 +63,17 @@ under the headers filters: type text to match, or for a number column a value su
 Julia sorts and filters every row, not only the ones on screen. The row numbers on the
 left stay those of the original table, and the tab shows how many rows pass.
 
+### Sparse arrays, categories and units
+
+- **Sparse arrays** have **Array** and **Stored values** buttons on their tab. The second lists the
+  row, column and value of each value stored, and is what a big, mostly empty array opens with.
+  **Summary** also draws where in the matrix they are.
+- **Categories** of [CategoricalArrays.jl](https://github.com/JuliaData/CategoricalArrays.jl) sort in
+  the order of their levels, which **Summary** lists. To edit one, pick a level.
+- **Numbers with a unit** of [Unitful.jl](https://github.com/JuliaPhysics/Unitful.jl) are shown as plain
+  numbers, with the unit in the header, if a column has a single unit. They sort, filter and plot
+  as numbers. Type a new value with or without its unit. Copies and exports keep the unit.
+
 ### Statistics and quick plots
 
 Click **Summary** on the tab of a vector, matrix or table, or right-click a column and
@@ -254,43 +265,36 @@ julia --threads=auto,2
 Values are never read while a command is changing them, so tabs and rows that aren't
 loaded yet appear when the command finishes.
 
-## Changing how a type is shown
+## Supporting your own types
 
-Add methods for your own types:
+Functions such as `VariableExplorer.preview` and `VariableExplorer.viewkind` say how a type is
+shown. Add a method to change it, in the REPL or in an extension of your package:
 
 ```julia
 VariableExplorer.viewkind(x::MyType) = :table          # :text, :grid, :table or :tree
 VariableExplorer.preview(x::MyType) = "MyType with $(length(x.items)) items"
-VariableExplorer.sizestring(x::MyType) = string(length(x.items))
 VariableExplorer.showvariable(name::Symbol, x::MyType) = false   # hide it
 ```
 
-By default functions, modules and types are hidden.
+By default functions, modules and types are hidden. [Supporting your own types](https://adranka.github.io/VariableExplorer.jl/dev/extending/)
+lists all the functions, for arrays with names or units, sparse arrays, slow arrays
+and more, and shows how to set up the extension.
 
-## GPU and distributed arrays
+## GPU, distributed and disk arrays
 
-The elements of a `CuArray` or a `DArray` live on a GPU or in other processes, where
-reading them one by one is very slow. The explorer copies whole blocks instead: the rows
-on screen for a grid, and whole columns to sort, filter or summarize. It knows the arrays
-of CUDA.jl, AMDGPU.jl, Metal.jl, oneAPI.jl and DistributedArrays.jl, also inside views,
-slices and transposes. Cells of GPU arrays can be edited; those of a `DArray` can't. **Copy
-as Julia** gives code for an ordinary `Array`.
+The elements of a `CuArray` or a `DArray` live on a GPU or in other processes, and those of a
+Zarr array in a file, where reading them one by one is very slow. The explorer copies whole
+blocks instead: the rows on screen for a grid, and whole columns to sort, filter or summarize.
+This also works inside views, slices and transposes.
 
-For another array type that is slow to read by element, add:
+- **GPU:** the arrays of CUDA.jl, AMDGPU.jl, Metal.jl and oneAPI.jl. Their cells can be edited.
+- **Other processes:** those of DistributedArrays.jl, read-only.
+- **Files:** datasets of an open HDF5.jl file, and arrays that use
+  [DiskArrays.jl](https://github.com/JuliaIO/DiskArrays.jl), such as those of Zarr.jl and
+  NCDatasets.jl. They are read-only, so the window never changes a file. What needs more than
+  256 MiB of one at once, such as sorting it or saving it as JLD2, is refused.
 
-```julia
-VariableExplorer.isremote(::MyArray) = true   # read as Array(x[ranges...])
-```
-
-## Other arrays with names or keys
-
-For an array type that isn't from AxisKeys.jl, add a method that says where its names and
-keys are, with `nothing` for a dimension that has none:
-
-```julia
-VariableExplorer.axislabels(x::MyArray) =
-    (; data = parent(x), names = (:time, :city), keys = (x.times, nothing))
-```
+**Copy as Julia** gives code for an ordinary `Array`.
 
 ## How it works
 

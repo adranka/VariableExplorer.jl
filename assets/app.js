@@ -456,7 +456,8 @@ class Tab {
     this.pivot = source && new PivotPane(this, source);
     this.path = source ? this.pivot.path() : path;
     this.arrayPath = path;
-    this.asTable = false;        // whether an array with names or keys is shown as a table
+    this.asTable = false;        // whether an array is shown as a table: of its keys, or its stored values
+    this.pickedView = false;     // whether the user chose between the two
     this.otherView = {};         // the state of the view not shown, array or table
     this.colKeys = {};           // the keys of the columns on this page, by column
     this.title = title;
@@ -495,8 +496,8 @@ class Tab {
     this.pivotBtn = el('button', { title: 'Summarize this table in a pivot table', hidden: '', onclick: () => openPivot(this.ref, this.path, this.title) }, 'Pivot');
     this.undoBtn = el('button', { title: 'Undo the last cell edit in this tab (Ctrl+Z)', hidden: '', onclick: () => this.undo() }, 'Undo');
     this.editBtn = el('button', { title: 'Change the value', hidden: '', onclick: () => this.startEdit() }, 'Edit');
-    this.viewBtns = [['Array', false, 'Show as a grid, with its keys as row and column headers'], ['Table', true, 'Show as a table, with one row for each element']]
-      .map(([label, on, tip]) => el('button', { title: tip, onclick: () => this.showAsTable(on) }, label));
+    this.viewBtns = [['Array', false], ['Table', true]]
+      .map(([label, on]) => el('button', { onclick: () => { this.pickedView = true; this.showAsTable(on); } }, label));
     this.viewSwitch = el('span', { class: 'switch', role: 'group', 'aria-label': 'Show as', hidden: '' }, ...this.viewBtns);
     const copyBtn = el('button', { title: 'Copy all of it to the clipboard', onclick: () => copyValue(this.target()) }, 'Copy');
     const juliaBtn = el('button', { title: 'Copy Julia code that rebuilds it, to paste into the REPL', onclick: () => copyValue(this.target(), 'julia') }, 'Copy as Julia');
@@ -515,7 +516,8 @@ class Tab {
     return [...this.path, { s: [...pos], r: r + 1, c: c + 1 }];
   }
 
-  // Show an array with names or keys as a grid, or as a table with a row for each element.
+  // Show an array with names or keys as a grid, or as a table with a row for each element;
+  // a sparse one as a grid, or as a table with a row for each value it stores.
   // Each keeps its own place: the slice of one, the sorting and filters of the other.
   showAsTable(on) {
     if (on === this.asTable) return;
@@ -574,7 +576,9 @@ class Tab {
       if (this.pivot) await this.pivot.loadFields();
       const d = await request('describe', { ...this.ref, path: this.path, from: this.pageStart(this.path) });
       this.setGone(false);
-      if (this.asTable && !d.labeled) this.showAsTable(false);   // the variable is something else now
+      if (this.asTable && !d.tableview) this.showAsTable(false);   // the variable is something else now
+      // A big array of zeros starts with the values that aren't.
+      else if (d.opentable && !this.asTable && !this.pickedView && !this.desc) this.showAsTable(true);
       // Not what was asked for last, if the user switched views meanwhile.
       else if (asTable === this.asTable) this.render(d);
     } catch (err) {
@@ -607,11 +611,17 @@ class Tab {
     }
     this.desc = d;
     this.typeEl.textContent = d.type;
-    this.sizeEl.textContent = d.size;
+    this.sizeEl.textContent = [d.size, d.note, d.kind === 'grid' && d.unit && `in ${d.unit}`].filter(Boolean).join(' · ');
     this.exportBtn.textContent = exportLabel(isGridKind(d.kind));
     this.editBtn.hidden = !(d.editable && d.kind === 'text');
     this.undoBtn.hidden = !d.undo;
-    this.viewSwitch.hidden = !d.labeled;
+    this.viewSwitch.hidden = !d.tableview;
+    if (d.tableview) {
+      const stored = d.tableview !== 'Table';
+      this.viewBtns[1].textContent = d.tableview;
+      this.viewBtns[0].title = stored ? 'Show as a grid, with its zeros' : 'Show as a grid, with its keys as row and column headers';
+      this.viewBtns[1].title = stored ? 'Show as a table, with one row for each value that is stored' : 'Show as a table, with one row for each element';
+    }
     this.viewBtns.forEach((b, k) => b.setAttribute('aria-pressed', String(this.asTable === (k === 1))));
     // The totals among its rows would count twice in a summary of a pivot table.
     this.summaryBtn.hidden = !isGridKind(d.kind) || !d.ncols || !!this.pivot;
@@ -620,7 +630,7 @@ class Tab {
     if (this.summary && !this.findSummaryColumn(d)) this.summary = null;
     const sameShape = prev && prev.kind === d.kind && (d.kind === 'grid' || d.kind === 'table') &&
       prev.nrows === d.nrows && prev.ncols === d.ncols &&
-      ['dims', 'dimnames', 'haskeys', 'dimkeys'].every((k) => JSON.stringify(prev[k]) === JSON.stringify(d[k])) &&
+      ['dims', 'dimnames', 'haskeys', 'dimkeys', 'unit', 'choices'].every((k) => JSON.stringify(prev[k]) === JSON.stringify(d[k])) &&
       JSON.stringify(prev.columns) === JSON.stringify(d.columns) && prev.rowfirst === d.rowfirst && prev.colfirst === d.colfirst;
     if (sameShape && this.gridApi && !this.gridApi.isDestroyed()) {
       this.gridApi.refreshInfiniteCache();
@@ -789,12 +799,18 @@ class Tab {
     const d = this.desc;
     const j = colIndex.get(e.column.getColId());
     if (j == null || !e.data) return null;
-    if (this.asTable) {
+    if (this.asTable && d.labeled) {
       // The element of the array: its rows are in memory order.
       if (j !== d.columns.length - 1) return null;
       let left = e.data._r - 1;
       const at = d.dims.map((n) => { const p = left % n; left = (left - p) / n; return p + 1; });
       return { path: [...this.arrayPath, { a: at }], title: `${this.title}[${at.map((p, k) => p + d.firsts[k] - 1).join(', ')}]` };
+    }
+    if (this.asTable) {
+      // A stored value: its row has its index.
+      if (j !== d.columns.length - 1) return null;
+      const at = d.dims.map((n, k) => e.data['c' + k]);
+      return { path: [...this.arrayPath, { a: at }], title: `${this.title}[${at.join(', ')}]` };
     }
     if (isTable) {
       const row = e.data._r;
@@ -934,14 +950,16 @@ class Tab {
       const col = isTable ? d.columns[j] : null;
       const numeric = isTable ? col.numeric && !col.label : d.numeric;
       const isFloat = isTable ? col.float : d.float;
+      const choices = (isTable ? col : d).choices;
       const colId = isTable ? 'col:' + col.name : 'c' + j;
       colIndex.set(colId, j);
       if (isFloat) floatCols.add(colId);
       const def = {
         editable: d.editable && !READONLY ? (p) => !!p.data && !(typeof p.value === 'string' && p.value.endsWith('…')) : false,
-        cellEditor: 'agTextCellEditor',
+        cellEditor: choices ? 'agSelectCellEditor' : 'agTextCellEditor',
+        cellEditorParams: choices ? { values: choices } : undefined,
         cellDataType: false,
-        headerName: pivot ? col.heads[col.heads.length - 1] : isTable ? col.name : String(d.colfirst + j),
+        headerName: pivot ? col.heads[col.heads.length - 1] : isTable ? col.name + (col.unit ? ` (${col.unit})` : '') : String(d.colfirst + j),
         headerValueGetter: labeled ? () => colKeys[j] ?? String(d.colfirst + j) : undefined,
         headerTooltip: isTable ? `${col.name} :: ${col.eltype}` : `column ${d.colfirst + j} :: ${d.eltype}`,
         headerTooltipValueGetter: labeled ? () => `${colKeys[j] == null ? '' : `${colKeys[j]}, `}column ${d.colfirst + j} :: ${d.eltype}` : undefined,
@@ -996,6 +1014,7 @@ class Tab {
           })
           .catch((err) => {
             if (err.busy) toast('Julia is running a command. These rows load when it finishes.');
+            else if (!err.gone && err.message !== 'not connected' && err.message !== 'disconnected') toast(err.message, true);
             params.failCallback();
           });
       },
@@ -1134,6 +1153,7 @@ class Tab {
     if (!this.panel || !this.panel.isConnected) {
       this.panel = el('aside', { class: 'summary', 'aria-label': 'Column summary' });
       this.gridRow.append(this.panel);
+      this.panel.append(el('p', { class: 'muted' }, 'Calculating…'));
       this.drawSummary();
     }
     this.loadSummary();
@@ -1193,6 +1213,8 @@ class Tab {
     stat('75%', 'q3');
     stat('Maximum', 'max', col.float);
     this.panel.append(table);
+    if (r.pattern) this.panel.append(el('h3', {}, 'Stored values of the whole matrix'), patternChart(r.pattern));
+    if (r.levels) this.panel.append(el('p', {}, `${formatCount(r.nlevels)} levels, in order: ${r.levels.join(', ')}${r.nlevels > r.levels.length ? ', …' : ''}`));
 
     if (r.histogram) {
       const label = (e) => (r.kind === 'number' ? num(e, col.float) : e.replace('T00:00:00', ''));
@@ -1456,6 +1478,29 @@ function lineChart(points, rows, num, unit) {
   });
   f.svg.append(cross, dot, hit);
   return f.svg;
+}
+
+// Where a sparse matrix has values: a cell for each block of rows and columns, darker for more.
+function patternChart({ counts, nrows, ncols }) {
+  const h = counts.length, w = counts[0].length;
+  const most = Math.max(1, ...counts.map((r) => Math.max(...r)));
+  const width = CHART.width, height = Math.max(40, Math.min(width * 1.2, width * nrows / ncols));
+  const svg = svgEl('svg', { class: 'pattern', viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': `Where the values of a ${nrows} by ${ncols} matrix are` });
+  const frame = svgEl('rect', { class: 'hit frame', x: 0.5, y: 0.5, width: width - 1, height: height - 1 });
+  svg.append(frame);
+  counts.forEach((r, i) => r.forEach((c, j) => {
+    if (c) svg.append(svgEl('rect', { class: 'mark', 'pointer-events': 'none', x: j * width / w, y: i * height / h, width: Math.max(1.5, width / w), height: Math.max(1.5, height / h), opacity: 0.35 + 0.65 * Math.sqrt(c / most) }));
+  }));
+  // The first and last row or column of block `k` of `m`, as Julia divided `n` of them.
+  const span = (k, m, n) => { const a = Math.ceil(k * n / m) + 1, b = Math.ceil((k + 1) * n / m); return a === b ? formatCount(a) : `${formatCount(a)}–${formatCount(b)}`; };
+  frame.addEventListener('pointermove', (e) => {
+    const box = svg.getBoundingClientRect();
+    const i = Math.max(0, Math.min(h - 1, Math.floor((e.clientY - box.top) / box.height * h)));
+    const j = Math.max(0, Math.min(w - 1, Math.floor((e.clientX - box.left) / box.width * w)));
+    showChartTip(e, `${formatCount(counts[i][j])} stored`, `rows ${span(i, h, nrows)}, columns ${span(j, w, ncols)}`);
+  });
+  frame.addEventListener('pointerleave', hideChartTip);
+  return svg;
 }
 
 function barChart(r) {
