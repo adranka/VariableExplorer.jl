@@ -25,4 +25,5 @@ VariableExplorer = {path = ".."}
 
 [compat]
 DimensionalData = "0.30.3"
+Base64 = "1.11"
 JLArrays = "0.5"
