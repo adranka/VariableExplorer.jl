@@ -1952,6 +1952,7 @@ async function loadVariables(file) {
     if (res.packages.length) lines.push(`Also loaded the packages of their types: ${listNames(res.packages)}`);
     if (res.missing_packages.length) lines.push(`Types are missing from packages that can't be loaded: ${listNames(res.missing_packages)}. Add them to this environment, then click Fix types.`);
     else if (res.rebuilt.length) lines.push(`Types not defined in Julia: ${listNames(res.rebuilt)}. Define them, then click Fix types.`);
+    lines.push(...res.hints);
     toast(lines.join('\n'), lines.length > 1);
   } catch (err) {
     toast(err.message, true);
@@ -1983,7 +1984,8 @@ async function fixTypes() {
     if (res.left.length) lines.push(`Types still not defined: ${listNames(res.left)}`);
     if (res.missing_packages.length) lines.push(`Packages that can't be loaded: ${listNames(res.missing_packages)}`);
     if (res.skipped.length) lines.push(skippedText(res.skipped));
-    toast(lines.join('\n') || 'Nothing to fix', !!(res.left.length || res.skipped.length));
+    lines.push(...res.hints);
+    toast(lines.join('\n') || 'Nothing to fix', !!(res.left.length || res.skipped.length || res.hints.length));
   } catch (err) {
     toast(err.message, true);
   } finally {

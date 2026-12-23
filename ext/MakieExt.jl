@@ -11,6 +11,10 @@ using Makie.FreeTypeAbstraction: FREE_FONT_LIBRARY, FTFont, FreeType, LIBRARY_LO
 # that screen again. Without it, Makie makes a new one.
 VariableExplorer.afterload!(scene::Makie.Scene) = (empty!(scene.current_screens); nothing)
 
+# A figure doesn't say which backend it was made with, and any will do, so which to load is up to the user.
+VariableExplorer.loadhint(::Makie.Scene) =
+    ismissing(Makie.current_backend()) ? "load a backend of Makie, for example with `using CairoMakie`" : nothing
+
 # A font holds a pointer to what FreeType made of its file, which is null too, and drawing text with
 # that crashes Julia. The font also has the contents of the file, so FreeType can read them again.
 function VariableExplorer.afterload!(font::FTFont)

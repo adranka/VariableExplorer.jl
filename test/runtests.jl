@@ -1918,6 +1918,18 @@ end
     list, same = only(VE.read_jld2(file).vars)[2]["k"]
     @test list[1] === same && isempty(same.screens) && same.calls == [2] && length(drawn.screens) == 2
 
+    # A value can say what is needed to display it.
+    VE.loadhint(d::Drawn) = isempty(d.screens) ? "do this" : nothing
+    @test VE._loadhints([:b => [same], :a => (1, same), :c => drawn, :d => 1]) == ["To display a and b, do this."]
+    m = Module(:HintTest)
+    srv = VE.start_server(VE.Tracker(m; isidle = () -> true))
+    try
+        @test VE.load_variables!(srv, file)["hints"] == ["To display x, do this."]
+        @test VE.fix_variables!(srv)["hints"] == []
+    finally
+        VE.stop_server(srv)
+    end
+
     # Groups become dictionaries.
     VE.JLD2.jldopen(io -> (io["g/x"] = 1; io["g/h/y"] = 2), file, "w")
     @test VE.read_jld2(file).vars == [:g => Dict("x" => 1, "h" => Dict("y" => 2))]

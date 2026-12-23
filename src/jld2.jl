@@ -200,6 +200,28 @@ afterload!(@nospecialize(v)) = nothing
 
 _afterload_all!(@nospecialize(x)) = (_anyinside(v -> (afterload!(v); false), x); nothing)
 
+"""
+    loadhint(v) -> Union{Nothing,String}
+
+What is still needed to display the value `v` of a loaded file, to follow "To display `v`, ", or
+`nothing`. The extensions in `ext` add methods.
+"""
+loadhint(@nospecialize(v)) = nothing
+
+"The hints for variables, given as name => value, or for values inside them: a sentence for each hint."
+function _loadhints(vars)
+    names = Dict{String,Vector{String}}()
+    for (name, x) in vars
+        _anyinside(x) do v
+            hint = loadhint(v)
+            hint === nothing && return false
+            push!(get!(Vector{String}, names, hint), String(name))
+            return true
+        end
+    end
+    return sort!(["To display $(join(sort!(n), ", ", " and ")), $hint." for (hint, n) in names])
+end
+
 "Whether `f` is `true` for `x` or a value inside it. It stops at the first one."
 function _anyinside(f, @nospecialize(x))
     left = Any[x]
@@ -395,7 +417,8 @@ function load_variables!(srv::ExplorerServer, file; replace::Bool = false, keep:
     end
     return Dict{String,Any}("loaded" => result.loaded, "skipped" => [skipped; result.skipped],
         "packages" => packages, "missing_packages" => missing_packages,
-        "rebuilt" => rebuilt)
+        "rebuilt" => rebuilt,
+        "hints" => Base.invokelatest(_loadhints, [Symbol(n) => values[Symbol(n)] for n in result.loaded]))
 end
 
 # ---------------------------------------------------------------------------
@@ -440,7 +463,7 @@ now. Those for which they aren't stay as they are, and so do variables set since
 """
 function fix_variables!(srv::ExplorerServer)
     prune_standins!(srv)
-    fixed, failed = String[], Dict{String,Any}[]
+    fixed, failed, hints = String[], Dict{String,Any}[], String[]
     packages, missing_packages = Set{String}(), Set{String}()
     for s in @lock(srv.lock, copy(srv.standins))
         r = read_jld2(s.file, Set(String(n) for n in keys(s.vars)))
@@ -453,12 +476,13 @@ function fix_variables!(srv::ExplorerServer)
         vars = filter(((n, v),) -> haskey(s.vars, n) && !Base.invokelatest(_isrebuilt, v), r.vars)
         result = Base.invokelatest(assign_variables!, srv.tracker.mod, vars)
         append!(fixed, result.loaded)
+        append!(hints, Base.invokelatest(_loadhints, filter(((n, _),) -> String(n) in result.loaded, vars)))
         append!(failed, result.skipped)
     end
     _rescan(srv)
     if prune_standins!(srv) || !isempty(fixed)
         broadcast_message(srv, standins_message(srv))
     end
-    return Dict{String,Any}("fixed" => sort!(fixed), "left" => standin_names(srv), "skipped" => failed,
+    return Dict{String,Any}("fixed" => sort!(fixed), "left" => standin_names(srv), "skipped" => failed, "hints" => hints,
         "packages" => sort!(collect(packages)), "missing_packages" => sort!(collect(missing_packages)))
 end

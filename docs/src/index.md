@@ -181,7 +181,8 @@ too; a group in the file becomes a dictionary.
   window lists what it left out.
 - Packages that define the types of the variables, such as DataFrames, are loaded with the file
   if the current environment has them, also as dependencies of others. You still need
-  `using DataFrames` to work with them, and `using CairoMakie` to see a Makie figure as a picture.
+  `using DataFrames` to work with them. To see a Makie figure as a picture, you may also need to
+  load a backend, such as with `using CairoMakie`; the window says so after loading.
 - JLD2 makes up a type, shown as `Reconstruct@…`, for a value whose own type it can't find. Add
   the missing package, or define the type, and click **Fix types**, which appears beside
   **Load…**. It reads only those variables from the file again, so changes made inside them are

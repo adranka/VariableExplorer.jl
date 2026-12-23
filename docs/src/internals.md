@@ -109,6 +109,7 @@ figure fails with an error.
 | Where | Relies on | Tested |
 |:--|:--|:--|
 | `afterload!(::Makie.Scene)` | The field `current_screens`, a list of the screens the scene was drawn on | no |
+| `loadhint(::Makie.Scene)` | `Makie.current_backend` returns `missing` if no backend is loaded | no |
 | `afterload!(::FTFont)` | The fields `ft_ptr`, `mmapped` and `fontname` of an `FTFont` of FreeTypeAbstraction.jl, where `mmapped` is the contents of the font's file, and its `FREE_FONT_LIBRARY`, `LIBRARY_LOCK` and `safe_free`. Makie never closes the fonts that `Makie.to_font` returns | no |
 | `afterload!(::Computed)` | The fields `parent` of a `Computed` and `outputs` of a `ComputeEdge` of ComputePipeline.jl | no |
 
