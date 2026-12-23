@@ -101,6 +101,21 @@ The tests don't start a real window, nor use Plots.jl. After an upgrade of eithe
 the REPL, close its window, and open the plot in a tab: the window must stay closed, and displaying
 the plot again must open it.
 
+### Makie 0.24
+
+All in `ext/MakieExt.jl`, for figures that are loaded from a JLD2 file. If a name is gone, loading a
+figure fails with an error.
+
+| Where | Relies on | Tested |
+|:--|:--|:--|
+| `afterload!(::Makie.Scene)` | The field `current_screens`, a list of the screens the scene was drawn on | no |
+| `afterload!(::FTFont)` | The fields `ft_ptr`, `mmapped` and `fontname` of an `FTFont` of FreeTypeAbstraction.jl, where `mmapped` is the contents of the font's file, and its `FREE_FONT_LIBRARY`, `LIBRARY_LOCK` and `safe_free`. Makie never closes the fonts that `Makie.to_font` returns | no |
+| `afterload!(::Computed)` | The fields `parent` of a `Computed` and `outputs` of a `ComputeEdge` of ComputePipeline.jl | no |
+
+The tests don't use Makie, as it is big. After an upgrade, run the demo, display `plot_makie`, save
+it, and load it in a new Julia: displaying it must show the same picture. If another part of Makie
+starts to hold a pointer, this can crash Julia.
+
 ### Infiltrator 1.9
 
 All in `ext/InfiltratorExt.jl`. If any of this changes, the error is caught and the locals aren't

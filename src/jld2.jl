@@ -130,7 +130,9 @@ function _read_jld2(file, only)
             for name in keys(io)
                 only === nothing || name in only || continue
                 try
-                    push!(vars, Symbol(name) => _ungroup(io[name]))
+                    v = _ungroup(io[name])
+                    _afterload_all!(v)
+                    push!(vars, Symbol(name) => v)
                 catch err
                     _log_error("Can't load a variable", err; name)
                     push!(skipped, _skipped(name, _reason(err)))
@@ -181,18 +183,36 @@ _ungroup(g::JLD2.Group) = Dict{String,Any}(k => _ungroup(g[k]) for k in keys(g))
 
 "Whether JLD2 made up a type for `x`, or a value inside it, as its own type isn't defined."
 function _isrebuilt(@nospecialize(x))
+    types = IdDict{Any,Bool}()
+    return _anyinside(x) do v
+        T = typeof(v)
+        return get!(() -> occursin("JLD2.Reconstructed", string(T)), types, T)
+    end
+end
+
+"""
+    afterload!(v)
+
+Called for each value in a loaded file, also those inside others, to drop what is of no use in
+another process than the one that saved it. The extensions in `ext` add methods.
+"""
+afterload!(@nospecialize(v)) = nothing
+
+_afterload_all!(@nospecialize(x)) = (_anyinside(v -> (afterload!(v); false), x); nothing)
+
+"Whether `f` is `true` for `x` or a value inside it. It stops at the first one."
+function _anyinside(f, @nospecialize(x))
     left = Any[x]
     seen = Base.IdSet{Any}()
-    types = IdDict{Any,Bool}()
     while !isempty(left)
         v = pop!(left)
-        T = typeof(v)
-        get!(() -> occursin("JLD2.Reconstructed", string(T)), types, T) && return true
-        _isleaf(T) && continue
+        # Before `f`, so that it is called once.
         if ismutable(v)
             v in seen && continue
             push!(seen, v)
         end
+        f(v) && return true
+        _isleaf(typeof(v)) && continue
         if v isa Union{Array,GenericMemory}
             _isleaf(eltype(v)) && continue
             for i in eachindex(v)

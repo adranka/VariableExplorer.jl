@@ -40,6 +40,12 @@ Base.getindex(x::ZeroArray{T,N}, i::Vararg{Int,N}) where {T,N} = x.a[(i .+ 1)...
 Base.setindex!(x::ZeroArray{T,N}, v, i::Vararg{Int,N}) where {T,N} = (x.a[(i .+ 1)...] = v)
 end
 
+# Like a figure that remembers the screens it was drawn on.
+mutable struct Drawn
+    screens::Vector{Int}
+    calls::Vector{Int}
+end
+
 struct Point
     x::Float64
     y::Float64
@@ -1905,6 +1911,13 @@ end
     @test d[:gpu] isa Vector{Int} && d[:gpu] == 1:3
     @test !VE._isrebuilt(d[:point])
 
+    # What is of no use in another process is dropped, once for each value.
+    VE.afterload!(d::Drawn) = (push!(d.calls, length(d.screens)); empty!(d.screens); nothing)
+    drawn = Drawn([1, 2], Int[])
+    VE.write_jld2(file, [:x => Dict("k" => (Any[drawn], drawn))])
+    list, same = only(VE.read_jld2(file).vars)[2]["k"]
+    @test list[1] === same && isempty(same.screens) && same.calls == [2] && length(drawn.screens) == 2
+
     # Groups become dictionaries.
     VE.JLD2.jldopen(io -> (io["g/x"] = 1; io["g/h/y"] = 2), file, "w")
     @test VE.read_jld2(file).vars == [:g => Dict("x" => 1, "h" => Dict("y" => 2))]
@@ -2294,6 +2307,7 @@ end
         listed = Set(m.match for span in eachmatch(r"`[^`\n]+`", page) for m in eachmatch(r"\w+!?", span.match))
         for dir in ("src", "ext"), file in readdir(joinpath(root, dir))
             mod = dir == "src" ? VE : Base.get_extension(VE, Symbol(first(splitext(file))))
+            mod === nothing && file == "MakieExt.jl" && continue      # Makie is too big to test with
             names = nonpublic_names(mod, read(joinpath(root, dir, file), String))
             # If this fails, use something public, or add a row to docs/src/internals.md.
             # The interface of Tables.jl is documented, but not marked as public.
