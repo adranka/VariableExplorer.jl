@@ -37,6 +37,7 @@ include("labels.jl")
 include("pictures.jl")
 include("stored.jl")
 include("export.jl")
+include("log.jl")
 include("edit.jl")
 include("tracker.jl")
 include("pluto.jl")
@@ -51,6 +52,7 @@ mutable struct Explorer
     server::ExplorerServer
     app::Union{Nothing,Electron.Application}
     window::Union{Nothing,Electron.Window}
+    log::Union{Nothing,LogFile}
 end
 
 const EXPLORER = Ref{Union{Nothing,Explorer}}(nothing)
@@ -58,7 +60,7 @@ const EXPLORER_LOCK = ReentrantLock()
 const THREAD_HINT_SHOWN = Ref(false)
 
 """
-    variable_explorer([mod::Module]; browser = false, readonly = false, poll_interval = 0.5)
+    variable_explorer([mod::Module]; browser = false, readonly = false, poll_interval = 0.5, debug = false)
 
 Open the variable explorer window for the variables in `mod`, which is `Main` unless given.
 
@@ -83,27 +85,32 @@ string, symbol, character, date or other value that can be read from text change
 The window is an Electron window. With `browser = true`, or if Electron can't start,
 the explorer opens in your web browser instead.
 
+With `debug = true`, errors and warnings are also written to a log file, whose path is printed.
+`debug = "some/folder"` puts it in that folder, which is made if needed. Turning this on or off, or
+changing the folder, opens the window anew.
+
 Calling it again brings the window back if it was closed. `close_variable_explorer()`
 stops it.
 """
-function variable_explorer(mod::Union{Module,Nothing} = nothing; browser::Bool = false, readonly::Bool = false, poll_interval::Real = 0.5)
+function variable_explorer(mod::Union{Module,Nothing} = nothing; browser::Bool = false, readonly::Bool = false, poll_interval::Real = 0.5, debug::Union{Bool,AbstractString} = false)
     attach_vscode!()
     mod = _shown_module(mod)
     readonly |= _isworkspace(mod)
+    logdir = _logdir(debug)
     ex = @lock EXPLORER_LOCK begin
         ex = EXPLORER[]
-        if ex !== nothing && (!_sameshown(ex.mod, mod) || ex.server.readonly != readonly)
-            _shutdown!(ex)
-            ex = nothing
-        end
-        if ex === nothing
-            ex = _start_explorer(mod, poll_interval, readonly)
+        if ex === nothing || !_sameshown(ex.mod, mod) || ex.server.readonly != readonly || _logdir(ex.log) != logdir
+            # First, as it fails if the folder can't be written to.
+            log = logdir === nothing ? nothing : open_log(logdir)
+            ex === nothing || _shutdown!(ex)
+            ex = _start_explorer(mod, poll_interval, readonly, log)
             EXPLORER[] = ex
         end
         ex
     end
     _thread_hint()
-    browser ? open_in_browser(server_url(ex.server)) : _open_window!(ex)
+    ex.log === nothing || @info "VariableExplorer: writing errors and warnings to $(ex.log.path)"
+    with_log(() -> browser ? open_in_browser(server_url(ex.server)) : _open_window!(ex), ex.log)
     return nothing
 end
 
@@ -130,27 +137,35 @@ access token, so don't share it.
 """
 explorer_url() = (ex = EXPLORER[]; ex === nothing ? nothing : server_url(ex.server))
 
-function _start_explorer(mod::Module, poll_interval::Real, readonly::Bool = false)
-    tracker = Tracker(mod)
+function _start_explorer(mod::Module, poll_interval::Real, readonly::Bool = false, log::Union{Nothing,LogFile} = nothing)
+    return with_log(log) do
+        log === nothing || _log_versions(mod; readonly, poll_interval)
+        _start_explorer(mod, poll_interval, readonly, log, Tracker(mod))
+    end
+end
+
+function _start_explorer(mod, poll_interval, readonly, log, tracker::Tracker)
     server = start_server(tracker; readonly)
     tracker.onchange = (a, c, r, cmd) -> on_tracker_change(server, a, c, r, cmd)
     tracker.isactive = () -> hasclients(server)
     tracker.sync = kind -> sync!(server, kind)
     start!(tracker; poll_interval)
-    return Explorer(mod, tracker, server, nothing, nothing)
+    return Explorer(mod, tracker, server, nothing, nothing, log)
 end
 
 function _shutdown!(ex::Explorer)
     stop!(ex.tracker)
-    if ex.app !== nothing && isopen(ex.app)
+    app = ex.app
+    if app !== nothing && isopen(app)
         try
-            close(ex.app)
+            close(app)
         catch
         end
     end
     ex.app = nothing
     ex.window = nothing
     stop_server(ex.server)
+    close_log(ex.log)
     return
 end
 
@@ -208,19 +223,21 @@ end
 
 function _open_window!(ex::Explorer)
     url = server_url(ex.server)
+    (; app, window, log) = ex
     try
-        if ex.window !== nothing && isopen(ex.window)
-            run(ex.app, "(() => { const w = electron.BrowserWindow.fromId($(ex.window.id)); if (w.isMinimized()) w.restore(); w.show(); w.focus(); })()")
+        if app !== nothing && window !== nothing && isopen(window)
+            run(app, "(() => { const w = electron.BrowserWindow.fromId($(window.id)); if (w.isMinimized()) w.restore(); w.show(); w.focus(); })()")
             return
         end
-        if ex.app === nothing || !isopen(ex.app)
+        if app === nothing || !isopen(app)
             # Electron inherits Julia's stderr when it starts and writes font, GPU and
-            # other warnings to it, which would land in the REPL. Give it devnull.
-            ex.app = redirect_stderr(() -> Electron.Application(; additional_electron_args = _display_args()), devnull)
-            run(ex.app, replace(ELECTRON_WATCHDOG, "JULIA_PID" => string(getpid())))
-            run(ex.app, ELECTRON_DOWNLOADS)
+            # other warnings to it, which would land in the REPL. Give it devnull, or a log.
+            start(stderr) = redirect_stderr(() -> Electron.Application(; additional_electron_args = _display_args()), stderr)
+            app = ex.app = log === nothing ? start(devnull) : open(start, electron_log(log), "a")
+            run(app, replace(ELECTRON_WATCHDOG, "JULIA_PID" => string(getpid())))
+            run(app, ELECTRON_DOWNLOADS)
         end
-        ex.window = Electron.Window(ex.app, Electron.URI(url); options = WINDOW_OPTIONS)
+        ex.window = Electron.Window(app, Electron.URI(url); options = WINDOW_OPTIONS)
     catch err
         @warn "VariableExplorer: couldn't open an Electron window, so opening your browser instead." exception = err
         open_in_browser(url)

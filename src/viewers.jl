@@ -438,7 +438,8 @@ end
 # of an array at a position in each dimension), `{"s": [i, j, …], "r": r, "c": c}` (a
 # matrix cut from an array with more dimensions, see `array_slice`) or
 # `{"t": [i, j]}` (the cell of a table at row i, in its original order, and column j),
-# all counted from 1. `{"p": layout}` is a pivot table of a table, and `{"d": …}` the rows
+# all counted from 1. `{"row": i}` and `{"col": j}` are a row and a column of a matrix, or of a table,
+# where `j` is the name of the column. `{"p": layout}` is a pivot table of a table, and `{"d": …}` the rows
 # behind one of its cells (see `pivot_step`). `{"v": "table"}` is an array with names or keys
 # as a table (see `ArrayTable`), or the picture of a plot or image (see `Picture`). Positions, not indices, so offset arrays work too.
 
@@ -508,6 +509,30 @@ end
 
 _element_at(x, idx...) = isremote(x) ? something(readcell(x, idx...)) : x[idx...]
 
+"Row `i`, counted from 1, of a matrix, or of a table as a named tuple."
+function _row(@nospecialize(x), i::Int)
+    viewkind(x) === :table || return view(_matrix(x), _at(axes(x, 1), i), :)
+    x isa AbstractVector && return _element_at(x, firstindex(x) + i - 1)
+    cols = Tables.columns(x)
+    names = Tuple(Symbol.(Tables.columnnames(cols)))
+    return NamedTuple{names}(map(names) do n
+        col = Tables.getcolumn(cols, n)
+        checkbounds(col, firstindex(col) + i - 1)
+        something(readcell(col, firstindex(col) + i - 1), Symbol("#undef"))
+    end)
+end
+
+"Column `j`, counted from 1, of a matrix, or the one named `j` of a table."
+_column(@nospecialize(x), j::Integer) = view(_matrix(x), :, _at(axes(x, 2), Int(j)))
+function _column(@nospecialize(x), name::AbstractString)
+    viewkind(x) === :table || throw(EntryGone())
+    cols = tablecolumns(x)
+    Symbol(name) in Symbol.(Tables.columnnames(cols)) || throw(EntryGone())
+    return Tables.getcolumn(cols, Symbol(name))
+end
+
+_matrix(@nospecialize(x)) = x isa AbstractMatrix ? x : throw(EntryGone())
+
 "Follow `path` from `x` to the value it names. `pivot` makes pivot tables, or finds them in a cache."
 function resolve_path(@nospecialize(x), path; pivot = pivot_step)
     for step in path
@@ -537,6 +562,10 @@ function resolve_path(@nospecialize(x), path; pivot = pivot_step)
                 col = Tables.getcolumn(cols, collect(Tables.columnnames(cols))[j])
                 x = _element_at(col, firstindex(col) + i - 1)
             end
+        elseif haskey(step, "row")
+            x = _row(x, Int(step["row"]))
+        elseif haskey(step, "col")
+            x = _column(x, step["col"])
         elseif haskey(step, "v")
             x = tableview(x)
         elseif haskey(step, "p") || haskey(step, "d")

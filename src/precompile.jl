@@ -4,6 +4,7 @@
 # The workload sends the messages the window would send, but opens no window or port and
 # starts no task, which must not be left running while a package precompiles.
 
+using Dates: Date, DateTime, Day
 using PrecompileTools: @compile_workload
 
 # Variables of the common types. Julia can't add variables to a module made while a package
@@ -27,6 +28,23 @@ tuple = (1, "a")
 table = (s = words, d = [Date(2024, 1, 31), Date(2024, 2, 1), Date(2025, 1, 1)], i = ints, x = [1.0, 2.5, 4.0])
 gappy = ColumnTable(collect(keys(table)), AbstractVector[gaps(v) for v in table])
 
+end
+
+# JLD2 compiles its code anew for each type it writes, which makes up almost all the time that a
+# first save takes. So save more types than the window has to show here.
+function _saved_values()
+    values = Any[1, 1.5, 1.0f0, 0x01, true, 'c', :symbol, nothing, missing, 1 // 2, 1.0 + 2.0im, big(1), r"a",
+        Date(2024, 1, 31), DateTime(2024, 1, 31), Day(1), Float64, sin,
+        1:3, 1:2:5, 0.0:0.1:1.0, (1, 2), (1.0, 2.0), (1, "a"), (a = 1, b = "x"),
+        [true, false], trues(2), trues(2, 2), Any[1, "a"], [(1, 2.0)], [(a = 1, b = "x")], [[1.0], [2.0]], [[1, 2]],
+        [Date(2024, 1, 31)], [DateTime(2024, 1, 31)], [:a], view([1.0, 2.0], 1:1), [1.0 2.0]', Set([1]), Set(["a"]),
+        Dict("a" => 1.0), Dict("a" => "b"), Dict("a" => [1.0]), Dict{String,Any}("a" => 1),
+        Dict(:a => 1), Dict(:a => 1.0), Dict(:a => [1.0]), Dict{Symbol,Any}(:a => 1), Dict(1 => "a"), Dict(1 => 1)]
+    for T in (Int, Int32, UInt8, Float64, Float32, ComplexF64)
+        push!(values, ones(T, 2), ones(T, 2, 2), ones(T, 2, 2, 2))
+    end
+    append!(values, (Union{Missing,Int}[1, missing], Union{Missing,Float64}[1.0, missing], Union{Missing,String}["a", missing]))
+    return Pair{Symbol,Any}[Symbol(:saved_, i) => v for (i, v) in enumerate(values)]
 end
 
 "Ask for what the window shows of each variable in `m`, and return the replies."
@@ -74,7 +92,7 @@ function _workload(m::Module)
     # Saving and loading.
     mktempdir() do dir
         file = joinpath(dir, "workload.jld2")
-        write_jld2(file, current_variables(m))
+        write_jld2(file, [current_variables(m); _saved_values()])
         read_jld2(file)
     end
 

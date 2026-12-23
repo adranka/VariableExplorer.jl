@@ -33,10 +33,12 @@ Then work in the REPL as usual. Each tab shows a variable in the way that suits 
 A named tuple or dictionary of vectors is shown as a table if the vectors have the same
 length, and as a tree otherwise.
 
-Right-click a cell of a vector, matrix or table and choose **Open in new tab** to see the
+Right-click a cell of a vector, matrix or table and choose **Open cell in new tab** to see the
 value in that cell in its own tab, such as the vector in `v = [1, 2, [3, 4, 5]]` as
-`v[3]`, `M[2, 3]` for a matrix, or `df[19, :name]` for a table. Tabs of cells can be
-copied, exported and edited like any other.
+`v[3]`, `M[2, 3]` for a matrix, or `df[19, :name]` for a table. **Open row in new tab** and **Open
+column in new tab** do the same for `M[2, :]` or `df[:, :name]`; the row of a table is shown as a tree
+of its values. These tabs can be copied and exported like any other. An edit in the tab of a column, or
+of the row of a matrix, changes the matrix or table itself.
 
 Open tabs refresh after each command, so in-place edits such as `v[1] = 99` show up too.
 Press Ctrl+W to close a tab, or right-click it to close the others, those to its right or
@@ -261,6 +263,8 @@ variables of your cells.
 Drag over cells to select a block of them, as in a spreadsheet, or Shift+click or press
 Shift and an arrow key to extend it. Drag over the row numbers to select whole rows, and
 press Ctrl+A or click the top left corner of the grid to select everything. Ctrl+C copies the selected cells, without column names.
+**Copy row** and **Copy column** in the right-click menu of a cell do so for all of its row or column,
+as sorted and filtered.
 
 Copy and Export are buttons on each tab, and in the right-click menu of a variable in the
 list or of an entry in a tree. Ctrl+C on a selected variable copies it, Ctrl+Shift+C
@@ -287,7 +291,8 @@ too; a group in the file becomes a dictionary.
 - Tasks, locks, open files and pointers can't be saved, and constants can't be replaced. The
   window lists what it left out.
 - Packages that define the types of the variables, such as DataFrames, are loaded with the file
-  if the current environment has them. You still need `using DataFrames` to work with them.
+  if the current environment has them, also as dependencies of others. You still need
+  `using DataFrames` to work with them, and `using CairoMakie` to see a Makie figure as a picture.
 - JLD2 makes up a type, shown as `Reconstruct@…`, for a value whose own type it can't find. Add
   the missing package, or define the type, and click **Fix types**, which appears beside
   **Load…**. It reads only those variables from the file again, so changes made inside them are
@@ -308,6 +313,22 @@ julia --threads=auto,2
 
 Values are never read while a command is changing them, so tabs and rows that aren't
 loaded yet appear when the command finishes.
+
+### Finding out what went wrong
+
+`variable_explorer(debug = true)` also writes errors and warnings to a log file, and prints its path,
+in the folder `logs/VariableExplorer` of your Julia depot (`~/.julia`).
+`variable_explorer(debug = "my/logs")` uses the folder `my/logs` instead, and makes it if needed. The log has:
+
+- errors of the explorer with their stack traces, also those that it handles, such as a variable that
+  can't be loaded or a value whose methods throw;
+- warnings of packages that work for the explorer, such as JLD2;
+- errors in the window, and the messages it showed.
+
+What Electron itself prints goes to a second file beside it, whose name ends in `_electron.log`. What Julia
+prints when it crashes, or warns of a stack overflow, appears only in the terminal.
+
+The log can hold names and values of your variables, so read it before you share it. Files are never deleted.
 
 ## Supporting your own types
 

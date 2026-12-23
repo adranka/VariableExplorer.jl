@@ -40,6 +40,30 @@ function request(type, body) {
   });
 }
 
+// Errors for the log of `variable_explorer(debug = true)`, until Julia says whether there is one.
+let logging = null;
+const unlogged = [];
+
+function logError(text) {
+  if (logging === false) return;
+  unlogged.push(text);
+  if (unlogged.length > 100) unlogged.shift();
+  if (logging) sendLog();
+}
+
+function sendLog() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;   // sent after reconnecting
+  for (const text of unlogged.splice(0)) request('log', { text }).catch(() => {});
+}
+
+function describeError(err) {
+  if (!(err instanceof Error)) return String(err);
+  return err.stack && err.stack.includes(err.message) ? err.stack : `${err}\n${err.stack || ''}`;
+}
+
+window.addEventListener('error', (ev) => logError(`${ev.message} (${ev.filename}:${ev.lineno})\n${ev.error ? describeError(ev.error) : ''}`));
+window.addEventListener('unhandledrejection', (ev) => logError(`Unhandled: ${describeError(ev.reason)}`));
+
 function handleMessage(msg) {
   switch (msg.type) {
     case 'reply': {
@@ -57,6 +81,9 @@ function handleMessage(msg) {
     }
     case 'hello':
       READONLY = !!msg.readonly;
+      logging = !!msg.debug;
+      if (logging) sendLog();
+      else unlogged.length = 0;
       document.getElementById('load').hidden = READONLY;
       setVariables('', msg.module, msg.vars);
       setStandins(msg.standins);
@@ -74,6 +101,9 @@ function handleMessage(msg) {
       break;
     case 'update':
       applyUpdate(msg);
+      break;
+    case 'edited':
+      for (const tab of tabs.values()) if (tab.editId !== msg.from) tab.markStale();
       break;
   }
 }
@@ -318,6 +348,7 @@ function updateCount() {
 // Tabs
 
 const tabs = new Map();
+const PAGE_ID = Math.random().toString(36).slice(2);   // tells the tabs of this window from another's
 
 // The tabs are in one pane, or in two beside or above each other. Each has its own tab bar and
 // shows one of its tabs. New tabs open in the focused one, whose tab the keyboard acts on.
@@ -613,6 +644,7 @@ class Tab {
   // `source`, the path and title of a table, makes this the tab of its pivot table.
   constructor(key, ref, path, title, source = null) {
     this.key = key;
+    this.editId = `${PAGE_ID} ${key}`;
     this.pane = focusedPane;
     this.ref = ref;
     this.pivot = source && new PivotPane(this, source);
@@ -956,7 +988,7 @@ class Tab {
     };
     const save = async () => {
       try {
-        await request('set_value', { ...this.ref, value: input.value, version: d.version });
+        await request('set_value', { ...this.ref, value: input.value, version: d.version, from: this.editId });
         toast(`Changed ${this.title}`);
         done();
       } catch (err) {
@@ -1016,6 +1048,27 @@ class Tab {
     return { path: [...this.path, { a: at }], title: `${this.title}[${at.map((p, k) => p + d.firsts[k] - 1).join(', ')}]` };
   }
 
+  // The path and title of a tab with the row or column (`what` is 'row' or 'col') of a cell. Not
+  // for a vector, nor for an array shown as a table, whose rows are elements.
+  linePath(what, e, colIndex, rowfirst, isTable) {
+    const d = this.desc;
+    const row = e.data && e.data._r, j = colIndex.get(e.column.getColId());
+    if (this.pivot || this.asTable || (!isTable && d.ndims === 1) || (what === 'row' ? row == null : j == null)) return null;
+    if (isTable) {
+      if (what === 'row') return { path: [...this.path, { row }], title: d.namedtuple ? `${this.title} row ${row}` : `${this.title}[${row}, :]` };
+      const { name } = d.columns[j];
+      const ident = /^[A-Za-z_][A-Za-z0-9_!]*$/.test(name);
+      const symbol = ident ? ':' + name : `Symbol(${JSON.stringify(name)})`;
+      return { path: [...this.path, { col: name }], title: !d.namedtuple ? `${this.title}[:, ${symbol}]` : ident ? `${this.title}.${name}` : `${this.title}[${symbol}]` };
+    }
+    const pos = what === 'row' ? row - rowfirst + 1 : j + 1;
+    const { r, c } = this.slice || { r: 0, c: 1 };
+    const at = (this.slice ? this.slice.pos : [0, 0]).map((p, k) => p + d.firsts[k] - 1);
+    at[what === 'row' ? r : c] = pos + d.firsts[what === 'row' ? r : c] - 1;
+    at[what === 'row' ? c : r] = ':';
+    return { path: [...this.gridPath(), { [what]: pos }], title: `${this.title}[${at.join(', ')}]` };
+  }
+
   // A grid cell was edited. Julia sets it in place and sends back the stored value.
   async editCell(e, colIndex, rowfirst, isTable) {
     const col = colIndex.get(e.column.getColId());
@@ -1024,7 +1077,7 @@ class Tab {
       const res = await request('set_cell', {
         ...this.ref, path: this.editedPath, row, col,
         tab: this.path, value: e.newValue == null ? '' : String(e.newValue), version: this.desc.version,
-        old: this.editedValue,
+        old: this.editedValue, from: this.editId,
       });
       this.desc.version = res.version;
       this.undoBtn.hidden = !res.undo;
@@ -1045,7 +1098,7 @@ class Tab {
   async undo() {
     let res;
     try {
-      res = await request('undo', { ...this.ref, path: this.path });
+      res = await request('undo', { ...this.ref, path: this.path, from: this.editId });
     } catch (err) {
       toast(err.message, true);
       if (!err.busy) this.markStale();   // the edit was dropped, so the button may go
@@ -1230,12 +1283,21 @@ class Tab {
       const { r0, r1, cols } = selection.box;
       return `${formatCount(r1 - r0 + 1)}×${formatCount(selection.range.whole ? ncols : cols.size)}`;
     };
+    const openItem = (label, to) => (to ? [{ label, action: () => openTab(this.ref, to.path, to.title) }] : []);
+    // A vector has no rows or columns to tell from its cells and the whole.
+    const hasLines = isTable || d.ndims > 1;
+    const copyColumn = (colId) => {
+      // Up to the last row, whatever the filters leave.
+      copyValue({ ...this.target(), range: { r0: 0, r1: Number.MAX_SAFE_INTEGER, cols: [colIndex.get(colId)] }, what: 'the column' });
+    };
     host.addEventListener('contextmenu', (ev) => {
       const header = ev.target.closest('.ag-header-cell');
       if (!header || ev.target.closest('.ag-floating-filter')) return;
       const colId = header.getAttribute('col-id');
       if (!colIndex.has(colId)) return;
       const items = pivot ? [] : [{ label: 'Summary and plots', action: () => this.openSummary(colIndex.get(colId)) }];
+      items.unshift(...openItem('Open column in new tab', this.linePath('col', { column: { getColId: () => colId } }, colIndex, rowfirst, isTable)));
+      if (hasLines) items.push({ label: 'Copy column', action: () => copyColumn(colId) });
       if (canFormat(colId)) formatMenu(ev, colId, items);
       else if (items.length) showMenu(ev, items);
     });
@@ -1282,12 +1344,16 @@ class Tab {
         const open = inColumn ? this.cellPath(e, colIndex, rowfirst, isTable) : null;
         showMenu(e.event, [
           ...(pivot ? [{ label: 'Show the rows behind it', hint: 'Double-click', action: () => showRows(e) }] : []),
-          ...(open ? [{ label: 'Open in new tab', action: () => openTab(this.ref, open.path, open.title) }] : []),
+          ...openItem('Open cell in new tab', open),
+          ...openItem('Open row in new tab', this.linePath('row', e, colIndex, rowfirst, isTable)),
+          ...openItem('Open column in new tab', this.linePath('col', e, colIndex, rowfirst, isTable)),
           ...(inColumn ? [{ label: 'Summary and plots of the column', action: () => this.openSummary(colIndex.get(e.column.getColId())) }] : []),
           ...(canFormat(e.column.getColId()) ? [{ label: 'Number format…', action: () => formatMenu(e.event, e.column.getColId()) }] : []),
           selection.isBlock()
             ? { label: `Copy ${selectionSize()} cells`, hint: 'Ctrl+C', action: copySelection }
             : { label: 'Copy cell', hint: 'Ctrl+C', action: () => copyText(cellText(e), 'Copied the cell') },
+          ...(hasLines && e.data ? [{ label: 'Copy row', action: () => copyValue({ ...t, range: { r0: e.rowIndex, r1: e.rowIndex + 1 }, what: 'the row' }) }] : []),
+          ...(hasLines && colIndex.has(e.column.getColId()) ? [{ label: 'Copy column', action: () => copyColumn(e.column.getColId()) }] : []),
           { label: t.view ? 'Copy all rows shown' : 'Copy all', action: () => copyValue(t) },
           { label: t.view ? 'Copy rows shown as Julia code' : 'Copy all as Julia code', action: () => copyValue(t, 'julia') },
           { label: t.view ? 'Export rows shown…' : exportLabel(true), action: () => exportValue(t) },
@@ -1768,7 +1834,7 @@ function dataUrl(t, mode, extra = {}) {
 
 // `mode` is 'copy' for values and text, or 'julia' for code that rebuilds the value.
 async function copyValue(t, mode = 'copy') {
-  const timer = setTimeout(() => toast(`Copying ${t.title}…`), 300);
+  const done = working(`Copying ${t.title}…`);
   try {
     const res = await fetch(dataUrl(t, mode));
     if (res.ok && res.headers.get('Content-Type') === 'image/png') {
@@ -1778,12 +1844,12 @@ async function copyValue(t, mode = 'copy') {
     }
     const text = await res.text();
     if (!res.ok) throw new Error(text);
-    const what = t.range ? 'the selected cells' : mode === 'julia' ? `${t.title} as Julia code` : t.title;
+    const what = t.range ? t.what || 'the selected cells' : mode === 'julia' ? `${t.title} as Julia code` : t.title;
     await copyText(text, `Copied ${what}${t.view && !t.range ? ', as sorted and filtered' : ''}`);
   } catch (err) {
     toast(err.message, true);
   } finally {
-    clearTimeout(timer);
+    done();
   }
 }
 
@@ -1842,9 +1908,16 @@ function skippedText(skipped) {
   return lines.join('\n');
 }
 
+let saving = false;
+
 // Save one variable, given as a `ref`, or all that are listed.
 async function saveVariables(ref = { scope: shownScope }) {
-  const timer = setTimeout(() => toast('Saving…'), 300);
+  if (saving) return;   // Julia keeps only the last file, so a second save would drop the first
+  saving = true;
+  const button = document.getElementById('save');
+  button.disabled = true;
+  // The first save of a type is slow, as Julia compiles the code that writes it.
+  const done = working(ref.name === undefined ? 'Saving the variables…' : `Saving ${ref.name}…`);
   try {
     const info = await postFile('/save', ref);
     const q = new URLSearchParams({ token: TOKEN, id: info.id, filename: info.filename, dir: info.dir });
@@ -1856,19 +1929,22 @@ async function saveVariables(ref = { scope: shownScope }) {
   } catch (err) {
     toast(err.message, true);
   } finally {
-    clearTimeout(timer);
+    done();
+    saving = false;
+    button.disabled = false;
   }
 }
 
 async function loadVariables(file) {
   const button = document.getElementById('load');
-  const timer = setTimeout(() => toast(`Loading ${file.name}…`), 300);
+  let done = working(`Loading ${file.name}…`);
   button.disabled = true;
   try {
     let res = await postFile('/load', {}, file);
     if (res.existing) {
-      clearTimeout(timer);
+      done();
       if (!await confirmDialog(`${file.name} has variables that exist already. Replace them?`, listNames(res.existing), 'Replace')) return;
+      done = working(`Loading ${file.name}…`);
       res = await postFile('/load', { replace: '1' }, file);
     }
     const lines = [`Loaded ${countVariables(res.loaded.length)} from ${file.name}`];
@@ -1880,7 +1956,7 @@ async function loadVariables(file) {
   } catch (err) {
     toast(err.message, true);
   } finally {
-    clearTimeout(timer);
+    done();
     button.disabled = !!shownScope;
   }
 }
@@ -1898,7 +1974,7 @@ function setStandins(names) {
 async function fixTypes() {
   if (!await confirmDialog('Read these variables from their file again? Changes made inside them since are lost.', listNames(standins), 'Fix types')) return;
   const button = document.getElementById('fix');
-  const timer = setTimeout(() => toast('Fixing types…'), 300);
+  const done = working('Fixing types…');
   button.disabled = true;
   try {
     const res = await postFile('/fix', {});
@@ -1911,7 +1987,7 @@ async function fixTypes() {
   } catch (err) {
     toast(err.message, true);
   } finally {
-    clearTimeout(timer);
+    done();
     button.disabled = false;
   }
 }
@@ -1940,13 +2016,46 @@ function confirmDialog(question, detail, action) {
 })();
 
 let toastTimer = null;
+
+// Show a message for a moment, or a `bad` one for a minute, unless it is closed before.
 function toast(text, bad = false) {
+  if (bad) logError(`Showed the message: ${text}`);
   const box = document.getElementById('toast');
-  box.textContent = text;
+  box.replaceChildren(text);
+  if (bad) box.append(el('button', { class: 'close', title: 'Close', 'aria-label': 'Close this message', onclick: showWork }, '×'));
   box.classList.toggle('bad', bad);
+  box.classList.remove('working');
   box.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { box.hidden = true; }, bad ? 6000 : 2500);
+  toastTimer = setTimeout(showWork, bad ? 60000 : 2500);
+}
+
+// What Julia is working on that takes a while, latest last.
+const work = [];
+
+// Show `text` with a spinner until the function returned is called. Nothing is shown for work
+// that is done at once.
+function working(text) {
+  const job = { text };
+  const timer = setTimeout(() => { work.push(job); showWork(); }, 300);
+  return () => {
+    clearTimeout(timer);
+    const i = work.indexOf(job);
+    if (i < 0) return;
+    work.splice(i, 1);
+    // Another message that is shown by now stays for its time.
+    if (document.getElementById('toast').classList.contains('working')) showWork();
+  };
+}
+
+function showWork() {
+  const box = document.getElementById('toast');
+  clearTimeout(toastTimer);
+  box.hidden = !work.length;
+  box.classList.toggle('working', !!work.length);
+  if (!work.length) return;
+  box.classList.remove('bad');
+  box.replaceChildren(el('span', { class: 'spinner', 'aria-hidden': 'true' }), work[work.length - 1].text);
 }
 
 // A small right-click menu. AG Grid's own context menu is in its paid edition.

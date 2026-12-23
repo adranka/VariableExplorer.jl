@@ -146,6 +146,7 @@ function picture_info(p::Picture)
     bytes, mime, step = try
         draw(p.value; maxside = MAX_PICTURE_SIDE)
     catch err
+        _log_error("Can't draw a picture", err)
         d["error"] = _truncate("Can't draw this: " * sprint(showerror, err), 2000)
         return d
     end

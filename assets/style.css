@@ -353,8 +353,37 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
   box-shadow: 0 4px 14px rgb(0 0 0 / 0.2);
   white-space: pre-wrap;
 }
-.toast.bad { background: var(--danger); color: #fff; }
+.toast.bad { padding-right: 38px; max-height: 60vh; overflow-y: auto; background: var(--danger); color: #fff; }
+.toast .close {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.toast .close:hover, .toast .close:focus-visible { background: rgb(255 255 255 / 0.25); outline: none; }
 .toast[hidden] { display: none; }
+.spinner {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-right: 8px;
+  vertical-align: -0.15em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 4s; } }
 
 .confirm { max-width: min(460px, 90vw); padding: 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--fg); }
 .confirm::backdrop { background: rgb(0 0 0 / 0.3); }

@@ -7,8 +7,7 @@
 # These would be written without an error, but are of no use, or unsafe, once loaded.
 const UNSAVEABLE = Union{Task,Ptr,Timer,IOStream,Base.LibuvStream,Base.AbstractLock}
 
-_quietly(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
-
+_reason(::StackOverflowError) = "it is nested too deeply"
 _reason(err) = _truncate(String(first(eachsplit(sprint(showerror, err), '\n'))), 200)
 
 _skipped(name, reason) = Dict{String,Any}("name" => String(name), "reason" => reason)
@@ -52,6 +51,7 @@ function _try_write_jld2(file, vars)
                 v = showas(v)
                 write(io, String(name), v isa AbstractArray ? hostcopy(v) : v, session)
             catch err
+                _log_error("Can't save a variable", err; name)
                 return k, err
             end
         end
@@ -72,26 +72,59 @@ environment that the file needs are loaded first: `packages` has their names, an
 `missing_packages` those of others that couldn't be.
 """
 function read_jld2(file::AbstractString, only = nothing)
-    result, needed = _read_jld2(file, only)
-    packages, missing_packages = String[], String[]
-    for name in needed
-        push!(_load_package(name) ? packages : missing_packages, name)
-    end
+    # Before any value is read: reading one with made-up types can be slow, or overflow the stack.
+    packages = filter!(_load_package, _packages_jld2(file))
     # The packages' methods are visible only in the latest world.
-    isempty(packages) || (result = first(Base.invokelatest(_read_jld2, file, only)))
+    result, needed = Base.invokelatest(_read_jld2, file, only)
+    # The names of some can't be read before others are loaded.
+    more = filter(_load_package, needed)
+    if !isempty(more)
+        packages = sort!(union(packages, more))
+        result, needed = Base.invokelatest(_read_jld2, file, only)
+    end
+    missing_packages = needed
     return (; result..., packages, missing_packages)
+end
+
+"""
+Add the package of the type that JLD2 calls `path` to `needed`, unless it is loaded. Returns whether
+it was added.
+"""
+function _note_package!(needed::Set{String}, path)
+    # The path starts with the package, except for the likes of `Tuple`, which have no module.
+    root = String(first(eachsplit(path, '.')))
+    (root == path || root == "Main" || _isloaded(root)) && return false
+    push!(needed, root)
+    return true
+end
+
+"The packages that the types in a file need and that aren't loaded, without reading any values."
+function _packages_jld2(file)
+    needed = Set{String}()
+    # Only the names matter, so JLD2 needn't make up types for those that are missing.
+    typemap = (io, path, params) -> _note_package!(needed, path) ? Any : JLD2.default_typemap(io, path, params)
+    _quietly() do
+        JLD2.jldopen(file, "r"; typemap) do io
+            haskey(io, "_types") || return
+            types = io["_types"]
+            for k in keys(types)
+                try
+                    JLD2.load_attributes(types, k)     # one is the name of the type
+                catch
+                    # The values that need it are skipped, with the reason, when they are read.
+                end
+            end
+        end
+    end
+    return sort!(collect(needed))
 end
 
 function _read_jld2(file, only)
     vars = Pair{Symbol,Any}[]
     skipped = Dict{String,Any}[]
     needed = Set{String}()
-    # JLD2 calls this for each type in the file, whose name starts with that of its package.
-    typemap = function (io, path, params)
-        root = String(first(eachsplit(path, '.')))
-        root == "Main" || _isloaded(root) || push!(needed, root)
-        return JLD2.default_typemap(io, path, params)
-    end
+    # JLD2 calls this for each type in the file.
+    typemap = (io, path, params) -> (_note_package!(needed, path); JLD2.default_typemap(io, path, params))
     _quietly() do
         JLD2.jldopen(file, "r"; typemap) do io
             for name in keys(io)
@@ -99,6 +132,7 @@ function _read_jld2(file, only)
                 try
                     push!(vars, Symbol(name) => _ungroup(io[name]))
                 catch err
+                    _log_error("Can't load a variable", err; name)
                     push!(skipped, _skipped(name, _reason(err)))
                 end
             end
@@ -111,8 +145,7 @@ _isloaded(package::String) = any(m -> String(nameof(m)) == package, Base.loaded_
 
 function _load_package(name::String)
     _isloaded(name) && return true        # another one has loaded it
-    id = Base.identify_package(name)
-    id === nothing && return false
+    id = @something Base.identify_package(name) _indirect_package(name) return false
     return try
         Base.require(id)
         true
@@ -120,6 +153,27 @@ function _load_package(name::String)
         @debug "VariableExplorer: can't load a package" name exception = (err, catch_backtrace())
         false
     end
+end
+
+"""
+The package `name` that others in the environment depend on, such as Makie if CairoMakie was added.
+`nothing` if there is none, or several of that name.
+"""
+function _indirect_package(name::String)
+    for env in Base.load_path()
+        ids = try
+            project = isdir(env) ? joinpath(env, "Project.toml") : env
+            manifest = Base.project_file_manifest_path(project)
+            manifest === nothing && continue
+            entries = get(get(Base.parsed_toml(manifest), "deps", Dict()), name, [])
+            [Base.PkgId(Base.UUID(e["uuid"]), name) for e in entries]
+        catch err
+            @debug "VariableExplorer: can't read a manifest" env exception = (err, catch_backtrace())
+            continue
+        end
+        length(ids) == 1 && return only(ids)
+    end
+    return nothing
 end
 
 _ungroup(@nospecialize(x)) = x
@@ -170,6 +224,7 @@ function assign_variables!(mod::Module, vars)
             Core.eval(mod, Expr(:(=), name, QuoteNode(v)))
             push!(loaded, String(name))
         catch err
+            _log_error("Can't set a variable", err; name)
             push!(skipped, _skipped(name, isconst(mod, name) ? "it is a constant" : _reason(err)))
         end
     end
@@ -190,6 +245,7 @@ end
 _respond_json(stream, status, data) = _respond(stream, status, _json(data); contenttype = "application/json")
 
 function _respond_error(stream, err)
+    _log_error("Saving or loading failed", err)
     status = err isa VariableGone ? 404 : err isa Busy ? 503 : err isa EditError ? 403 : 400
     return _respond_json(stream, status, Dict("error" => _truncate(sprint(showerror, err), 2000)))
 end

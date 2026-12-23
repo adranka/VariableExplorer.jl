@@ -202,6 +202,7 @@ function hello_message(srv::ExplorerServer)
         "module" => _isworkspace(srv.tracker.mod) ? "Notebook" : string(srv.tracker.mod),
         "julia" => string(VERSION),
         "readonly" => srv.readonly,
+        "debug" => _islogging(),
         "vars" => snapshot(srv.tracker),
         "standins" => standin_names(srv),
         "locals" => (child = srv.locals; child === nothing ? nothing : locals_message(child)),
@@ -256,7 +257,18 @@ end
 # Rebinding a debugger's copy of a local variable wouldn't change the program's own.
 # Nor can a variable be set to a new value of what is only shown in its place (see `showas`).
 _editable(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && editable(srv.tracker.mod, name, path, x) &&
+    !_incopy(srv, name, path) &&
     (viewkind(x) !== :text || (srv.session === nothing && _showsitself(srv, name)))
+
+"Whether `path` leads through a column that its table made for us, so that an edit would be lost."
+function _incopy(srv::ExplorerServer, name, path)
+    return any(eachindex(path)) do k
+        col = get(path[k], "col", nothing)
+        col isa AbstractString || return false
+        t = resolve_path(something(lookup(srv.tracker, name)), path[1:k-1])
+        return !_columnar(t) || _column(t, col) !== _column(t, col)
+    end
+end
 
 function _showsitself(srv::ExplorerServer, name)
     found = lookup(srv.tracker, name)
@@ -275,6 +287,7 @@ function handle_message(srv::ExplorerServer, raw)
         data = Base.invokelatest(dispatch, _scoped(srv, msg), string(get(msg, "type", "")), msg)
         return Dict{String,Any}("type" => "reply", "id" => id, "ok" => true, "data" => data)
     catch err
+        _log_error("A request failed", err; type = get(msg, "type", nothing), name = get(msg, "name", nothing), path = get(msg, "path", nothing))
         gone = err isa Union{VariableGone,EntryGone}
         return Dict{String,Any}("type" => "reply", "id" => id, "ok" => false, "gone" => gone, "busy" => err isa Busy,
             "error" => _truncate(sprint(showerror, err), 2000))
@@ -341,8 +354,12 @@ function _check_edit(srv::ExplorerServer, name, msg)
     return
 end
 
-function _after_edit(srv::ExplorerServer, name, value)
+function _after_edit(srv::ExplorerServer, name, value, from)
     _rescan(srv)
+    # The scan only notices a change of the preview, which most cells aren't part of. Tabs of the
+    # same variable, or of another that shares its data, show the edit too. `from` is the tab it
+    # was made in, which does already.
+    broadcast_message(srv, Dict{String,Any}("type" => "edited", "from" => from))
     return Dict{String,Any}("value" => value, "version" => version_of(srv.tracker, name))
 end
 
@@ -369,7 +386,7 @@ _undo_count(srv::ExplorerServer, name, tab) =
     @lock srv.lock count(e -> e.name == name && e.tab == tab, srv.undo)
 
 "Undo the last edit made in a tab. An edit that can't be undone is dropped."
-function _undo!(srv::ExplorerServer, name::String, tab::String)
+function _undo!(srv::ExplorerServer, name::String, tab::String, from = nothing)
     srv.readonly && throw(EditError("the explorer is read-only"))
     e = @lock srv.lock begin
         i = findlast(e -> e.name == name && e.tab == tab, srv.undo)
@@ -382,7 +399,7 @@ function _undo!(srv::ExplorerServer, name::String, tab::String)
     objectid(root) == e.root || throw(EditError("can't undo: `$name` was replaced after the edit"))
     x = resolve_path(root, e.path)
     v = undo_cell!(x, e)
-    reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, e.row, e.col)), v))
+    reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, e.row, e.col)), v), from)
     # Where the edit was, so that the window can show it.
     merge!(reply, Dict{String,Any}("path" => e.path, "row" => e.row, "col" => e.col, "undo" => _undo_count(srv, name, tab)))
     return reply
@@ -391,6 +408,10 @@ end
 function dispatch(srv::ExplorerServer, type::String, msg)
     if type == "list"
         return snapshot(srv.tracker)
+    elseif type == "log"
+        # An error in the page, or one that it showed.
+        @debug "In the window" exception = _truncate(string(get(msg, "text", "")), 5000)
+        return nothing
     end
     _require_idle(srv)
     if type == "describe"
@@ -477,12 +498,12 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         v = set_cell!(x, row, col, string(msg["value"]))
         tab = JSON.json(get(msg, "tab", path))
         _record_edit(srv, CellEdit(name, tab, root, path, row, col, old, v))
-        reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, row, col)), v))
+        reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, row, col)), v), get(msg, "from", nothing))
         reply["undo"] = _undo_count(srv, name, tab)
         return reply
     elseif type == "undo"
         # name and the path of the tab whose last cell edit to undo.
-        return _undo!(srv, string(msg["name"]), JSON.json(something(get(msg, "path", nothing), Any[])))
+        return _undo!(srv, string(msg["name"]), JSON.json(something(get(msg, "path", nothing), Any[])), get(msg, "from", nothing))
     elseif type == "set_value"
         # Rebinds a top-level scalar variable: name, the typed value and the version.
         name, path, x = _target(srv, msg)
@@ -490,7 +511,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         _editable(srv, name, path, x) && isempty(path) && viewkind(x) === :text ||
             throw(EditError("`$name` can't be edited here"))
         v = set_variable!(srv.tracker.mod, name, x, string(msg["value"]))
-        return _after_edit(srv, name, cellvalue(v))
+        return _after_edit(srv, name, cellvalue(v), get(msg, "from", nothing))
     end
     throw(ArgumentError("unknown message type `$type`"))
 end
@@ -516,6 +537,7 @@ function serve_data(srv::ExplorerServer, stream, query)
         _require_idle(srv)
         name, path, x = Base.invokelatest(_target, srv, msg)
     catch err
+        _log_error("Copying or exporting failed", err; name = get(query, "name", nothing))
         status = err isa Union{VariableGone,EntryGone} ? 404 : err isa Busy ? 503 : 400
         return _respond(stream, status, _truncate(sprint(showerror, err), 2000))
     end
@@ -567,6 +589,7 @@ function _serve_value(srv::ExplorerServer, stream, name, path, x, msg, mode::Str
             return _respond(stream, 200, code)
         end
     catch err
+        _log_error("Copying or exporting failed", err; name)
         return _respond(stream, 500, _truncate(sprint(showerror, err), 2000))
     end
     title = string(something(get(msg, "title", nothing), name))
@@ -577,6 +600,7 @@ function _serve_value(srv::ExplorerServer, stream, name, path, x, msg, mode::Str
     try
         tabular ? write_delimited(out, x, ','; rows, cols) : write_text(out, x)
     catch err
+        _log_error("Exporting failed", err; name)
         # The headers are gone already, so the error can only go into the file.
         write(out, "\n<error while exporting: ", sprint(showerror, err), ">\n")
     end
@@ -589,6 +613,7 @@ function _serve_picture(stream, name, p::Picture, msg, mode::String)
     bytes, mime = try
         draw(p.value)
     catch err
+        _log_error("Copying or exporting failed", err; name)
         return _respond(stream, 500, _truncate(sprint(showerror, err), 2000))
     end
     mode == "export" || return _respond(stream, 200, bytes; contenttype = string(mime))

@@ -450,6 +450,43 @@ end
     @test VE.resolve_path(t, [Dict("t" => [2, 2])]) == [2, 3]
     @test VE.resolve_path(ColTable(t), [Dict("t" => [1, 1])]) == 10
     @test VE.resolve_path([(a = 1, b = "x"), (a = 2, b = "y")], [Dict("t" => [2, 2])]) == "y"
+
+    # Rows and columns.
+    row, col = VE.resolve_path(M, [Dict("row" => 2)]), VE.resolve_path(M, [Dict("col" => 3)])
+    @test row == [2, 4, 6] && col == [5, 6] && VE.viewkind(row) === :grid
+    VE.set_cell!(row, 3, 0, "60")
+    @test M[2, 3] == 60 && col == [5, 60]                  # not copies
+    @test VE.resolve_path(M, [Dict("row" => 2), Dict("a" => [1])]) == 2
+    @test_throws BoundsError VE.resolve_path(M, [Dict("row" => 3)])
+    @test_throws VE.EntryGone VE.resolve_path([1, 2], [Dict("row" => 1)])
+    cube = reshape(1:24, 2, 3, 4)
+    slice = Dict("s" => [1, 1, 2], "r" => 3, "c" => 2)
+    @test VE.resolve_path(cube, [slice, Dict("row" => 4)]) == cube[1, :, 4] && VE.resolve_path(cube, [slice, Dict("col" => 3)]) == cube[1, 3, :]
+    shifted = OffsetArray([1 2; 3 4], -1:0, 5:6)
+    @test collect(VE.resolve_path(shifted, [Dict("row" => 2)])) == [3, 4] && collect(VE.resolve_path(shifted, [Dict("col" => 1)])) == [1, 3]
+    for table in (t, ColTable(t))
+        @test VE.resolve_path(table, [Dict("row" => 2)]) === (a = 20, b = t.b[2])
+        @test VE.resolve_path(table, [Dict("col" => "a")]) === t.a
+        @test_throws VE.EntryGone VE.resolve_path(table, [Dict("col" => "gone")])
+        @test_throws BoundsError VE.resolve_path(table, [Dict("row" => 3)])
+    end
+    rows = [(a = 1, b = "x"), (a = 2, b = "y")]
+    @test VE.resolve_path(rows, [Dict("row" => 2)]) == rows[2] && VE.resolve_path(rows, [Dict("col" => "b")]) == ["x", "y"]
+    undefined = (s = Vector{String}(undef, 1),)
+    @test VE.resolve_path(undefined, [Dict("row" => 1)]).s === Symbol("#undef")
+    # The columns of a vector of rows are copies, so an edit of one would be lost.
+    m = Module(:LineTest)
+    Core.eval(m, :(rows = $rows; t = $t; M = $M))
+    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    VE.scan!(srv.tracker; full = true)
+    ask(type, name, path; more...) = VE.handle_message(srv, JSON.json(Dict("type" => type, "name" => name, "path" => path, (string(k) => v for (k, v) in more)...)))
+    iseditable(name, step) = ask("describe", name, [step])["data"]["editable"]
+    @test !iseditable("rows", Dict("col" => "a")) && iseditable("t", Dict("col" => "a")) && iseditable("M", Dict("row" => 1))
+    @test !iseditable("t", Dict("row" => 1))
+    r = ask("set_cell", "t", [Dict("col" => "a")]; row = 1, col = 0, value = "11", old = 10, version = VE.version_of(srv.tracker, "t"), tab = [Dict("col" => "a")])
+    @test r["ok"] && t.a == [11, 20] && ask("undo", "t", [Dict("col" => "a")])["ok"] && t.a == [10, 20]
+    @test !ask("set_cell", "rows", [Dict("col" => "a")]; row = 1, col = 0, value = "5", old = 1, version = VE.version_of(srv.tracker, "rows"))["ok"]
+
     @test VE.describe(t)["namedtuple"] && !VE.describe(ColTable(t))["namedtuple"]
     @test VE.describe(M)["ndims"] == 2 && VE.describe(nested)["ndims"] == 1
 
@@ -1491,6 +1528,20 @@ end
         @test set("s", 1, "ok", "new")["ok"]
         @test !set("s", 2, "\ufffd", "new")["ok"]
         @test !VE.editable(m, "bad", [], m.bad)
+
+        # The windows hear of each edit, also if the preview stays the same.
+        HTTP.WebSockets.open("ws://127.0.0.1:$(srv.port)/ws?token=$(srv.token)"; headers = ["Origin" => "http://127.0.0.1:$(srv.port)"]) do ws
+            next_of_type(type) = (while true; msg = JSON.parse(HTTP.WebSockets.receive(ws)); msg["type"] == type && return msg; end)
+            next_of_type("hello")
+            version = VE.version_of(t, "v")
+            HTTP.WebSockets.send(ws, JSON.json(Dict("id" => 1, "type" => "set_cell", "name" => "v", "row" => 60, "col" => 0,
+                "old" => 60, "value" => "0", "version" => version, "from" => "tab 1")))
+            @test next_of_type("edited")["from"] == "tab 1"
+            @test next_of_type("reply")["ok"] && VE.version_of(t, "v") == version && m.v[60] == 0
+            HTTP.WebSockets.send(ws, JSON.json(Dict("id" => 2, "type" => "undo", "name" => "v", "path" => [], "from" => "tab 2")))
+            @test next_of_type("edited")["from"] == "tab 2"
+            @test next_of_type("reply")["ok"] && m.v[60] == 60
+        end
     finally
         VE.stop_server(srv)
     end
@@ -1923,6 +1974,43 @@ end
         filter!(!=(pkgs), LOAD_PATH)
     end
 
+    # A package that is only a dependency of another in the environment, as Makie is of CairoMakie.
+    env = mktempdir()
+    ids = Dict("SavedTypesOuter" => "7a0f3c52-7f0e-4c57-9a43-0d5a7c3d1b01", "SavedTypesInner" => "7a0f3c52-7f0e-4c57-9a43-0d5a7c3d1b02")
+    for (p, code) in ("SavedTypesOuter" => "import SavedTypesInner", "SavedTypesInner" => "struct T; x::Any; end")
+        mkpath(joinpath(env, p, "src"))
+        write(joinpath(env, p, "src", "$p.jl"), "module $p\n$code\nend")
+    end
+    write(joinpath(env, "Project.toml"), "[deps]\nSavedTypesOuter = \"$(ids["SavedTypesOuter"])\"\n")
+    write(joinpath(env, "Manifest.toml"), """
+        manifest_format = "2.0"
+        [[deps.SavedTypesInner]]
+        path = "SavedTypesInner"
+        uuid = "$(ids["SavedTypesInner"])"
+        [[deps.SavedTypesOuter]]
+        deps = ["SavedTypesInner"]
+        path = "SavedTypesOuter"
+        uuid = "$(ids["SavedTypesOuter"])"
+        """)
+    code = """
+        push!(LOAD_PATH, $(repr(env)))
+        import VariableExplorer, SavedTypesOuter
+        T = SavedTypesOuter.SavedTypesInner.T
+        VariableExplorer.write_jld2($(repr(file)), [:a => T((1, "b")), :types => Any[Tuple, NTuple]])
+        """
+    run(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $code`)
+    push!(LOAD_PATH, env)
+    try
+        r = VE.read_jld2(file)
+        @test r.packages == ["SavedTypesInner"] && isempty(r.missing_packages) && isempty(r.skipped)
+        a = Dict(r.vars)[:a]
+        @test !VE._isrebuilt(a) && string(typeof(a)) == "SavedTypesInner.T" && a.x == (1, "b")
+        @test VE._indirect_package("NoSuchPackage") === nothing
+    finally
+        filter!(!=(env), LOAD_PATH)
+    end
+    @test VE._reason(StackOverflowError()) == "it is nested too deeply"
+
     # Variables are set as in the REPL: constants and declared types are respected.
     m = Module(:LoadTest)
     Core.eval(m, :(const c = 1; n::Int = 2; f() = 1))
@@ -1990,6 +2078,65 @@ end
         VE.stop_server(srv)
     end
     @test !ispath(folder)
+end
+
+@testset "log of debug mode" begin
+    m = Module(:LogTest)
+    Core.eval(m, :(v = [1, 2, 3]; bad = $(BadMethods(1))))
+    dir = mktempdir()
+    log = VE.open_log(dir)
+    ex = VE._start_explorer(m, 0, false, log)
+    text() = read(log.path, String)
+    try
+        # A connection's task inherits the logger.
+        HTTP.WebSockets.open("ws://127.0.0.1:$(ex.server.port)/ws?token=$(ex.server.token)"; headers = ["Origin" => "http://127.0.0.1:$(ex.server.port)"]) do ws
+            # Updates can come in between.
+            next_of_type(type) = (while true; msg = JSON.parse(HTTP.WebSockets.receive(ws)); msg["type"] == type && return msg; end)
+            @test next_of_type("hello")["debug"] == true
+            ask(msg) = (HTTP.WebSockets.send(ws, JSON.json(msg)); next_of_type("reply"))
+            ask(Dict("id" => 1, "type" => "nonsense"))
+            ask(Dict("id" => 2, "type" => "describe", "name" => "gone"))
+            ask(Dict("id" => 3, "type" => "log", "text" => "TypeError at http://x/?token=abc123"))
+        end
+        @test occursin("Started", text()) && occursin(string(VERSION), text())
+        @test occursin("unknown message type `nonsense`", text()) && occursin("dispatch(", text())
+        @test occursin("`gone` no longer exists", text())
+        @test occursin("no preview", text())               # an error that the list hides
+        @test occursin("TypeError at http://x/?token=…", text()) && !occursin("abc123", text())
+        @test !occursin(ex.server.token, text())
+        # What is hidden from the REPL is in the log. Other packages' debug messages aren't.
+        parent = Test.TestLogger()
+        Base.CoreLogging.with_logger(parent) do
+            VE.with_log(log) do
+                VE._quietly(() -> @warn "hidden")
+                @warn "passed on"
+                @debug "of another module"
+            end
+        end
+        @test [r.message for r in parent.logs] == ["passed on"]
+        @test occursin("[Warn] Main: hidden", text()) && occursin("passed on", text()) && !occursin("of another module", text())
+        VE._write_log(log, Base.CoreLogging.Warn, "odd", Main; exception = (StackOverflowError(), []), x = BadSize())
+        @test occursin("StackOverflowError", text()) && occursin("odd", text())
+    finally
+        VE._shutdown!(ex)
+    end
+    @test !isopen(log.io)
+    VE._write_log(log, Base.CoreLogging.Warn, "too late", Main)
+    @test !occursin("too late", text())
+    @test VE.hello_message(ex.server)["debug"] == false
+
+    # The folder can be chosen.
+    @test VE._logdir(false) === nothing && endswith(VE._logdir(true), joinpath("logs", "VariableExplorer"))
+    cd(dir) do
+        @test VE._logdir("a/b/") == VE._logdir("a/b") == joinpath(pwd(), "a", "b")
+        log = VE.open_log(VE._logdir("a/b"))
+        VE.close_log(log)
+        @test isfile(log.path) && VE._logdir(log) == VE._logdir("a/b")
+        Sys.isunix() && @test filemode(log.path) & 0o077 == 0
+    end
+    @test VE._logdir("~/x") == joinpath(homedir(), "x")
+    @test_throws ArgumentError VE._logdir("")
+    @test_throws Base.IOError VE.open_log(joinpath(log.path, "x"))        # in a file
 end
 
 @testset "REPL hook" begin
@@ -2092,6 +2239,12 @@ function nonpublic_names(mod::Module, code::String)
     end
     walk(Meta.parseall(code))
     return found
+end
+
+@testset "code quality" begin
+    # Without the flags for coverage, which this adds nothing to.
+    cmd = `$(Base.julia_cmd()) --code-coverage=none --startup-file=no --project=$(Base.active_project()) $(joinpath(@__DIR__, "quality.jl"))`
+    @test success(pipeline(cmd; stdout, stderr))
 end
 
 @testset "use of internals is documented" begin
