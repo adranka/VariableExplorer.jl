@@ -1,7 +1,7 @@
 module UnitfulExt
 
 import VariableExplorer
-using Unitful: NoUnits, Quantity, ustrip
+using Unitful: Unitful, NoUnits, Quantity, ustrip
 
 function VariableExplorer.columnunit(::Type{Quantity{N,D,U}}) where {N<:Real,D,U}
     unit = U()
@@ -14,7 +14,9 @@ function VariableExplorer.showcode(io::IO, a::Array{<:Union{Missing,Quantity}})
     numbers = VariableExplorer.unitless(a)
     numbers === a && return show(io, a)
     show(io, collect(numbers))
-    print(io, "u\"", replace(VariableExplorer.columnunit(nonmissingtype(eltype(a))).label, ' ' => '*'), '"')
+    # `u"…"` can't read exponents like `s⁻¹`, which Unitful prints by default on macOS.
+    unit = sprint(show, Unitful.unit(nonmissingtype(eltype(a))); context = :fancy_exponent => false)
+    print(io, "u\"", replace(unit, ' ' => '*'), '"')
     return
 end
 

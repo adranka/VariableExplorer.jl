@@ -923,7 +923,12 @@ end
     @test VE.set_cell!([20.0, 21.0]u"°C", 1, 0, "25") == 25.0u"°C"
     using_u = Module(:UsingUnits)
     Core.eval(using_u, :(using Unitful))
-    @test all(x -> isequal(Core.eval(using_u, Meta.parse(juliacode(x))), x), (q, gaps, [1.0 2.0]u"kg*m^2/s"))
+    # Unitful prints `s⁻¹` by default on macOS and `s^-1` elsewhere.
+    for fancy in ("true", "false")
+        withenv("UNITFUL_FANCY_EXPONENTS" => fancy) do
+            @test all(x -> isequal(Core.eval(using_u, Meta.parse(juliacode(x))), x), (q, gaps, [1.0 2.0]u"kg*m^2/s"))
+        end
+    end
 
     m = Module(:UnitTest)
     Core.eval(m, :(t = (len = $q, g = ["a", "b", "a"]); w = $(3.5u"kg")))
