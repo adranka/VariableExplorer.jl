@@ -102,6 +102,9 @@ function handleMessage(msg) {
     case 'update':
       applyUpdate(msg);
       break;
+    case 'edited':
+      for (const tab of tabs.values()) if (tab.editId !== msg.from) tab.markStale();
+      break;
   }
 }
 
@@ -345,6 +348,7 @@ function updateCount() {
 // Tabs
 
 const tabs = new Map();
+const PAGE_ID = Math.random().toString(36).slice(2);   // tells the tabs of this window from another's
 
 // The tabs are in one pane, or in two beside or above each other. Each has its own tab bar and
 // shows one of its tabs. New tabs open in the focused one, whose tab the keyboard acts on.
@@ -640,6 +644,7 @@ class Tab {
   // `source`, the path and title of a table, makes this the tab of its pivot table.
   constructor(key, ref, path, title, source = null) {
     this.key = key;
+    this.editId = `${PAGE_ID} ${key}`;
     this.pane = focusedPane;
     this.ref = ref;
     this.pivot = source && new PivotPane(this, source);
@@ -983,7 +988,7 @@ class Tab {
     };
     const save = async () => {
       try {
-        await request('set_value', { ...this.ref, value: input.value, version: d.version });
+        await request('set_value', { ...this.ref, value: input.value, version: d.version, from: this.editId });
         toast(`Changed ${this.title}`);
         done();
       } catch (err) {
@@ -1072,7 +1077,7 @@ class Tab {
       const res = await request('set_cell', {
         ...this.ref, path: this.editedPath, row, col,
         tab: this.path, value: e.newValue == null ? '' : String(e.newValue), version: this.desc.version,
-        old: this.editedValue,
+        old: this.editedValue, from: this.editId,
       });
       this.desc.version = res.version;
       this.undoBtn.hidden = !res.undo;
@@ -1093,7 +1098,7 @@ class Tab {
   async undo() {
     let res;
     try {
-      res = await request('undo', { ...this.ref, path: this.path });
+      res = await request('undo', { ...this.ref, path: this.path, from: this.editId });
     } catch (err) {
       toast(err.message, true);
       if (!err.busy) this.markStale();   // the edit was dropped, so the button may go

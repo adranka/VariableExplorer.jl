@@ -354,8 +354,12 @@ function _check_edit(srv::ExplorerServer, name, msg)
     return
 end
 
-function _after_edit(srv::ExplorerServer, name, value)
+function _after_edit(srv::ExplorerServer, name, value, from)
     _rescan(srv)
+    # The scan only notices a change of the preview, which most cells aren't part of. Tabs of the
+    # same variable, or of another that shares its data, show the edit too. `from` is the tab it
+    # was made in, which does already.
+    broadcast_message(srv, Dict{String,Any}("type" => "edited", "from" => from))
     return Dict{String,Any}("value" => value, "version" => version_of(srv.tracker, name))
 end
 
@@ -382,7 +386,7 @@ _undo_count(srv::ExplorerServer, name, tab) =
     @lock srv.lock count(e -> e.name == name && e.tab == tab, srv.undo)
 
 "Undo the last edit made in a tab. An edit that can't be undone is dropped."
-function _undo!(srv::ExplorerServer, name::String, tab::String)
+function _undo!(srv::ExplorerServer, name::String, tab::String, from = nothing)
     srv.readonly && throw(EditError("the explorer is read-only"))
     e = @lock srv.lock begin
         i = findlast(e -> e.name == name && e.tab == tab, srv.undo)
@@ -395,7 +399,7 @@ function _undo!(srv::ExplorerServer, name::String, tab::String)
     objectid(root) == e.root || throw(EditError("can't undo: `$name` was replaced after the edit"))
     x = resolve_path(root, e.path)
     v = undo_cell!(x, e)
-    reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, e.row, e.col)), v))
+    reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, e.row, e.col)), v), from)
     # Where the edit was, so that the window can show it.
     merge!(reply, Dict{String,Any}("path" => e.path, "row" => e.row, "col" => e.col, "undo" => _undo_count(srv, name, tab)))
     return reply
@@ -494,12 +498,12 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         v = set_cell!(x, row, col, string(msg["value"]))
         tab = JSON.json(get(msg, "tab", path))
         _record_edit(srv, CellEdit(name, tab, root, path, row, col, old, v))
-        reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, row, col)), v))
+        reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, row, col)), v), get(msg, "from", nothing))
         reply["undo"] = _undo_count(srv, name, tab)
         return reply
     elseif type == "undo"
         # name and the path of the tab whose last cell edit to undo.
-        return _undo!(srv, string(msg["name"]), JSON.json(something(get(msg, "path", nothing), Any[])))
+        return _undo!(srv, string(msg["name"]), JSON.json(something(get(msg, "path", nothing), Any[])), get(msg, "from", nothing))
     elseif type == "set_value"
         # Rebinds a top-level scalar variable: name, the typed value and the version.
         name, path, x = _target(srv, msg)
@@ -507,7 +511,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         _editable(srv, name, path, x) && isempty(path) && viewkind(x) === :text ||
             throw(EditError("`$name` can't be edited here"))
         v = set_variable!(srv.tracker.mod, name, x, string(msg["value"]))
-        return _after_edit(srv, name, cellvalue(v))
+        return _after_edit(srv, name, cellvalue(v), get(msg, "from", nothing))
     end
     throw(ArgumentError("unknown message type `$type`"))
 end

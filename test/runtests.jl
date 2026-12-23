@@ -1528,6 +1528,20 @@ end
         @test set("s", 1, "ok", "new")["ok"]
         @test !set("s", 2, "\ufffd", "new")["ok"]
         @test !VE.editable(m, "bad", [], m.bad)
+
+        # The windows hear of each edit, also if the preview stays the same.
+        HTTP.WebSockets.open("ws://127.0.0.1:$(srv.port)/ws?token=$(srv.token)"; headers = ["Origin" => "http://127.0.0.1:$(srv.port)"]) do ws
+            next_of_type(type) = (while true; msg = JSON.parse(HTTP.WebSockets.receive(ws)); msg["type"] == type && return msg; end)
+            next_of_type("hello")
+            version = VE.version_of(t, "v")
+            HTTP.WebSockets.send(ws, JSON.json(Dict("id" => 1, "type" => "set_cell", "name" => "v", "row" => 60, "col" => 0,
+                "old" => 60, "value" => "0", "version" => version, "from" => "tab 1")))
+            @test next_of_type("edited")["from"] == "tab 1"
+            @test next_of_type("reply")["ok"] && VE.version_of(t, "v") == version && m.v[60] == 0
+            HTTP.WebSockets.send(ws, JSON.json(Dict("id" => 2, "type" => "undo", "name" => "v", "path" => [], "from" => "tab 2")))
+            @test next_of_type("edited")["from"] == "tab 2"
+            @test next_of_type("reply")["ok"] && m.v[60] == 60
+        end
     finally
         VE.stop_server(srv)
     end
