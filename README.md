@@ -276,6 +276,7 @@ million cells are too big to copy: export them instead.
 `variable_explorer()` again brings the window back if you closed it.
 `variable_explorer(browser = true)` opens the explorer in your web browser instead of a
 window, and `variable_explorer(MyModule)` shows the variables of another module.
+`variable_explorer(browser = true, port = 8080)` uses port 8080 instead of any free one.
 
 ### Saving and loading variables
 

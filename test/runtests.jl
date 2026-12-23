@@ -2144,6 +2144,30 @@ end
     @test_throws Base.IOError VE.open_log(joinpath(log.path, "x"))        # in a file
 end
 
+@testset "choosing the port" begin
+    m = Module(:PortTest)
+    # A port that was free a moment ago.
+    srv = VE.start_server(VE.Tracker(m))
+    port = srv.port
+    @test_throws "can't use port $port" VE._check_port(port)
+    @test_throws "can't use port $port" variable_explorer(m; port)
+    @test VE.EXPLORER[] === nothing
+    VE.stop_server(srv)
+    @test VE._check_port(port) === nothing
+    # It can be used again at once, as when only another option changes.
+    for _ in 1:2
+        ex = VE._start_explorer(m, 0; port)
+        try
+            @test ex.server.port == port
+            @test HTTP.get(VE.server_url(ex.server)).status == 200
+        finally
+            VE._shutdown!(ex)
+        end
+    end
+    @test_throws ArgumentError variable_explorer(m; port = -1)
+    @test_throws ArgumentError variable_explorer(m; port = 65536)
+end
+
 @testset "REPL hook" begin
     m = Module(:HookTest)
     t = VE.Tracker(m)
