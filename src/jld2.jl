@@ -130,7 +130,9 @@ function _read_jld2(file, only)
             for name in keys(io)
                 only === nothing || name in only || continue
                 try
-                    push!(vars, Symbol(name) => _ungroup(io[name]))
+                    v = _ungroup(io[name])
+                    _afterload_all!(v)
+                    push!(vars, Symbol(name) => v)
                 catch err
                     _log_error("Can't load a variable", err; name)
                     push!(skipped, _skipped(name, _reason(err)))
@@ -181,18 +183,58 @@ _ungroup(g::JLD2.Group) = Dict{String,Any}(k => _ungroup(g[k]) for k in keys(g))
 
 "Whether JLD2 made up a type for `x`, or a value inside it, as its own type isn't defined."
 function _isrebuilt(@nospecialize(x))
+    types = IdDict{Any,Bool}()
+    return _anyinside(x) do v
+        T = typeof(v)
+        return get!(() -> occursin("JLD2.Reconstructed", string(T)), types, T)
+    end
+end
+
+"""
+    afterload!(v)
+
+Called for each value in a loaded file, also those inside others, to drop what is of no use in
+another process than the one that saved it. The extensions in `ext` add methods.
+"""
+afterload!(@nospecialize(v)) = nothing
+
+_afterload_all!(@nospecialize(x)) = (_anyinside(v -> (afterload!(v); false), x); nothing)
+
+"""
+    loadhint(v) -> Union{Nothing,String}
+
+What is still needed to display the value `v` of a loaded file, to follow "To display `v`, ", or
+`nothing`. The extensions in `ext` add methods.
+"""
+loadhint(@nospecialize(v)) = nothing
+
+"The hints for variables, given as name => value, or for values inside them: a sentence for each hint."
+function _loadhints(vars)
+    names = Dict{String,Vector{String}}()
+    for (name, x) in vars
+        _anyinside(x) do v
+            hint = loadhint(v)
+            hint === nothing && return false
+            push!(get!(Vector{String}, names, hint), String(name))
+            return true
+        end
+    end
+    return sort!(["To display $(join(sort!(n), ", ", " and ")), $hint." for (hint, n) in names])
+end
+
+"Whether `f` is `true` for `x` or a value inside it. It stops at the first one."
+function _anyinside(f, @nospecialize(x))
     left = Any[x]
     seen = Base.IdSet{Any}()
-    types = IdDict{Any,Bool}()
     while !isempty(left)
         v = pop!(left)
-        T = typeof(v)
-        get!(() -> occursin("JLD2.Reconstructed", string(T)), types, T) && return true
-        _isleaf(T) && continue
+        # Before `f`, so that it is called once.
         if ismutable(v)
             v in seen && continue
             push!(seen, v)
         end
+        f(v) && return true
+        _isleaf(typeof(v)) && continue
         if v isa Union{Array,GenericMemory}
             _isleaf(eltype(v)) && continue
             for i in eachindex(v)
@@ -362,10 +404,11 @@ function load_variables!(srv::ExplorerServer, file; replace::Bool = false, keep:
     (; vars, skipped, packages, missing_packages) = read_jld2(file)
     # A command may have started while the file was read.
     _require_idle(srv)
-    result = assign_variables!(mod, vars)
+    # Reading the file may have loaded packages, whose methods this function can't see yet.
+    result = Base.invokelatest(assign_variables!, mod, vars)
     _rescan(srv)
     values = Dict(vars)
-    rebuilt = filter(n -> _isrebuilt(values[Symbol(n)]), result.loaded)
+    rebuilt = filter(n -> Base.invokelatest(_isrebuilt, values[Symbol(n)]), result.loaded)
     if keep && !isempty(rebuilt)
         kept = mv(file, joinpath(mktempdir(; prefix = "VariableExplorer_"), "variables.jld2"))
         @lock srv.lock push!(srv.standins, StandIns(kept, Dict{Symbol,Any}(Symbol(n) => values[Symbol(n)] for n in rebuilt)))
@@ -374,7 +417,8 @@ function load_variables!(srv::ExplorerServer, file; replace::Bool = false, keep:
     end
     return Dict{String,Any}("loaded" => result.loaded, "skipped" => [skipped; result.skipped],
         "packages" => packages, "missing_packages" => missing_packages,
-        "rebuilt" => rebuilt)
+        "rebuilt" => rebuilt,
+        "hints" => Base.invokelatest(_loadhints, [Symbol(n) => values[Symbol(n)] for n in result.loaded]))
 end
 
 # ---------------------------------------------------------------------------
@@ -419,7 +463,7 @@ now. Those for which they aren't stay as they are, and so do variables set since
 """
 function fix_variables!(srv::ExplorerServer)
     prune_standins!(srv)
-    fixed, failed = String[], Dict{String,Any}[]
+    fixed, failed, hints = String[], Dict{String,Any}[], String[]
     packages, missing_packages = Set{String}(), Set{String}()
     for s in @lock(srv.lock, copy(srv.standins))
         r = read_jld2(s.file, Set(String(n) for n in keys(s.vars)))
@@ -430,14 +474,15 @@ function fix_variables!(srv::ExplorerServer)
         _require_idle(srv)
         prune_standins!(srv)
         vars = filter(((n, v),) -> haskey(s.vars, n) && !Base.invokelatest(_isrebuilt, v), r.vars)
-        result = assign_variables!(srv.tracker.mod, vars)
+        result = Base.invokelatest(assign_variables!, srv.tracker.mod, vars)
         append!(fixed, result.loaded)
+        append!(hints, Base.invokelatest(_loadhints, filter(((n, _),) -> String(n) in result.loaded, vars)))
         append!(failed, result.skipped)
     end
     _rescan(srv)
     if prune_standins!(srv) || !isempty(fixed)
         broadcast_message(srv, standins_message(srv))
     end
-    return Dict{String,Any}("fixed" => sort!(fixed), "left" => standin_names(srv), "skipped" => failed,
+    return Dict{String,Any}("fixed" => sort!(fixed), "left" => standin_names(srv), "skipped" => failed, "hints" => hints,
         "packages" => sort!(collect(packages)), "missing_packages" => sort!(collect(missing_packages)))
 end

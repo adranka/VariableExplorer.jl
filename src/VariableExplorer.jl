@@ -60,7 +60,7 @@ const EXPLORER_LOCK = ReentrantLock()
 const THREAD_HINT_SHOWN = Ref(false)
 
 """
-    variable_explorer([mod::Module]; browser = false, readonly = false, poll_interval = 0.5, debug = false)
+    variable_explorer([mod::Module]; browser = false, port = 0, readonly = false, poll_interval = 0.5, debug = false)
 
 Open the variable explorer window for the variables in `mod`, which is `Main` unless given.
 
@@ -85,6 +85,10 @@ string, symbol, character, date or other value that can be read from text change
 The window is an Electron window. With `browser = true`, or if Electron can't start,
 the explorer opens in your web browser instead.
 
+The explorer listens on a free port that the system picks, or on `port` if given, such as
+`port = 8080`. It is an error if another program uses that port. Changing it opens the window anew.
+The address also needs the access token, so open it with `browser = true`.
+
 With `debug = true`, errors and warnings are also written to a log file, whose path is printed.
 `debug = "some/folder"` puts it in that folder, which is made if needed. Turning this on or off, or
 changing the folder, opens the window anew.
@@ -92,18 +96,20 @@ changing the folder, opens the window anew.
 Calling it again brings the window back if it was closed. `close_variable_explorer()`
 stops it.
 """
-function variable_explorer(mod::Union{Module,Nothing} = nothing; browser::Bool = false, readonly::Bool = false, poll_interval::Real = 0.5, debug::Union{Bool,AbstractString} = false)
+function variable_explorer(mod::Union{Module,Nothing} = nothing; browser::Bool = false, port::Integer = 0, readonly::Bool = false, poll_interval::Real = 0.5, debug::Union{Bool,AbstractString} = false)
     attach_vscode!()
     mod = _shown_module(mod)
     readonly |= _isworkspace(mod)
     logdir = _logdir(debug)
+    0 <= port <= 65535 || throw(ArgumentError("`port` must be from 1 to 65535, or 0 for any free one, not $port"))
     ex = @lock EXPLORER_LOCK begin
         ex = EXPLORER[]
-        if ex === nothing || !_sameshown(ex.mod, mod) || ex.server.readonly != readonly || _logdir(ex.log) != logdir
-            # First, as it fails if the folder can't be written to.
+        if ex === nothing || !_sameshown(ex.mod, mod) || ex.server.readonly != readonly || _logdir(ex.log) != logdir || !(port in (0, ex.server.port))
+            # First, as these fail if the port is taken or the folder can't be written to.
+            port == 0 || (ex !== nothing && ex.server.port == port) || _check_port(port)
             log = logdir === nothing ? nothing : open_log(logdir)
             ex === nothing || _shutdown!(ex)
-            ex = _start_explorer(mod, poll_interval, readonly, log)
+            ex = _start_explorer(mod, poll_interval, readonly, log; port)
             EXPLORER[] = ex
         end
         ex
@@ -137,15 +143,15 @@ access token, so don't share it.
 """
 explorer_url() = (ex = EXPLORER[]; ex === nothing ? nothing : server_url(ex.server))
 
-function _start_explorer(mod::Module, poll_interval::Real, readonly::Bool = false, log::Union{Nothing,LogFile} = nothing)
+function _start_explorer(mod::Module, poll_interval::Real, readonly::Bool = false, log::Union{Nothing,LogFile} = nothing; port::Integer = 0)
     return with_log(log) do
         log === nothing || _log_versions(mod; readonly, poll_interval)
-        _start_explorer(mod, poll_interval, readonly, log, Tracker(mod))
+        _start_explorer(mod, poll_interval, readonly, log, Tracker(mod); port)
     end
 end
 
-function _start_explorer(mod, poll_interval, readonly, log, tracker::Tracker)
-    server = start_server(tracker; readonly)
+function _start_explorer(mod, poll_interval, readonly, log, tracker::Tracker; port::Integer = 0)
+    server = start_server(tracker; port, readonly)
     tracker.onchange = (a, c, r, cmd) -> on_tracker_change(server, a, c, r, cmd)
     tracker.isactive = () -> hasclients(server)
     tracker.sync = kind -> sync!(server, kind)

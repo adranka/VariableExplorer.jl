@@ -40,6 +40,12 @@ Base.getindex(x::ZeroArray{T,N}, i::Vararg{Int,N}) where {T,N} = x.a[(i .+ 1)...
 Base.setindex!(x::ZeroArray{T,N}, v, i::Vararg{Int,N}) where {T,N} = (x.a[(i .+ 1)...] = v)
 end
 
+# Like a figure that remembers the screens it was drawn on.
+mutable struct Drawn
+    screens::Vector{Int}
+    calls::Vector{Int}
+end
+
 struct Point
     x::Float64
     y::Float64
@@ -1905,6 +1911,25 @@ end
     @test d[:gpu] isa Vector{Int} && d[:gpu] == 1:3
     @test !VE._isrebuilt(d[:point])
 
+    # What is of no use in another process is dropped, once for each value.
+    VE.afterload!(d::Drawn) = (push!(d.calls, length(d.screens)); empty!(d.screens); nothing)
+    drawn = Drawn([1, 2], Int[])
+    VE.write_jld2(file, [:x => Dict("k" => (Any[drawn], drawn))])
+    list, same = only(VE.read_jld2(file).vars)[2]["k"]
+    @test list[1] === same && isempty(same.screens) && same.calls == [2] && length(drawn.screens) == 2
+
+    # A value can say what is needed to display it.
+    VE.loadhint(d::Drawn) = isempty(d.screens) ? "do this" : nothing
+    @test VE._loadhints([:b => [same], :a => (1, same), :c => drawn, :d => 1]) == ["To display a and b, do this."]
+    m = Module(:HintTest)
+    srv = VE.start_server(VE.Tracker(m; isidle = () -> true))
+    try
+        @test VE.load_variables!(srv, file)["hints"] == ["To display x, do this."]
+        @test VE.fix_variables!(srv)["hints"] == []
+    finally
+        VE.stop_server(srv)
+    end
+
     # Groups become dictionaries.
     VE.JLD2.jldopen(io -> (io["g/x"] = 1; io["g/h/y"] = 2), file, "w")
     @test VE.read_jld2(file).vars == [:g => Dict("x" => 1, "h" => Dict("y" => 2))]
@@ -1977,7 +2002,7 @@ end
     # A package that is only a dependency of another in the environment, as Makie is of CairoMakie.
     env = mktempdir()
     ids = Dict("SavedTypesOuter" => "7a0f3c52-7f0e-4c57-9a43-0d5a7c3d1b01", "SavedTypesInner" => "7a0f3c52-7f0e-4c57-9a43-0d5a7c3d1b02")
-    for (p, code) in ("SavedTypesOuter" => "import SavedTypesInner", "SavedTypesInner" => "struct T; x::Any; end")
+    for (p, code) in ("SavedTypesOuter" => "import SavedTypesInner", "SavedTypesInner" => "struct T; x::Any; end\n@enum E one two\nstruct P{X}; x::Any; end")
         mkpath(joinpath(env, p, "src"))
         write(joinpath(env, p, "src", "$p.jl"), "module $p\n$code\nend")
     end
@@ -1995,18 +2020,26 @@ end
     code = """
         push!(LOAD_PATH, $(repr(env)))
         import VariableExplorer, SavedTypesOuter
-        T = SavedTypesOuter.SavedTypesInner.T
-        VariableExplorer.write_jld2($(repr(file)), [:a => T((1, "b")), :types => Any[Tuple, NTuple]])
+        (; T, P, one) = SavedTypesOuter.SavedTypesInner
+        VariableExplorer.write_jld2($(repr(file)), [:a => T((1, "b")), :p => P{one}(1), :types => Any[Tuple, NTuple]])
         """
     run(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $code`)
     push!(LOAD_PATH, env)
+    m = Module(:NewTypesTest)
+    srv = VE.start_server(VE.Tracker(m; isidle = () -> true))
+    world = Base.get_world_counter()
     try
         r = VE.read_jld2(file)
         @test r.packages == ["SavedTypesInner"] && isempty(r.missing_packages) && isempty(r.skipped)
         a = Dict(r.vars)[:a]
         @test !VE._isrebuilt(a) && string(typeof(a)) == "SavedTypesInner.T" && a.x == (1, "b")
         @test VE._indirect_package("NoSuchPackage") === nothing
+        # Showing the type of `p` calls a method that the package defined when the file was read, as
+        # for a figure of CairoMakie. A request runs in the world from before that.
+        result = Base.invoke_in_world(world, VE.load_variables!, srv, file)
+        @test sort(result["loaded"]) == ["a", "p", "types"] && isempty(result["rebuilt"])
     finally
+        VE.stop_server(srv)
         filter!(!=(env), LOAD_PATH)
     end
     @test VE._reason(StackOverflowError()) == "it is nested too deeply"
@@ -2134,9 +2167,38 @@ end
         @test isfile(log.path) && VE._logdir(log) == VE._logdir("a/b")
         Sys.isunix() && @test filemode(log.path) & 0o077 == 0
     end
-    @test VE._logdir("~/x") == joinpath(homedir(), "x")
+    if Sys.iswindows()
+        # Either slash works, with or without one at the end.
+        @test VE._logdir("C:\\a\\b") == VE._logdir("C:\\a\\b\\") == VE._logdir("C:/a/b/") == "C:\\a\\b"
+    else
+        @test VE._logdir("~/x") == joinpath(homedir(), "x")
+    end
     @test_throws ArgumentError VE._logdir("")
     @test_throws Base.IOError VE.open_log(joinpath(log.path, "x"))        # in a file
+end
+
+@testset "choosing the port" begin
+    m = Module(:PortTest)
+    # A port that was free a moment ago.
+    srv = VE.start_server(VE.Tracker(m))
+    port = srv.port
+    @test_throws "can't use port $port" VE._check_port(port)
+    @test_throws "can't use port $port" variable_explorer(m; port)
+    @test VE.EXPLORER[] === nothing
+    VE.stop_server(srv)
+    @test VE._check_port(port) === nothing
+    # It can be used again at once, as when only another option changes.
+    for _ in 1:2
+        ex = VE._start_explorer(m, 0; port)
+        try
+            @test ex.server.port == port
+            @test HTTP.get(VE.server_url(ex.server)).status == 200
+        finally
+            VE._shutdown!(ex)
+        end
+    end
+    @test_throws ArgumentError variable_explorer(m; port = -1)
+    @test_throws ArgumentError variable_explorer(m; port = 65536)
 end
 
 @testset "REPL hook" begin
@@ -2257,6 +2319,7 @@ end
         listed = Set(m.match for span in eachmatch(r"`[^`\n]+`", page) for m in eachmatch(r"\w+!?", span.match))
         for dir in ("src", "ext"), file in readdir(joinpath(root, dir))
             mod = dir == "src" ? VE : Base.get_extension(VE, Symbol(first(splitext(file))))
+            mod === nothing && file == "MakieExt.jl" && continue      # Makie is too big to test with
             names = nonpublic_names(mod, read(joinpath(root, dir, file), String))
             # If this fails, use something public, or add a row to docs/src/internals.md.
             # The interface of Tables.jl is documented, but not marked as public.

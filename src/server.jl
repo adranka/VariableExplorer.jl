@@ -1,6 +1,6 @@
 # A local HTTP and WebSocket server that the window talks to.
 #
-# It listens on 127.0.0.1 only, on a random port, and every request must carry a random
+# It listens on 127.0.0.1 only, on a random port unless one is chosen, and every request must carry a random
 # token, so other web pages and other users of the machine can't read the variables.
 #
 # Messages from the window are JSON objects with an `id`, a `type`, a variable `name`
@@ -63,6 +63,17 @@ function start_server(tracker::Tracker; port::Integer = 0, readonly::Bool = fals
     end
     srv.port = HTTP.port(srv.http)
     return srv
+end
+
+# Throw an error if the server couldn't listen on `port`.
+function _check_port(port::Integer)
+    http = try
+        HTTP.listen!(_ -> nothing, "127.0.0.1", port)
+    catch err
+        error("VariableExplorer can't use port $port, maybe because another program does. Choose another one, or leave out `port` to use any free one. ($(sprint(showerror, err)))")
+    end
+    HTTP.forceclose(http)
+    return
 end
 
 function stop_server(srv::ExplorerServer)
