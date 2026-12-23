@@ -2134,7 +2134,12 @@ end
         @test isfile(log.path) && VE._logdir(log) == VE._logdir("a/b")
         Sys.isunix() && @test filemode(log.path) & 0o077 == 0
     end
-    @test VE._logdir("~/x") == joinpath(homedir(), "x")
+    if Sys.iswindows()
+        # Either slash works, with or without one at the end.
+        @test VE._logdir("C:\\a\\b") == VE._logdir("C:\\a\\b\\") == VE._logdir("C:/a/b/") == "C:\\a\\b"
+    else
+        @test VE._logdir("~/x") == joinpath(homedir(), "x")
+    end
     @test_throws ArgumentError VE._logdir("")
     @test_throws Base.IOError VE.open_log(joinpath(log.path, "x"))        # in a file
 end
