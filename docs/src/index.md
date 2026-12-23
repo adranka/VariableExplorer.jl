@@ -205,7 +205,8 @@ loaded yet appear when the command finishes.
 ### Finding out what went wrong
 
 `variable_explorer(debug = true)` also writes errors and warnings to a log file, and prints its path,
-in the folder `logs/VariableExplorer` of your Julia depot (`~/.julia`). The log has:
+in the folder `logs/VariableExplorer` of your Julia depot (`~/.julia`).
+`variable_explorer(debug = "my/logs")` uses the folder `my/logs` instead, and makes it if needed. The log has:
 
 - errors of the explorer with their stack traces, also those that it handles, such as a variable that
   can't be loaded or a value whose methods throw;

@@ -86,23 +86,24 @@ The window is an Electron window. With `browser = true`, or if Electron can't st
 the explorer opens in your web browser instead.
 
 With `debug = true`, errors and warnings are also written to a log file, whose path is printed.
-Turning this on or off opens the window anew.
+`debug = "some/folder"` puts it in that folder, which is made if needed. Turning this on or off, or
+changing the folder, opens the window anew.
 
 Calling it again brings the window back if it was closed. `close_variable_explorer()`
 stops it.
 """
-function variable_explorer(mod::Union{Module,Nothing} = nothing; browser::Bool = false, readonly::Bool = false, poll_interval::Real = 0.5, debug::Bool = false)
+function variable_explorer(mod::Union{Module,Nothing} = nothing; browser::Bool = false, readonly::Bool = false, poll_interval::Real = 0.5, debug::Union{Bool,AbstractString} = false)
     attach_vscode!()
     mod = _shown_module(mod)
     readonly |= _isworkspace(mod)
+    logdir = _logdir(debug)
     ex = @lock EXPLORER_LOCK begin
         ex = EXPLORER[]
-        if ex !== nothing && (!_sameshown(ex.mod, mod) || ex.server.readonly != readonly || (ex.log !== nothing) != debug)
-            _shutdown!(ex)
-            ex = nothing
-        end
-        if ex === nothing
-            ex = _start_explorer(mod, poll_interval, readonly, debug ? open_log() : nothing)
+        if ex === nothing || !_sameshown(ex.mod, mod) || ex.server.readonly != readonly || _logdir(ex.log) != logdir
+            # First, as it fails if the folder can't be written to.
+            log = logdir === nothing ? nothing : open_log(logdir)
+            ex === nothing || _shutdown!(ex)
+            ex = _start_explorer(mod, poll_interval, readonly, log)
             EXPLORER[] = ex
         end
         ex

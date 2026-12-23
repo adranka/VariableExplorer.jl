@@ -84,12 +84,22 @@ function _log_error(message, err; kwargs...)
     return
 end
 
-_logdir() = joinpath(first(DEPOT_PATH), "logs", "VariableExplorer")
+"The folder that the option `debug` stands for, or that a log is in; `nothing` for no log."
+_logdir(debug::Bool) = debug ? joinpath(abspath(first(DEPOT_PATH)), "logs", "VariableExplorer") : nothing
+function _logdir(dir::AbstractString)
+    isempty(dir) && throw(ArgumentError("the folder for the log, `debug`, is empty"))
+    # Without a separator at the end, to compare it with the folder of a log.
+    return dirname(joinpath(abspath(expanduser(String(dir))), "x"))
+end
+_logdir(::Nothing) = nothing
+_logdir(f::LogFile) = dirname(f.path)
 
-function open_log(dir = _logdir())
+function open_log(dir::String)
     mkpath(dir; mode = 0o700)
     path = joinpath(dir, Dates.format(Dates.now(), "yyyy-mm-dd_HHMMSS") * "_$(getpid()).log")
-    return LogFile(path, open(path, "a"), ReentrantLock())
+    io = open(path, "a")
+    chmod(path, 0o600)       # it can hold values, and others may be able to read the folder
+    return LogFile(path, io, ReentrantLock())
 end
 
 close_log(::Nothing) = nothing

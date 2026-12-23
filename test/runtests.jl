@@ -2124,6 +2124,19 @@ end
     VE._write_log(log, Base.CoreLogging.Warn, "too late", Main)
     @test !occursin("too late", text())
     @test VE.hello_message(ex.server)["debug"] == false
+
+    # The folder can be chosen.
+    @test VE._logdir(false) === nothing && endswith(VE._logdir(true), joinpath("logs", "VariableExplorer"))
+    cd(dir) do
+        @test VE._logdir("a/b/") == VE._logdir("a/b") == joinpath(pwd(), "a", "b")
+        log = VE.open_log(VE._logdir("a/b"))
+        VE.close_log(log)
+        @test isfile(log.path) && VE._logdir(log) == VE._logdir("a/b")
+        Sys.isunix() && @test filemode(log.path) & 0o077 == 0
+    end
+    @test VE._logdir("~/x") == joinpath(homedir(), "x")
+    @test_throws ArgumentError VE._logdir("")
+    @test_throws Base.IOError VE.open_log(joinpath(log.path, "x"))        # in a file
 end
 
 @testset "REPL hook" begin
