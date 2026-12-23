@@ -33,10 +33,12 @@ Then work in the REPL as usual. Each tab shows a variable in the way that suits 
 A named tuple or dictionary of vectors is shown as a table if the vectors have the same
 length, and as a tree otherwise.
 
-Right-click a cell of a vector, matrix or table and choose **Open in new tab** to see the
+Right-click a cell of a vector, matrix or table and choose **Open cell in new tab** to see the
 value in that cell in its own tab, such as the vector in `v = [1, 2, [3, 4, 5]]` as
-`v[3]`, `M[2, 3]` for a matrix, or `df[19, :name]` for a table. Tabs of cells can be
-copied, exported and edited like any other.
+`v[3]`, `M[2, 3]` for a matrix, or `df[19, :name]` for a table. **Open row in new tab** and **Open
+column in new tab** do the same for `M[2, :]` or `df[:, :name]`; the row of a table is shown as a tree
+of its values. These tabs can be copied and exported like any other. An edit in the tab of a column, or
+of the row of a matrix, changes the matrix or table itself.
 
 Open tabs refresh after each command, so in-place edits such as `v[1] = 99` show up too.
 Press Ctrl+W to close a tab, or right-click it to close the others, those to its right or
@@ -261,6 +263,8 @@ variables of your cells.
 Drag over cells to select a block of them, as in a spreadsheet, or Shift+click or press
 Shift and an arrow key to extend it. Drag over the row numbers to select whole rows, and
 press Ctrl+A or click the top left corner of the grid to select everything. Ctrl+C copies the selected cells, without column names.
+**Copy row** and **Copy column** in the right-click menu of a cell do so for all of its row or column,
+as sorted and filtered.
 
 Copy and Export are buttons on each tab, and in the right-click menu of a variable in the
 list or of an entry in a tree. Ctrl+C on a selected variable copies it, Ctrl+Shift+C

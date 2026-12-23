@@ -1043,6 +1043,27 @@ class Tab {
     return { path: [...this.path, { a: at }], title: `${this.title}[${at.map((p, k) => p + d.firsts[k] - 1).join(', ')}]` };
   }
 
+  // The path and title of a tab with the row or column (`what` is 'row' or 'col') of a cell. Not
+  // for a vector, nor for an array shown as a table, whose rows are elements.
+  linePath(what, e, colIndex, rowfirst, isTable) {
+    const d = this.desc;
+    const row = e.data && e.data._r, j = colIndex.get(e.column.getColId());
+    if (this.pivot || this.asTable || (!isTable && d.ndims === 1) || (what === 'row' ? row == null : j == null)) return null;
+    if (isTable) {
+      if (what === 'row') return { path: [...this.path, { row }], title: d.namedtuple ? `${this.title} row ${row}` : `${this.title}[${row}, :]` };
+      const { name } = d.columns[j];
+      const ident = /^[A-Za-z_][A-Za-z0-9_!]*$/.test(name);
+      const symbol = ident ? ':' + name : `Symbol(${JSON.stringify(name)})`;
+      return { path: [...this.path, { col: name }], title: !d.namedtuple ? `${this.title}[:, ${symbol}]` : ident ? `${this.title}.${name}` : `${this.title}[${symbol}]` };
+    }
+    const pos = what === 'row' ? row - rowfirst + 1 : j + 1;
+    const { r, c } = this.slice || { r: 0, c: 1 };
+    const at = (this.slice ? this.slice.pos : [0, 0]).map((p, k) => p + d.firsts[k] - 1);
+    at[what === 'row' ? r : c] = pos + d.firsts[what === 'row' ? r : c] - 1;
+    at[what === 'row' ? c : r] = ':';
+    return { path: [...this.gridPath(), { [what]: pos }], title: `${this.title}[${at.join(', ')}]` };
+  }
+
   // A grid cell was edited. Julia sets it in place and sends back the stored value.
   async editCell(e, colIndex, rowfirst, isTable) {
     const col = colIndex.get(e.column.getColId());
@@ -1257,12 +1278,21 @@ class Tab {
       const { r0, r1, cols } = selection.box;
       return `${formatCount(r1 - r0 + 1)}×${formatCount(selection.range.whole ? ncols : cols.size)}`;
     };
+    const openItem = (label, to) => (to ? [{ label, action: () => openTab(this.ref, to.path, to.title) }] : []);
+    // A vector has no rows or columns to tell from its cells and the whole.
+    const hasLines = isTable || d.ndims > 1;
+    const copyColumn = (colId) => {
+      // Up to the last row, whatever the filters leave.
+      copyValue({ ...this.target(), range: { r0: 0, r1: Number.MAX_SAFE_INTEGER, cols: [colIndex.get(colId)] }, what: 'the column' });
+    };
     host.addEventListener('contextmenu', (ev) => {
       const header = ev.target.closest('.ag-header-cell');
       if (!header || ev.target.closest('.ag-floating-filter')) return;
       const colId = header.getAttribute('col-id');
       if (!colIndex.has(colId)) return;
       const items = pivot ? [] : [{ label: 'Summary and plots', action: () => this.openSummary(colIndex.get(colId)) }];
+      items.unshift(...openItem('Open column in new tab', this.linePath('col', { column: { getColId: () => colId } }, colIndex, rowfirst, isTable)));
+      if (hasLines) items.push({ label: 'Copy column', action: () => copyColumn(colId) });
       if (canFormat(colId)) formatMenu(ev, colId, items);
       else if (items.length) showMenu(ev, items);
     });
@@ -1309,12 +1339,16 @@ class Tab {
         const open = inColumn ? this.cellPath(e, colIndex, rowfirst, isTable) : null;
         showMenu(e.event, [
           ...(pivot ? [{ label: 'Show the rows behind it', hint: 'Double-click', action: () => showRows(e) }] : []),
-          ...(open ? [{ label: 'Open in new tab', action: () => openTab(this.ref, open.path, open.title) }] : []),
+          ...openItem('Open cell in new tab', open),
+          ...openItem('Open row in new tab', this.linePath('row', e, colIndex, rowfirst, isTable)),
+          ...openItem('Open column in new tab', this.linePath('col', e, colIndex, rowfirst, isTable)),
           ...(inColumn ? [{ label: 'Summary and plots of the column', action: () => this.openSummary(colIndex.get(e.column.getColId())) }] : []),
           ...(canFormat(e.column.getColId()) ? [{ label: 'Number format…', action: () => formatMenu(e.event, e.column.getColId()) }] : []),
           selection.isBlock()
             ? { label: `Copy ${selectionSize()} cells`, hint: 'Ctrl+C', action: copySelection }
             : { label: 'Copy cell', hint: 'Ctrl+C', action: () => copyText(cellText(e), 'Copied the cell') },
+          ...(hasLines && e.data ? [{ label: 'Copy row', action: () => copyValue({ ...t, range: { r0: e.rowIndex, r1: e.rowIndex + 1 }, what: 'the row' }) }] : []),
+          ...(hasLines && colIndex.has(e.column.getColId()) ? [{ label: 'Copy column', action: () => copyColumn(e.column.getColId()) }] : []),
           { label: t.view ? 'Copy all rows shown' : 'Copy all', action: () => copyValue(t) },
           { label: t.view ? 'Copy rows shown as Julia code' : 'Copy all as Julia code', action: () => copyValue(t, 'julia') },
           { label: t.view ? 'Export rows shown…' : exportLabel(true), action: () => exportValue(t) },
@@ -1805,7 +1839,7 @@ async function copyValue(t, mode = 'copy') {
     }
     const text = await res.text();
     if (!res.ok) throw new Error(text);
-    const what = t.range ? 'the selected cells' : mode === 'julia' ? `${t.title} as Julia code` : t.title;
+    const what = t.range ? t.what || 'the selected cells' : mode === 'julia' ? `${t.title} as Julia code` : t.title;
     await copyText(text, `Copied ${what}${t.view && !t.range ? ', as sorted and filtered' : ''}`);
   } catch (err) {
     toast(err.message, true);

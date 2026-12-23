@@ -450,6 +450,43 @@ end
     @test VE.resolve_path(t, [Dict("t" => [2, 2])]) == [2, 3]
     @test VE.resolve_path(ColTable(t), [Dict("t" => [1, 1])]) == 10
     @test VE.resolve_path([(a = 1, b = "x"), (a = 2, b = "y")], [Dict("t" => [2, 2])]) == "y"
+
+    # Rows and columns.
+    row, col = VE.resolve_path(M, [Dict("row" => 2)]), VE.resolve_path(M, [Dict("col" => 3)])
+    @test row == [2, 4, 6] && col == [5, 6] && VE.viewkind(row) === :grid
+    VE.set_cell!(row, 3, 0, "60")
+    @test M[2, 3] == 60 && col == [5, 60]                  # not copies
+    @test VE.resolve_path(M, [Dict("row" => 2), Dict("a" => [1])]) == 2
+    @test_throws BoundsError VE.resolve_path(M, [Dict("row" => 3)])
+    @test_throws VE.EntryGone VE.resolve_path([1, 2], [Dict("row" => 1)])
+    cube = reshape(1:24, 2, 3, 4)
+    slice = Dict("s" => [1, 1, 2], "r" => 3, "c" => 2)
+    @test VE.resolve_path(cube, [slice, Dict("row" => 4)]) == cube[1, :, 4] && VE.resolve_path(cube, [slice, Dict("col" => 3)]) == cube[1, 3, :]
+    shifted = OffsetArray([1 2; 3 4], -1:0, 5:6)
+    @test collect(VE.resolve_path(shifted, [Dict("row" => 2)])) == [3, 4] && collect(VE.resolve_path(shifted, [Dict("col" => 1)])) == [1, 3]
+    for table in (t, ColTable(t))
+        @test VE.resolve_path(table, [Dict("row" => 2)]) === (a = 20, b = t.b[2])
+        @test VE.resolve_path(table, [Dict("col" => "a")]) === t.a
+        @test_throws VE.EntryGone VE.resolve_path(table, [Dict("col" => "gone")])
+        @test_throws BoundsError VE.resolve_path(table, [Dict("row" => 3)])
+    end
+    rows = [(a = 1, b = "x"), (a = 2, b = "y")]
+    @test VE.resolve_path(rows, [Dict("row" => 2)]) == rows[2] && VE.resolve_path(rows, [Dict("col" => "b")]) == ["x", "y"]
+    undefined = (s = Vector{String}(undef, 1),)
+    @test VE.resolve_path(undefined, [Dict("row" => 1)]).s === Symbol("#undef")
+    # The columns of a vector of rows are copies, so an edit of one would be lost.
+    m = Module(:LineTest)
+    Core.eval(m, :(rows = $rows; t = $t; M = $M))
+    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    VE.scan!(srv.tracker; full = true)
+    ask(type, name, path; more...) = VE.handle_message(srv, JSON.json(Dict("type" => type, "name" => name, "path" => path, (string(k) => v for (k, v) in more)...)))
+    iseditable(name, step) = ask("describe", name, [step])["data"]["editable"]
+    @test !iseditable("rows", Dict("col" => "a")) && iseditable("t", Dict("col" => "a")) && iseditable("M", Dict("row" => 1))
+    @test !iseditable("t", Dict("row" => 1))
+    r = ask("set_cell", "t", [Dict("col" => "a")]; row = 1, col = 0, value = "11", old = 10, version = VE.version_of(srv.tracker, "t"), tab = [Dict("col" => "a")])
+    @test r["ok"] && t.a == [11, 20] && ask("undo", "t", [Dict("col" => "a")])["ok"] && t.a == [10, 20]
+    @test !ask("set_cell", "rows", [Dict("col" => "a")]; row = 1, col = 0, value = "5", old = 1, version = VE.version_of(srv.tracker, "rows"))["ok"]
+
     @test VE.describe(t)["namedtuple"] && !VE.describe(ColTable(t))["namedtuple"]
     @test VE.describe(M)["ndims"] == 2 && VE.describe(nested)["ndims"] == 1
 

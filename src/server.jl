@@ -257,7 +257,18 @@ end
 # Rebinding a debugger's copy of a local variable wouldn't change the program's own.
 # Nor can a variable be set to a new value of what is only shown in its place (see `showas`).
 _editable(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && editable(srv.tracker.mod, name, path, x) &&
+    !_incopy(srv, name, path) &&
     (viewkind(x) !== :text || (srv.session === nothing && _showsitself(srv, name)))
+
+"Whether `path` leads through a column that its table made for us, so that an edit would be lost."
+function _incopy(srv::ExplorerServer, name, path)
+    return any(eachindex(path)) do k
+        col = get(path[k], "col", nothing)
+        col isa AbstractString || return false
+        t = resolve_path(something(lookup(srv.tracker, name)), path[1:k-1])
+        return !_columnar(t) || _column(t, col) !== _column(t, col)
+    end
+end
 
 function _showsitself(srv::ExplorerServer, name)
     found = lookup(srv.tracker, name)
