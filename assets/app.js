@@ -1977,15 +1977,18 @@ function confirmDialog(question, detail, action) {
 })();
 
 let toastTimer = null;
+
+// Show a message for a moment, or a `bad` one for a minute, unless it is closed before.
 function toast(text, bad = false) {
   if (bad) logError(`Showed the message: ${text}`);
   const box = document.getElementById('toast');
-  box.textContent = text;
+  box.replaceChildren(text);
+  if (bad) box.append(el('button', { class: 'close', title: 'Close', 'aria-label': 'Close this message', onclick: showWork }, '×'));
   box.classList.toggle('bad', bad);
   box.classList.remove('working');
   box.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(showWork, bad ? 6000 : 2500);
+  toastTimer = setTimeout(showWork, bad ? 60000 : 2500);
 }
 
 // What Julia is working on that takes a while, latest last.
