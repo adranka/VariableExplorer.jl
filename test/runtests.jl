@@ -1923,6 +1923,43 @@ end
         filter!(!=(pkgs), LOAD_PATH)
     end
 
+    # A package that is only a dependency of another in the environment, as Makie is of CairoMakie.
+    env = mktempdir()
+    ids = Dict("SavedTypesOuter" => "7a0f3c52-7f0e-4c57-9a43-0d5a7c3d1b01", "SavedTypesInner" => "7a0f3c52-7f0e-4c57-9a43-0d5a7c3d1b02")
+    for (p, code) in ("SavedTypesOuter" => "import SavedTypesInner", "SavedTypesInner" => "struct T; x::Any; end")
+        mkpath(joinpath(env, p, "src"))
+        write(joinpath(env, p, "src", "$p.jl"), "module $p\n$code\nend")
+    end
+    write(joinpath(env, "Project.toml"), "[deps]\nSavedTypesOuter = \"$(ids["SavedTypesOuter"])\"\n")
+    write(joinpath(env, "Manifest.toml"), """
+        manifest_format = "2.0"
+        [[deps.SavedTypesInner]]
+        path = "SavedTypesInner"
+        uuid = "$(ids["SavedTypesInner"])"
+        [[deps.SavedTypesOuter]]
+        deps = ["SavedTypesInner"]
+        path = "SavedTypesOuter"
+        uuid = "$(ids["SavedTypesOuter"])"
+        """)
+    code = """
+        push!(LOAD_PATH, $(repr(env)))
+        import VariableExplorer, SavedTypesOuter
+        T = SavedTypesOuter.SavedTypesInner.T
+        VariableExplorer.write_jld2($(repr(file)), [:a => T((1, "b")), :types => Any[Tuple, NTuple]])
+        """
+    run(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $code`)
+    push!(LOAD_PATH, env)
+    try
+        r = VE.read_jld2(file)
+        @test r.packages == ["SavedTypesInner"] && isempty(r.missing_packages) && isempty(r.skipped)
+        a = Dict(r.vars)[:a]
+        @test !VE._isrebuilt(a) && string(typeof(a)) == "SavedTypesInner.T" && a.x == (1, "b")
+        @test VE._indirect_package("NoSuchPackage") === nothing
+    finally
+        filter!(!=(env), LOAD_PATH)
+    end
+    @test VE._reason(StackOverflowError()) == "it is nested too deeply"
+
     # Variables are set as in the REPL: constants and declared types are respected.
     m = Module(:LoadTest)
     Core.eval(m, :(const c = 1; n::Int = 2; f() = 1))

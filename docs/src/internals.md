@@ -68,6 +68,7 @@ The tests run a real `LineEditREPL` that reads from a stream, on the versions of
 |:--|:--|:--|:--|
 | `_serve_value`, `_ChunkedWriter` in `src/server.jl` | The field `size` of an `IOBuffer`: the bytes written | Copying and exporting fail | yes |
 | `_isloaded`, `_load_package` in `src/jld2.jl` | `Base.loaded_modules_array` and `Base.require` with a `PkgId` | Loading a JLD2 file fails, or doesn't load the packages it needs | yes |
+| `_indirect_package` in `src/jld2.jl` | `Base.project_file_manifest_path` and `Base.parsed_toml`, `Base.PkgId`, and the table `deps` of a manifest | The error is caught, and packages that are only dependencies of others aren't loaded with a JLD2 file | yes |
 | `_quietly` in `src/jld2.jl` | `Base.CoreLogging`, which the standard library Logging exports the same functions from | Saving and loading JLD2 files fail | yes |
 | `UNSAVEABLE` in `src/jld2.jl` | `Base.LibuvStream` (has a docstring) | The package doesn't load | yes |
 | `_current_variables` in `src/tracker.jl` | `Base.binding_module` | The list of a Pluto notebook fails to update | yes |
@@ -117,7 +118,8 @@ shown.
 | Where | Relies on | If it changes | Tested |
 |:--|:--|:--|:--|
 | `_isrebuilt` in `src/jld2.jl` | The names of types that JLD2 makes up contain `JLD2.Reconstructed` | Variables whose type is missing aren't marked, and **Fix types** isn't offered | yes |
-| `_read_jld2` in `src/jld2.jl` | The path of a type in a file starts with the name of its package | Packages that a file needs aren't loaded | yes |
+| `_note_package!` in `src/jld2.jl` | The path of a type in a file starts with the name of its package | Packages that a file needs aren't loaded | yes |
+| `_packages_jld2` in `src/jld2.jl` | A file lists all its types in the group `_types`, and `JLD2.load_attributes` (has a docstring) reads their names | Packages that a file needs aren't loaded | yes |
 | The same file | `JLD2.Group`, `JLD2.JLDWriteSession` and `JLD2.default_typemap` (have docstrings) | Saving or loading fails | yes |
 
 ### HTTP 2.17
