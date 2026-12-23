@@ -1768,7 +1768,7 @@ function dataUrl(t, mode, extra = {}) {
 
 // `mode` is 'copy' for values and text, or 'julia' for code that rebuilds the value.
 async function copyValue(t, mode = 'copy') {
-  const timer = setTimeout(() => toast(`Copying ${t.title}…`), 300);
+  const done = working(`Copying ${t.title}…`);
   try {
     const res = await fetch(dataUrl(t, mode));
     if (res.ok && res.headers.get('Content-Type') === 'image/png') {
@@ -1783,7 +1783,7 @@ async function copyValue(t, mode = 'copy') {
   } catch (err) {
     toast(err.message, true);
   } finally {
-    clearTimeout(timer);
+    done();
   }
 }
 
@@ -1842,9 +1842,16 @@ function skippedText(skipped) {
   return lines.join('\n');
 }
 
+let saving = false;
+
 // Save one variable, given as a `ref`, or all that are listed.
 async function saveVariables(ref = { scope: shownScope }) {
-  const timer = setTimeout(() => toast('Saving…'), 300);
+  if (saving) return;   // Julia keeps only the last file, so a second save would drop the first
+  saving = true;
+  const button = document.getElementById('save');
+  button.disabled = true;
+  // The first save of a type is slow, as Julia compiles the code that writes it.
+  const done = working(ref.name === undefined ? 'Saving the variables…' : `Saving ${ref.name}…`);
   try {
     const info = await postFile('/save', ref);
     const q = new URLSearchParams({ token: TOKEN, id: info.id, filename: info.filename, dir: info.dir });
@@ -1856,19 +1863,22 @@ async function saveVariables(ref = { scope: shownScope }) {
   } catch (err) {
     toast(err.message, true);
   } finally {
-    clearTimeout(timer);
+    done();
+    saving = false;
+    button.disabled = false;
   }
 }
 
 async function loadVariables(file) {
   const button = document.getElementById('load');
-  const timer = setTimeout(() => toast(`Loading ${file.name}…`), 300);
+  let done = working(`Loading ${file.name}…`);
   button.disabled = true;
   try {
     let res = await postFile('/load', {}, file);
     if (res.existing) {
-      clearTimeout(timer);
+      done();
       if (!await confirmDialog(`${file.name} has variables that exist already. Replace them?`, listNames(res.existing), 'Replace')) return;
+      done = working(`Loading ${file.name}…`);
       res = await postFile('/load', { replace: '1' }, file);
     }
     const lines = [`Loaded ${countVariables(res.loaded.length)} from ${file.name}`];
@@ -1880,7 +1890,7 @@ async function loadVariables(file) {
   } catch (err) {
     toast(err.message, true);
   } finally {
-    clearTimeout(timer);
+    done();
     button.disabled = !!shownScope;
   }
 }
@@ -1898,7 +1908,7 @@ function setStandins(names) {
 async function fixTypes() {
   if (!await confirmDialog('Read these variables from their file again? Changes made inside them since are lost.', listNames(standins), 'Fix types')) return;
   const button = document.getElementById('fix');
-  const timer = setTimeout(() => toast('Fixing types…'), 300);
+  const done = working('Fixing types…');
   button.disabled = true;
   try {
     const res = await postFile('/fix', {});
@@ -1911,7 +1921,7 @@ async function fixTypes() {
   } catch (err) {
     toast(err.message, true);
   } finally {
-    clearTimeout(timer);
+    done();
     button.disabled = false;
   }
 }
@@ -1944,9 +1954,38 @@ function toast(text, bad = false) {
   const box = document.getElementById('toast');
   box.textContent = text;
   box.classList.toggle('bad', bad);
+  box.classList.remove('working');
   box.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { box.hidden = true; }, bad ? 6000 : 2500);
+  toastTimer = setTimeout(showWork, bad ? 6000 : 2500);
+}
+
+// What Julia is working on that takes a while, latest last.
+const work = [];
+
+// Show `text` with a spinner until the function returned is called. Nothing is shown for work
+// that is done at once.
+function working(text) {
+  const job = { text };
+  const timer = setTimeout(() => { work.push(job); showWork(); }, 300);
+  return () => {
+    clearTimeout(timer);
+    const i = work.indexOf(job);
+    if (i < 0) return;
+    work.splice(i, 1);
+    // Another message that is shown by now stays for its time.
+    if (document.getElementById('toast').classList.contains('working')) showWork();
+  };
+}
+
+function showWork() {
+  const box = document.getElementById('toast');
+  clearTimeout(toastTimer);
+  box.hidden = !work.length;
+  box.classList.toggle('working', !!work.length);
+  if (!work.length) return;
+  box.classList.remove('bad');
+  box.replaceChildren(el('span', { class: 'spinner', 'aria-hidden': 'true' }), work[work.length - 1].text);
 }
 
 // A small right-click menu. AG Grid's own context menu is in its paid edition.
