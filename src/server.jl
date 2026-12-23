@@ -23,6 +23,7 @@ const STATIC_FILES = Dict(
     "/pivot.js" => ("pivot.js", "text/javascript; charset=utf-8"),
     "/select.js" => ("select.js", "text/javascript; charset=utf-8"),
     "/style.css" => ("style.css", "text/css; charset=utf-8"),
+    "/logo.ico" => ("logo.ico", "image/x-icon"),
     "/vendor/ag-grid-community.min.js" => ("vendor/ag-grid-community.min.js", "text/javascript; charset=utf-8"),
 )
 

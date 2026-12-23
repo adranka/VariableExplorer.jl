@@ -2346,6 +2346,7 @@ end
         @test HTTP.get("$base/"; status_exception = false).status == 403
         @test HTTP.get(VE.server_url(srv); headers = ["Host" => "evil.example:$(srv.port)"], status_exception = false).status == 403
         @test HTTP.get("$base/vendor/ag-grid-community.min.js").status == 200
+        @test HTTP.get("$base/logo.ico").status == 200
         @test HTTP.get("$base/missing"; status_exception = false).status == 404
 
         wsurl = "ws://127.0.0.1:$(srv.port)/ws?token=$(srv.token)"
