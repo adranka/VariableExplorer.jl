@@ -69,7 +69,7 @@ The tests run a real `LineEditREPL` that reads from a stream, on the versions of
 | `_serve_value`, `_ChunkedWriter` in `src/server.jl` | The field `size` of an `IOBuffer`: the bytes written | Copying and exporting fail | yes |
 | `_isloaded`, `_load_package` in `src/jld2.jl` | `Base.loaded_modules_array` and `Base.require` with a `PkgId` | Loading a JLD2 file fails, or doesn't load the packages it needs | yes |
 | `_indirect_package` in `src/jld2.jl` | `Base.project_file_manifest_path` and `Base.parsed_toml`, `Base.PkgId`, and the table `deps` of a manifest | The error is caught, and packages that are only dependencies of others aren't loaded with a JLD2 file | yes |
-| `_quietly` in `src/jld2.jl` | `Base.CoreLogging`, which the standard library Logging exports the same functions from | Saving and loading JLD2 files fail | yes |
+| `src/log.jl` | `Base.CoreLogging`, which the standard library Logging exports the same names from: a logger's `handle_message`, `shouldlog` and `min_enabled_level`, and the levels `Debug`, `Info` and `Warn`. Tasks inherit the logger they are started with | Saving and loading JLD2 files fail, or the log of `debug = true` stays empty | yes |
 | `UNSAVEABLE` in `src/jld2.jl` | `Base.LibuvStream` (has a docstring) | The package doesn't load | yes |
 | `_current_variables` in `src/tracker.jl` | `Base.binding_module` | The list of a Pluto notebook fails to update | yes |
 | `check_disk` in `src/remote.jl`, `picture_info` in `src/pictures.jl`, `_serve_value` in `src/server.jl` | `Base.format_bytes` (has a docstring) | Messages that something is too big become other errors | in part |

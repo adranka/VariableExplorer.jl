@@ -202,6 +202,7 @@ function hello_message(srv::ExplorerServer)
         "module" => _isworkspace(srv.tracker.mod) ? "Notebook" : string(srv.tracker.mod),
         "julia" => string(VERSION),
         "readonly" => srv.readonly,
+        "debug" => _islogging(),
         "vars" => snapshot(srv.tracker),
         "standins" => standin_names(srv),
         "locals" => (child = srv.locals; child === nothing ? nothing : locals_message(child)),
@@ -275,6 +276,7 @@ function handle_message(srv::ExplorerServer, raw)
         data = Base.invokelatest(dispatch, _scoped(srv, msg), string(get(msg, "type", "")), msg)
         return Dict{String,Any}("type" => "reply", "id" => id, "ok" => true, "data" => data)
     catch err
+        _log_error("A request failed", err; type = get(msg, "type", nothing), name = get(msg, "name", nothing), path = get(msg, "path", nothing))
         gone = err isa Union{VariableGone,EntryGone}
         return Dict{String,Any}("type" => "reply", "id" => id, "ok" => false, "gone" => gone, "busy" => err isa Busy,
             "error" => _truncate(sprint(showerror, err), 2000))
@@ -391,6 +393,10 @@ end
 function dispatch(srv::ExplorerServer, type::String, msg)
     if type == "list"
         return snapshot(srv.tracker)
+    elseif type == "log"
+        # An error in the page, or one that it showed.
+        @debug "In the window" exception = _truncate(string(get(msg, "text", "")), 5000)
+        return nothing
     end
     _require_idle(srv)
     if type == "describe"
@@ -516,6 +522,7 @@ function serve_data(srv::ExplorerServer, stream, query)
         _require_idle(srv)
         name, path, x = Base.invokelatest(_target, srv, msg)
     catch err
+        _log_error("Copying or exporting failed", err; name = get(query, "name", nothing))
         status = err isa Union{VariableGone,EntryGone} ? 404 : err isa Busy ? 503 : 400
         return _respond(stream, status, _truncate(sprint(showerror, err), 2000))
     end
@@ -567,6 +574,7 @@ function _serve_value(srv::ExplorerServer, stream, name, path, x, msg, mode::Str
             return _respond(stream, 200, code)
         end
     catch err
+        _log_error("Copying or exporting failed", err; name)
         return _respond(stream, 500, _truncate(sprint(showerror, err), 2000))
     end
     title = string(something(get(msg, "title", nothing), name))
@@ -577,6 +585,7 @@ function _serve_value(srv::ExplorerServer, stream, name, path, x, msg, mode::Str
     try
         tabular ? write_delimited(out, x, ','; rows, cols) : write_text(out, x)
     catch err
+        _log_error("Exporting failed", err; name)
         # The headers are gone already, so the error can only go into the file.
         write(out, "\n<error while exporting: ", sprint(showerror, err), ">\n")
     end
@@ -589,6 +598,7 @@ function _serve_picture(stream, name, p::Picture, msg, mode::String)
     bytes, mime = try
         draw(p.value)
     catch err
+        _log_error("Copying or exporting failed", err; name)
         return _respond(stream, 500, _truncate(sprint(showerror, err), 2000))
     end
     mode == "export" || return _respond(stream, 200, bytes; contenttype = string(mime))

@@ -2029,6 +2029,52 @@ end
     @test !ispath(folder)
 end
 
+@testset "log of debug mode" begin
+    m = Module(:LogTest)
+    Core.eval(m, :(v = [1, 2, 3]; bad = $(BadMethods(1))))
+    dir = mktempdir()
+    log = VE.open_log(dir)
+    ex = VE._start_explorer(m, 0, false, log)
+    text() = read(log.path, String)
+    try
+        # A connection's task inherits the logger.
+        HTTP.WebSockets.open("ws://127.0.0.1:$(ex.server.port)/ws?token=$(ex.server.token)"; headers = ["Origin" => "http://127.0.0.1:$(ex.server.port)"]) do ws
+            # Updates can come in between.
+            next_of_type(type) = (while true; msg = JSON.parse(HTTP.WebSockets.receive(ws)); msg["type"] == type && return msg; end)
+            @test next_of_type("hello")["debug"] == true
+            ask(msg) = (HTTP.WebSockets.send(ws, JSON.json(msg)); next_of_type("reply"))
+            ask(Dict("id" => 1, "type" => "nonsense"))
+            ask(Dict("id" => 2, "type" => "describe", "name" => "gone"))
+            ask(Dict("id" => 3, "type" => "log", "text" => "TypeError at http://x/?token=abc123"))
+        end
+        @test occursin("Started", text()) && occursin(string(VERSION), text())
+        @test occursin("unknown message type `nonsense`", text()) && occursin("dispatch(", text())
+        @test occursin("`gone` no longer exists", text())
+        @test occursin("no preview", text())               # an error that the list hides
+        @test occursin("TypeError at http://x/?token=…", text()) && !occursin("abc123", text())
+        @test !occursin(ex.server.token, text())
+        # What is hidden from the REPL is in the log. Other packages' debug messages aren't.
+        parent = Test.TestLogger()
+        Base.CoreLogging.with_logger(parent) do
+            VE.with_log(log) do
+                VE._quietly(() -> @warn "hidden")
+                @warn "passed on"
+                @debug "of another module"
+            end
+        end
+        @test [r.message for r in parent.logs] == ["passed on"]
+        @test occursin("[Warn] Main: hidden", text()) && occursin("passed on", text()) && !occursin("of another module", text())
+        VE._write_log(log, Base.CoreLogging.Warn, "odd", Main; exception = (StackOverflowError(), []), x = BadSize())
+        @test occursin("StackOverflowError", text()) && occursin("odd", text())
+    finally
+        VE._shutdown!(ex)
+    end
+    @test !isopen(log.io)
+    VE._write_log(log, Base.CoreLogging.Warn, "too late", Main)
+    @test !occursin("too late", text())
+    @test VE.hello_message(ex.server)["debug"] == false
+end
+
 @testset "REPL hook" begin
     m = Module(:HookTest)
     t = VE.Tracker(m)

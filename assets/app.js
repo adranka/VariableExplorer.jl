@@ -40,6 +40,30 @@ function request(type, body) {
   });
 }
 
+// Errors for the log of `variable_explorer(debug = true)`, until Julia says whether there is one.
+let logging = null;
+const unlogged = [];
+
+function logError(text) {
+  if (logging === false) return;
+  unlogged.push(text);
+  if (unlogged.length > 100) unlogged.shift();
+  if (logging) sendLog();
+}
+
+function sendLog() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;   // sent after reconnecting
+  for (const text of unlogged.splice(0)) request('log', { text }).catch(() => {});
+}
+
+function describeError(err) {
+  if (!(err instanceof Error)) return String(err);
+  return err.stack && err.stack.includes(err.message) ? err.stack : `${err}\n${err.stack || ''}`;
+}
+
+window.addEventListener('error', (ev) => logError(`${ev.message} (${ev.filename}:${ev.lineno})\n${ev.error ? describeError(ev.error) : ''}`));
+window.addEventListener('unhandledrejection', (ev) => logError(`Unhandled: ${describeError(ev.reason)}`));
+
 function handleMessage(msg) {
   switch (msg.type) {
     case 'reply': {
@@ -57,6 +81,9 @@ function handleMessage(msg) {
     }
     case 'hello':
       READONLY = !!msg.readonly;
+      logging = !!msg.debug;
+      if (logging) sendLog();
+      else unlogged.length = 0;
       document.getElementById('load').hidden = READONLY;
       setVariables('', msg.module, msg.vars);
       setStandins(msg.standins);
@@ -1951,6 +1978,7 @@ function confirmDialog(question, detail, action) {
 
 let toastTimer = null;
 function toast(text, bad = false) {
+  if (bad) logError(`Showed the message: ${text}`);
   const box = document.getElementById('toast');
   box.textContent = text;
   box.classList.toggle('bad', bad);

@@ -37,6 +37,7 @@ include("labels.jl")
 include("pictures.jl")
 include("stored.jl")
 include("export.jl")
+include("log.jl")
 include("edit.jl")
 include("tracker.jl")
 include("pluto.jl")
@@ -51,6 +52,7 @@ mutable struct Explorer
     server::ExplorerServer
     app::Union{Nothing,Electron.Application}
     window::Union{Nothing,Electron.Window}
+    log::Union{Nothing,LogFile}
 end
 
 const EXPLORER = Ref{Union{Nothing,Explorer}}(nothing)
@@ -58,7 +60,7 @@ const EXPLORER_LOCK = ReentrantLock()
 const THREAD_HINT_SHOWN = Ref(false)
 
 """
-    variable_explorer([mod::Module]; browser = false, readonly = false, poll_interval = 0.5)
+    variable_explorer([mod::Module]; browser = false, readonly = false, poll_interval = 0.5, debug = false)
 
 Open the variable explorer window for the variables in `mod`, which is `Main` unless given.
 
@@ -83,27 +85,31 @@ string, symbol, character, date or other value that can be read from text change
 The window is an Electron window. With `browser = true`, or if Electron can't start,
 the explorer opens in your web browser instead.
 
+With `debug = true`, errors and warnings are also written to a log file, whose path is printed.
+Turning this on or off opens the window anew.
+
 Calling it again brings the window back if it was closed. `close_variable_explorer()`
 stops it.
 """
-function variable_explorer(mod::Union{Module,Nothing} = nothing; browser::Bool = false, readonly::Bool = false, poll_interval::Real = 0.5)
+function variable_explorer(mod::Union{Module,Nothing} = nothing; browser::Bool = false, readonly::Bool = false, poll_interval::Real = 0.5, debug::Bool = false)
     attach_vscode!()
     mod = _shown_module(mod)
     readonly |= _isworkspace(mod)
     ex = @lock EXPLORER_LOCK begin
         ex = EXPLORER[]
-        if ex !== nothing && (!_sameshown(ex.mod, mod) || ex.server.readonly != readonly)
+        if ex !== nothing && (!_sameshown(ex.mod, mod) || ex.server.readonly != readonly || (ex.log !== nothing) != debug)
             _shutdown!(ex)
             ex = nothing
         end
         if ex === nothing
-            ex = _start_explorer(mod, poll_interval, readonly)
+            ex = _start_explorer(mod, poll_interval, readonly, debug ? open_log() : nothing)
             EXPLORER[] = ex
         end
         ex
     end
     _thread_hint()
-    browser ? open_in_browser(server_url(ex.server)) : _open_window!(ex)
+    ex.log === nothing || @info "VariableExplorer: writing errors and warnings to $(ex.log.path)"
+    with_log(() -> browser ? open_in_browser(server_url(ex.server)) : _open_window!(ex), ex.log)
     return nothing
 end
 
@@ -130,14 +136,20 @@ access token, so don't share it.
 """
 explorer_url() = (ex = EXPLORER[]; ex === nothing ? nothing : server_url(ex.server))
 
-function _start_explorer(mod::Module, poll_interval::Real, readonly::Bool = false)
-    tracker = Tracker(mod)
+function _start_explorer(mod::Module, poll_interval::Real, readonly::Bool = false, log::Union{Nothing,LogFile} = nothing)
+    return with_log(log) do
+        log === nothing || _log_versions(mod; readonly, poll_interval)
+        _start_explorer(mod, poll_interval, readonly, log, Tracker(mod))
+    end
+end
+
+function _start_explorer(mod, poll_interval, readonly, log, tracker::Tracker)
     server = start_server(tracker; readonly)
     tracker.onchange = (a, c, r, cmd) -> on_tracker_change(server, a, c, r, cmd)
     tracker.isactive = () -> hasclients(server)
     tracker.sync = kind -> sync!(server, kind)
     start!(tracker; poll_interval)
-    return Explorer(mod, tracker, server, nothing, nothing)
+    return Explorer(mod, tracker, server, nothing, nothing, log)
 end
 
 function _shutdown!(ex::Explorer)
@@ -151,6 +163,7 @@ function _shutdown!(ex::Explorer)
     ex.app = nothing
     ex.window = nothing
     stop_server(ex.server)
+    close_log(ex.log)
     return
 end
 
@@ -215,8 +228,9 @@ function _open_window!(ex::Explorer)
         end
         if ex.app === nothing || !isopen(ex.app)
             # Electron inherits Julia's stderr when it starts and writes font, GPU and
-            # other warnings to it, which would land in the REPL. Give it devnull.
-            ex.app = redirect_stderr(() -> Electron.Application(; additional_electron_args = _display_args()), devnull)
+            # other warnings to it, which would land in the REPL. Give it devnull, or a log.
+            start(stderr) = redirect_stderr(() -> Electron.Application(; additional_electron_args = _display_args()), stderr)
+            ex.app = ex.log === nothing ? start(devnull) : open(start, electron_log(ex.log), "a")
             run(ex.app, replace(ELECTRON_WATCHDOG, "JULIA_PID" => string(getpid())))
             run(ex.app, ELECTRON_DOWNLOADS)
         end

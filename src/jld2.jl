@@ -7,8 +7,6 @@
 # These would be written without an error, but are of no use, or unsafe, once loaded.
 const UNSAVEABLE = Union{Task,Ptr,Timer,IOStream,Base.LibuvStream,Base.AbstractLock}
 
-_quietly(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
-
 _reason(::StackOverflowError) = "it is nested too deeply"
 _reason(err) = _truncate(String(first(eachsplit(sprint(showerror, err), '\n'))), 200)
 
@@ -53,6 +51,7 @@ function _try_write_jld2(file, vars)
                 v = showas(v)
                 write(io, String(name), v isa AbstractArray ? hostcopy(v) : v, session)
             catch err
+                _log_error("Can't save a variable", err; name)
                 return k, err
             end
         end
@@ -133,6 +132,7 @@ function _read_jld2(file, only)
                 try
                     push!(vars, Symbol(name) => _ungroup(io[name]))
                 catch err
+                    _log_error("Can't load a variable", err; name)
                     push!(skipped, _skipped(name, _reason(err)))
                 end
             end
@@ -224,6 +224,7 @@ function assign_variables!(mod::Module, vars)
             Core.eval(mod, Expr(:(=), name, QuoteNode(v)))
             push!(loaded, String(name))
         catch err
+            _log_error("Can't set a variable", err; name)
             push!(skipped, _skipped(name, isconst(mod, name) ? "it is a constant" : _reason(err)))
         end
     end
@@ -244,6 +245,7 @@ end
 _respond_json(stream, status, data) = _respond(stream, status, _json(data); contenttype = "application/json")
 
 function _respond_error(stream, err)
+    _log_error("Saving or loading failed", err)
     status = err isa VariableGone ? 404 : err isa Busy ? 503 : err isa EditError ? 403 : 400
     return _respond_json(stream, status, Dict("error" => _truncate(sprint(showerror, err), 2000)))
 end

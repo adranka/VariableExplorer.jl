@@ -310,6 +310,21 @@ julia --threads=auto,2
 Values are never read while a command is changing them, so tabs and rows that aren't
 loaded yet appear when the command finishes.
 
+### Finding out what went wrong
+
+`variable_explorer(debug = true)` also writes errors and warnings to a log file, and prints its path,
+in the folder `logs/VariableExplorer` of your Julia depot (`~/.julia`). The log has:
+
+- errors of the explorer with their stack traces, also those that it handles, such as a variable that
+  can't be loaded or a value whose methods throw;
+- warnings of packages that work for the explorer, such as JLD2;
+- errors in the window, and the messages it showed.
+
+What Electron itself prints goes to a second file beside it, whose name ends in `_electron.log`. What Julia
+prints when it crashes, or warns of a stack overflow, appears only in the terminal.
+
+The log can hold names and values of your variables, so read it before you share it. Files are never deleted.
+
 ## Supporting your own types
 
 Functions such as `VariableExplorer.preview` and `VariableExplorer.viewkind` say how a type is
