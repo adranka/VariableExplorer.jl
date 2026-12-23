@@ -115,19 +115,21 @@ function _bin_counts(sorted, edges)
     return diff(starts)
 end
 
-function _summarize_times!(d, present::Vector{T}) where {T<:Union{Date,DateTime}}
+# Bins are a whole number of days or milliseconds.
+_summarize_times!(d, present::Vector{Date}) = _summarize_times!(d, present, Dates.Day(1))
+_summarize_times!(d, present::Vector{DateTime}) = _summarize_times!(d, present, Dates.Millisecond(1))
+
+function _summarize_times!(d, present::Vector, unit::Dates.Period)
     sort!(present)
     lo, hi = first(present), last(present)
     d["min"], d["max"] = string(lo), string(hi)
     d["median"] = string(present[(end+1)÷2])
     d["distinct"] = _count_distinct(present)
-    # Bins of a whole number of days or milliseconds.
-    unit = T === Date ? Dates.Day(1) : Dates.Millisecond(1)
     width = max(1, cld(Dates.value(hi - lo) + 1, _histogram_bins(length(present))))
     edges = collect(lo:width*unit:hi)
     push!(edges, last(edges) + width * unit)
     d["histogram"] = Dict{String,Any}("edges" => string.(edges), "counts" => _bin_counts(present, edges))
-    T === Date && (d["histogram"]["last"] = string.(edges[2:end] .- unit))
+    unit isa Dates.Day && (d["histogram"]["last"] = string.(edges[2:end] .- unit))
     return
 end
 

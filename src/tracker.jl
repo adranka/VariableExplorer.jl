@@ -259,8 +259,7 @@ end
 
 function start!(t::Tracker; poll_interval::Real = 0.5)
     t.task === nothing || return t
-    t.task = Threads.@spawn :interactive _scanloop(t)
-    Base.errormonitor(t.task)
+    t.task = Base.errormonitor(Threads.@spawn :interactive _scanloop(t))
     if poll_interval > 0
         t.timer = Timer(poll_interval; interval = poll_interval) do _
             request_scan(t, :poll)
@@ -299,7 +298,8 @@ end
 
 function stop!(t::Tracker)
     remove_hook!(t)
-    t.timer === nothing || close(t.timer)
+    timer = t.timer
+    timer === nothing || close(timer)
     t.timer = nothing
     close(t.requests)
     t.task = nothing

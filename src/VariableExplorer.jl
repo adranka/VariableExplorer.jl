@@ -154,9 +154,10 @@ end
 
 function _shutdown!(ex::Explorer)
     stop!(ex.tracker)
-    if ex.app !== nothing && isopen(ex.app)
+    app = ex.app
+    if app !== nothing && isopen(app)
         try
-            close(ex.app)
+            close(app)
         catch
         end
     end
@@ -221,20 +222,21 @@ end
 
 function _open_window!(ex::Explorer)
     url = server_url(ex.server)
+    (; app, window, log) = ex
     try
-        if ex.window !== nothing && isopen(ex.window)
-            run(ex.app, "(() => { const w = electron.BrowserWindow.fromId($(ex.window.id)); if (w.isMinimized()) w.restore(); w.show(); w.focus(); })()")
+        if app !== nothing && window !== nothing && isopen(window)
+            run(app, "(() => { const w = electron.BrowserWindow.fromId($(window.id)); if (w.isMinimized()) w.restore(); w.show(); w.focus(); })()")
             return
         end
-        if ex.app === nothing || !isopen(ex.app)
+        if app === nothing || !isopen(app)
             # Electron inherits Julia's stderr when it starts and writes font, GPU and
             # other warnings to it, which would land in the REPL. Give it devnull, or a log.
             start(stderr) = redirect_stderr(() -> Electron.Application(; additional_electron_args = _display_args()), stderr)
-            ex.app = ex.log === nothing ? start(devnull) : open(start, electron_log(ex.log), "a")
-            run(ex.app, replace(ELECTRON_WATCHDOG, "JULIA_PID" => string(getpid())))
-            run(ex.app, ELECTRON_DOWNLOADS)
+            app = ex.app = log === nothing ? start(devnull) : open(start, electron_log(log), "a")
+            run(app, replace(ELECTRON_WATCHDOG, "JULIA_PID" => string(getpid())))
+            run(app, ELECTRON_DOWNLOADS)
         end
-        ex.window = Electron.Window(ex.app, Electron.URI(url); options = WINDOW_OPTIONS)
+        ex.window = Electron.Window(app, Electron.URI(url); options = WINDOW_OPTIONS)
     catch err
         @warn "VariableExplorer: couldn't open an Electron window, so opening your browser instead." exception = err
         open_in_browser(url)

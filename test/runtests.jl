@@ -2228,6 +2228,12 @@ function nonpublic_names(mod::Module, code::String)
     return found
 end
 
+@testset "code quality" begin
+    # Without the flags for coverage, which this adds nothing to.
+    cmd = `$(Base.julia_cmd()) --code-coverage=none --startup-file=no --project=$(Base.active_project()) $(joinpath(@__DIR__, "quality.jl"))`
+    @test success(pipeline(cmd; stdout, stderr))
+end
+
 @testset "use of internals is documented" begin
     @test nonpublic_names(VE, "using JLD2: Group, jldopen\nf(x) = Base.show_sym(x, Base.Libc.free, HTTP.WebSockets.send, x.y)") ==
         Set(["JLD2.Group", "Base.show_sym"])

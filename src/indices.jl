@@ -72,7 +72,7 @@ function indices_note(x::AbstractArray)
     whole = x isa FinitePart ? x.array : x
     if _isoffset(whole)
         text(ax) = isempty(ax) ? "none" : string(first(ax), ':', isinf(length(ax)) ? "∞" : last(ax))
-        push!(notes, "indices " * join(map(text, axes(whole)), " × "))
+        push!(notes, string("indices ", join(map(text, axes(whole)), " × ")))
     end
     x isa FinitePart && push!(notes, "showing the first " * _sizetext(size(x)))
     return isempty(notes) ? nothing : join(notes, " · ")

@@ -48,7 +48,7 @@ end
 "What a tab needs to know to switch between `x` and its other view."
 function view_info(@nospecialize(x))
     t = tableview(x)
-    t === x && return Dict{String,Any}()
+    t isa Union{DerivedTable,Picture} || return Dict{String,Any}()     # it is `x`
     d = Dict{String,Any}("tableview" => viewname(t))
     if t isa Picture
         d["plainview"] = x isa AbstractArray ? "Array" : viewkind(x) === :tree ? "Fields" : "Text"
