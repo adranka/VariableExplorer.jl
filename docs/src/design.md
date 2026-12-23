@@ -1,0 +1,138 @@
+# VariableExplorer internal design
+
+This page is for anyone who wants to change the package, or is just curious how it works. It only
+covers the main ideas. The comment at the top of each file in `src/` goes into more detail.
+
+## Overview
+
+The window is a web page, and Julia runs a small web server for it:
+
+```
+ REPL ──────> Tracker ──────> Server <──────> Window
+ (commands)   (what changed)  (127.0.0.1)     (Electron or a browser)
+```
+
+For example, this is what happens when you run `v[1] = 99`:
+1. The tracker notices that the command has finished, and looks at all the variables again.
+2. It finds that `v` changed, and the server sends an `update` message to the window.
+3. The window updates the list, and any open tab asks for its data again.
+
+So Julia only sends what changed, and the window asks for the rest when it needs it.
+
+## Finding changes: the tracker
+
+This is in `src/tracker.jl`. There are two ways it finds changes:
+- **After each command** - A hook in the REPL adds a call at the start of every command. This starts a
+  task that waits for the REPL to be idle again, and then asks for a full scan. A full scan
+  recomputes all the previews, so it can see changes _inside_ a variable.
+- **Every `poll_interval` seconds** - This is for changes that didn't come from the REPL. It's a much
+  cheaper scan that only compares the identity, type and size of each variable.
+
+Every variable has a version number that goes up when it changes. Nothing is scanned if there's no
+window connected.
+
+## Tasks and threads
+
+Scanning and waiting for the REPL both run in tasks on Julia's interactive threads. By default there's
+only one of those, and the REPL uses it as well. That's why the window freezes during a long command,
+and why `--threads=auto,2` fixes it.
+
+Some rules the code has to follow:
+- **Don't read values while a command is running.** The command could be changing them at the same
+  time. A request waits for up to 0.25 seconds, and is then refused as `busy`. The window asks again
+  when the command is done.
+- **Plots are drawn on Julia's first thread.** GR and OpenGL aren't thread-safe. The REPL runs its
+  commands there too, so the two never overlap (see `src/pictures.jl`).
+- **Long running tasks need `Base.invokelatest`.** A task can't see methods or variables that were
+  defined after it started (its "world age"). Without this, the explorer couldn't show a type that
+  you've just defined, or use a package that was just loaded.
+
+## The server
+
+This is in `src/server.jl`, and uses [HTTP.jl](https://github.com/JuliaWeb/HTTP.jl). The window talks to
+it in two ways:
+- **WebSocket** - For almost everything. The window sends JSON messages with an `id` and a `type`, and
+  gets a reply with the same `id`. Julia also uses it to send updates.
+- **Regular HTTP requests** - For copying, exporting, saving and loading. These can be large, so they're
+  streamed instead of being put in a single message.
+
+Results that are slow to compute, such as a sorted table or a pivot table, are cached until something
+changes.
+
+### Security
+
+The server gives access to all your variables, so:
+- It only listens on `127.0.0.1`, meaning other computers can't connect to it.
+- Every request for data needs a random token, which is new each time the explorer starts. This keeps
+  out other users of the same computer.
+- It checks the `Host` and `Origin` of requests, so other web pages in your browser can't use it.
+- Whatever you type in a cell is read as a plain value, and never run as code.
+
+## The window
+
+The page is in `assets/`. It's plain JavaScript without a build step, so you can edit it directly. The
+grids use [AG Grid](https://www.ag-grid.com/), which is included in the package so that it works offline.
+
+By default the page opens in Electron, through
+[Electron.jl](https://github.com/davidanthoff/Electron.jl). If that can't start, it opens in your browser
+instead. The page is the same in both. Electron also checks that Julia is still running, and closes
+when it isn't.
+
+## Handling large data
+
+The window never gets a whole array or table. It asks for a block of rows at a time as you scroll, and
+100 columns at most. Sorting, filtering, summaries and pivot tables are all done in Julia, and the
+window only displays the result.
+
+GPU, distributed and disk arrays are very slow to read one element at a time. These are read through
+`hostread` (in `src/remote.jl`), which copies a whole block into a regular `Array`.
+
+## Editing
+
+The window could be showing an old value by the time you edit it. To avoid overwriting something you
+haven't seen, each edit of a cell includes the version of the variable and the value that was shown. If
+either doesn't match, the edit is refused and the tab shows the new value.
+
+After an edit, all the other tabs are updated too, since they could be showing the same array. See
+`src/edit.jl`.
+
+## Saving and loading
+
+This is in `src/jld2.jl`. The window downloads and uploads the file like any web page would, so it works
+the same in Electron and in a browser. Loading a file has a few steps:
+1. Find which packages the types in the file need, and load them.
+2. Read the variables.
+3. Repair the ones that don't survive being saved (`afterload!`). For now this is only Makie figures.
+4. Set the variables in the module.
+5. Tell the user if anything is still needed to display them (`loadhint`).
+
+If a type can't be found, JLD2 makes one up. The file is then kept, so that **Fix types** can read those
+variables again later.
+
+## Debuggers and Pluto
+
+Local variables in a debugger have their own tracker, separate from the one for `Main`. Both send their
+changes to the same window. The shared code is in `src/debug.jl`:
+- **Infiltrator.jl** has an extension, `ext/InfiltratorExt.jl`.
+- **VS Code's debugger** isn't a package, so an extension isn't possible. Instead, `src/vscode.jl` looks
+  for it when `variable_explorer()` is called from the debug console.
+
+Pluto creates a new module every time it runs cells, so `src/pluto.jl` moves the tracker to the newest
+one.
+
+## Package extensions
+
+Support for other packages is in `ext/`, and only gets loaded if you use that package. Most of them just
+add methods to the functions in [Custom views for custom types](extending.md), so they're also good
+examples. A few rely on internals of the other package, which are listed in
+[Dependence on internals](internals.md).
+
+## Tests
+
+Run them with `Pkg.test()`. They're all in `test/runtests.jl`, except for the
+[Aqua](https://github.com/JuliaTesting/Aqua.jl) and [JET](https://github.com/aviatesk/JET.jl) checks, which
+are in `test/quality.jl`.
+
+They talk to the server directly without opening a window, so changes to the page need to be tried by
+hand. `demo/supported_types_demo.jl` is a good way to do that. VS Code, Pluto and Makie aren't tested
+with the real thing either.
