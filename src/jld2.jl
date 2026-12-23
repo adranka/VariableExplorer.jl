@@ -362,10 +362,11 @@ function load_variables!(srv::ExplorerServer, file; replace::Bool = false, keep:
     (; vars, skipped, packages, missing_packages) = read_jld2(file)
     # A command may have started while the file was read.
     _require_idle(srv)
-    result = assign_variables!(mod, vars)
+    # Reading the file may have loaded packages, whose methods this function can't see yet.
+    result = Base.invokelatest(assign_variables!, mod, vars)
     _rescan(srv)
     values = Dict(vars)
-    rebuilt = filter(n -> _isrebuilt(values[Symbol(n)]), result.loaded)
+    rebuilt = filter(n -> Base.invokelatest(_isrebuilt, values[Symbol(n)]), result.loaded)
     if keep && !isempty(rebuilt)
         kept = mv(file, joinpath(mktempdir(; prefix = "VariableExplorer_"), "variables.jld2"))
         @lock srv.lock push!(srv.standins, StandIns(kept, Dict{Symbol,Any}(Symbol(n) => values[Symbol(n)] for n in rebuilt)))
@@ -430,7 +431,7 @@ function fix_variables!(srv::ExplorerServer)
         _require_idle(srv)
         prune_standins!(srv)
         vars = filter(((n, v),) -> haskey(s.vars, n) && !Base.invokelatest(_isrebuilt, v), r.vars)
-        result = assign_variables!(srv.tracker.mod, vars)
+        result = Base.invokelatest(assign_variables!, srv.tracker.mod, vars)
         append!(fixed, result.loaded)
         append!(failed, result.skipped)
     end

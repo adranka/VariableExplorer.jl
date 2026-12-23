@@ -1977,7 +1977,7 @@ end
     # A package that is only a dependency of another in the environment, as Makie is of CairoMakie.
     env = mktempdir()
     ids = Dict("SavedTypesOuter" => "7a0f3c52-7f0e-4c57-9a43-0d5a7c3d1b01", "SavedTypesInner" => "7a0f3c52-7f0e-4c57-9a43-0d5a7c3d1b02")
-    for (p, code) in ("SavedTypesOuter" => "import SavedTypesInner", "SavedTypesInner" => "struct T; x::Any; end")
+    for (p, code) in ("SavedTypesOuter" => "import SavedTypesInner", "SavedTypesInner" => "struct T; x::Any; end\n@enum E one two\nstruct P{X}; x::Any; end")
         mkpath(joinpath(env, p, "src"))
         write(joinpath(env, p, "src", "$p.jl"), "module $p\n$code\nend")
     end
@@ -1995,18 +1995,26 @@ end
     code = """
         push!(LOAD_PATH, $(repr(env)))
         import VariableExplorer, SavedTypesOuter
-        T = SavedTypesOuter.SavedTypesInner.T
-        VariableExplorer.write_jld2($(repr(file)), [:a => T((1, "b")), :types => Any[Tuple, NTuple]])
+        (; T, P, one) = SavedTypesOuter.SavedTypesInner
+        VariableExplorer.write_jld2($(repr(file)), [:a => T((1, "b")), :p => P{one}(1), :types => Any[Tuple, NTuple]])
         """
     run(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $code`)
     push!(LOAD_PATH, env)
+    m = Module(:NewTypesTest)
+    srv = VE.start_server(VE.Tracker(m; isidle = () -> true))
+    world = Base.get_world_counter()
     try
         r = VE.read_jld2(file)
         @test r.packages == ["SavedTypesInner"] && isempty(r.missing_packages) && isempty(r.skipped)
         a = Dict(r.vars)[:a]
         @test !VE._isrebuilt(a) && string(typeof(a)) == "SavedTypesInner.T" && a.x == (1, "b")
         @test VE._indirect_package("NoSuchPackage") === nothing
+        # Showing the type of `p` calls a method that the package defined when the file was read, as
+        # for a figure of CairoMakie. A request runs in the world from before that.
+        result = Base.invoke_in_world(world, VE.load_variables!, srv, file)
+        @test sort(result["loaded"]) == ["a", "p", "types"] && isempty(result["rebuilt"])
     finally
+        VE.stop_server(srv)
         filter!(!=(env), LOAD_PATH)
     end
     @test VE._reason(StackOverflowError()) == "it is nested too deeply"
