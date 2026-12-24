@@ -236,6 +236,7 @@ function initVariableList() {
       showMenu(e.event, [
         { label: 'Open', action: () => openTab(t.ref, [], t.title) },
         ...(e.data.kind === 'table' ? [{ label: 'Pivot table', action: () => openPivot(t.ref, [], t.title) }] : []),
+        { label: 'Copy name', action: () => copyText(e.data.name, `Copied the name ${e.data.name}`) },
         { label: 'Copy', hint: 'Ctrl+C', action: () => copyValue(t) },
         { label: 'Copy as Julia code', hint: 'Ctrl+Shift+C', action: () => copyValue(t, 'julia') },
         { label: exportLabel(e.data.tabular), action: () => exportValue(t) },

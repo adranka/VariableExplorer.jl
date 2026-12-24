@@ -159,14 +159,17 @@ An error here affects only the arrays of that package.
 | `ext/UnitfulExt.jl` | The parameters of `Quantity{N,D,U}`, where `U()` is the unit | yes |
 | `src/indices.jl`, for InfiniteArrays.jl | An infinite length is a number for which `isinf` is `true`, and a lazy array that isn't printed in full has a `…` | yes |
 
-### Models, benchmarks and tables
+### Models, benchmarks, collections and tables
 
-An error here affects only the sections of that package's types: a tab says why it has none.
+An error here affects only that package's types: their tabs have no sections and say why, or they have no size or
+preview in the list.
 
 | Where | Relies on | Tested |
 |:--|:--|:--|
 | `ext/BenchmarkToolsExt.jl` | `BenchmarkTools.Trial` and its fields `times` and `gctimes`, the field `evals` of its parameters, and `leaves`, `prettytime` and `prettymemory`, which its manual uses but which aren't exported | yes |
 | `ext/MixedModelsExt.jl` | The fields `σρ` and `s` of a `VarCorr`, and the order of the correlations in it | yes |
+| `ext/DataStructuresExt.jl` | The fields `valtree` and `ordering` of a `BinaryHeap`, `valtree` of a `BinaryMinMaxHeap`, and `nodes` and `ordering` of a `MutableBinaryHeap`, whose nodes have a `value` | yes |
+| `ext/DictionariesExt.jl` | `Base.SizeUnknown` (has a docstring), which a filtered dictionary has as its `IteratorSize` | yes |
 | `ext/StatsAPIExt.jl` | That what `coeftable` returns is a table for Tables.jl, as that of StatsBase.jl is | yes |
 
 ## Programs that aren't dependencies
