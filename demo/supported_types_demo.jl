@@ -31,6 +31,7 @@ using Graphs: path_digraph, smallgraph
 using HDF5: h5open
 using InfiniteArrays: ∞
 using JLArrays: JLArray, JLArrays
+using LinearAlgebra: Symmetric, cholesky, eigen, lu, qr, svd
 using OffsetArrays: OffsetArray
 using Random: Random
 using SparseArrays: sprand, spdiagm
@@ -204,6 +205,16 @@ categories = categorical(rand(["low", "mid", "high"], 100); levels = ["low", "mi
 units_speeds = round.(30 .* rand(100); digits = 2) .* u"m/s"
 offset_vector = OffsetArray([i^2 for i in -5:5], -5:5)        # indices -5 to 5
 infinite_range = 1:∞
+
+# ---------------------------------------------------------------------------
+# Factorizations. The buttons on the tab show each factor.
+
+factors_svd = svd(randn(100, 5) * randn(5, 8))                # three of the singular values are about 0
+factors_eigen = eigen(Symmetric([2.0 1.0 0.0; 1.0 3.0 1.0; 0.0 1.0 4.0]))
+factors_lu = lu(rand(6, 6))
+factors_qr = qr(rand(8, 4))
+factors_cholesky = cholesky([4.0 2.0; 2.0 3.0])
+factors_sparse_lu = lu(sparse_tridiagonal)
 
 # ---------------------------------------------------------------------------
 # Arrays whose elements are elsewhere. They are read in blocks.

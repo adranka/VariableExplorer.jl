@@ -4,6 +4,7 @@ using Dates
 using JLArrays: JLArray, JLArrays
 import DistributedArrays
 import Infiltrator
+import LinearAlgebra
 import CategoricalArrays
 import DataStructures
 import Dictionaries
@@ -1141,6 +1142,103 @@ end
     @test r["rows"] == [[7, 9, 11], [8, 10, 12]] && r["rowkeys"] == ["x", "y"] && r["at"][3] == ":q"
     @test ask("slice", "w")["rows"][1] == [1, 2, "w[1,2]"]
     @test ask("describe", "model", "path" => [Dict("section" => "Variables")])["nrows"] == 5
+end
+
+@testset "factorizations" begin
+    L = LinearAlgebra
+    I = L.I
+    part(F, name) = sectionvalue(F, name)
+    A = [4.0 1 2; 1 5 3; 2 3 6]
+    B = [2.0 0 1; 0 3 0; 1 0 4]
+    N = [1.0 2 0; 3 1 5; 0 2 7]
+    tall = [1.0 2; 3 4; 5 7]
+    all_shown(F) = (@test VE.viewkind(F) === :tree; foreach(n -> (@test part(F, n) isa Union{AbstractArray,NamedTuple}), sectionnames(F)))
+
+    F = L.lu(N)
+    @test sectionnames(F) == ["L", "U", "Row order"] && part(F, "L") * part(F, "U") ≈ N[part(F, "Row order"), :]
+    @test VE.preview(F) == "LU of a 3×3 matrix" && VE.sizestring(F) == "3×3"
+    @test VE.preview(L.lu(zeros(2, 2); check = false)) == "LU of a 2×2 matrix (failed)"
+    T = L.Tridiagonal([1.0, 1], [4.0, 5, 6], [1.0, 1])
+    F = L.lu(T)
+    @test part(F, "L") * part(F, "U") ≈ T[part(F, "Row order"), :]
+
+    for F in (L.qr(tall), L.qr(big.(tall)))
+        @test sectionnames(F) == ["Q", "R"] && size(part(F, "Q")) == (3, 2) && part(F, "Q") * part(F, "R") ≈ tall
+        @test VE.preview(F) == "QR of a 3×2 matrix" && VE.sizestring(F) == "3×2"
+    end
+    F = L.qr(tall, L.ColumnNorm())
+    @test part(F, "Q") * part(F, "R") ≈ tall[:, part(F, "Column order")] && VE.preview(F) == "Pivoted QR of a 3×2 matrix"
+    F = L.lq(tall')
+    @test part(F, "L") * part(F, "Q") ≈ tall' && VE.preview(F) == "LQ of a 2×3 matrix"
+    Q = L.qr(tall).Q
+    @test part(Q, "Matrix")' * part(Q, "Matrix") ≈ I && VE.preview(Q) == "3×3 Q of a factorization" && VE.sizestring(Q) == "3×3"
+
+    F = L.cholesky(A)
+    @test sectionnames(F) == ["U"] && part(F, "U")' * part(F, "U") ≈ A && VE.preview(F) == "Cholesky of a 3×3 matrix"
+    F = L.cholesky(L.Symmetric(A, :L))
+    @test sectionnames(F) == ["L"] && part(F, "L") * part(F, "L")' ≈ A
+    @test VE.preview(L.cholesky(-A; check = false)) == "Cholesky of a 3×3 matrix (failed)"
+    F = L.cholesky(A, L.RowMaximum())
+    p = part(F, "Order")
+    @test part(F, "U")' * part(F, "U") ≈ A[p, p] && VE.preview(F) == "Pivoted Cholesky of a 3×3 matrix, rank 3"
+    for uplo in (:U, :L)
+        F = L.bunchkaufman(L.Symmetric(A, uplo))
+        M, p = part(F, string(uplo)), part(F, "Order")
+        @test M * part(F, "D") * M' ≈ A[p, p] && VE.preview(F) == "Bunch-Kaufman of a 3×3 matrix"
+    end
+    T = L.SymTridiagonal([4.0, 5, 6], [1.0, 1])
+    F = L.ldlt(T)
+    @test part(F, "L") * part(F, "D") * part(F, "L")' ≈ T && VE.preview(F) == "LDLt of a 3×3 matrix"
+
+    F = L.svd([3.0 0; 0 4; 0 0])
+    @test sectionrows(F, "Singular values") == [[4.0, 0.64, 0.64], [3.0, 0.36, 1.0]]
+    @test part(F, "U") * L.Diagonal(F.S) * part(F, "V")' ≈ [3.0 0; 0 4; 0 0]
+    @test VE.preview(F) == "SVD of a 3×2 matrix, singular values [4.0, 3.0]" && VE.preview(L.svd(rand(20, 20))) == "SVD of a 20×20 matrix"
+    @test isempty(part(L.svd(zeros(0, 0)), "Singular values").share)
+    F = L.svd(A, B)
+    @test part(F, "U") * part(F, "D1") * part(F, "R0") * part(F, "Q")' ≈ A && part(F, "V") * part(F, "D2") * part(F, "R0") * part(F, "Q")' ≈ B
+    @test part(F, "Singular values") ≈ L.svdvals(A, B) && VE.preview(F) == "Generalized SVD of a 3×3 matrix"
+
+    F = L.eigen(L.Diagonal([1.0, 2.0]))
+    @test sectionnames(F) == ["Values", "Vectors"] && VE.preview(F) == "Eigen of a 2×2 matrix, values [1.0, 2.0]" && VE.sizestring(F) == "2×2"
+    F = L.eigen(N, B)
+    @test N * part(F, "Vectors") ≈ B * part(F, "Vectors") * L.Diagonal(part(F, "Values")) && startswith(VE.preview(F), "Generalized eigen of a 3×3 matrix, values [")
+    F = L.schur(N)
+    @test part(F, "Z") * part(F, "T") * part(F, "Z")' ≈ N && VE.preview(F) == "Schur of a 3×3 matrix"
+    F = L.schur(N, B)
+    @test part(F, "Q") * part(F, "S") * part(F, "Z")' ≈ N && part(F, "Q") * part(F, "T") * part(F, "Z")' ≈ B && VE.preview(F) == "Generalized Schur of a 3×3 matrix"
+    F = L.hessenberg(N)
+    @test sectionnames(F) == ["H", "Q"] && part(F, "Q") * part(F, "H") * part(F, "Q")' ≈ N && VE.preview(F) == "Hessenberg of a 3×3 matrix"
+    F += 2I
+    @test part(F, "Q") * (part(F, "H") + part(F, "Shift") * I) * part(F, "Q")' ≈ N + 2I
+
+    # Sparse ones.
+    F = L.lu(sparse(N))
+    @test part(F, "L") * part(F, "U") ≈ (part(F, "Row scale") .* N)[part(F, "Row order"), part(F, "Column order")]
+    @test VE.preview(F) == "Sparse LU of a 3×3 matrix" && VE.sizestring(F) == "3×3"
+    # An arrow, whose rows are put in another order.
+    arrow = [10.0 1 1 1; 1 5 0 0; 1 0 5 0; 1 0 0 5]
+    F = L.cholesky(sparse(arrow))
+    M, p = part(F, "L"), part(F, "Order")
+    @test sectionnames(F) == ["L", "Order"] && M * M' ≈ arrow[p, p] && VE.preview(F) == "Sparse Cholesky of a 4×4 matrix" && VE.sizestring(F) == "4×4"
+    @test VE.preview(L.cholesky(sparse(-arrow); check = false)) == "Sparse Cholesky of a 4×4 matrix (failed)"
+    F = L.ldlt(sparse(arrow))
+    M, p = part(F, "L"), part(F, "Order")
+    @test L.diag(M) == ones(4) && M * part(F, "D") * M' ≈ arrow[p, p] && VE.preview(F) == "Sparse LDLt of a 4×4 matrix"
+    F = L.qr(sparse(tall))
+    @test part(F, "Q") * part(F, "R") ≈ tall[part(F, "Row order"), part(F, "Column order")] && VE.preview(F) == "Sparse QR of a 3×2 matrix, rank 2"
+    huge = L.qr(sparse(1:10_000, 1:10_000, 1.0))
+    @test size(part(huge, "R")) == (10_000, 10_000) && occursin("too big", try part(huge, "Q"); "" catch e; sprint(showerror, e) end)
+
+    foreach(all_shown, (L.lu(N), L.svd(A), L.eigen(N), L.schur(N), L.lu(sparse(N)), L.cholesky(sparse(A))))
+
+    m = Module(:FactorizationTest)
+    Core.eval(m, :(F = $(L.lu(N)); S = $(L.cholesky(sparse(A)))))
+    srv, ask, edit = asker(m)
+    r = ask("describe", "F")
+    @test r["kind"] == "tree" && r["sections"] == ["L", "U", "Row order"] && r["sectionplain"] == "Fields"
+    @test ask("slice", "F", "path" => [Dict("section" => "Row order")])["rows"] == [[i] for i in L.lu(N).p]
+    @test ask("describe", "S")["sections"] == ["L", "Order"]
 end
 
 @testset "collections of DataStructures.jl" begin

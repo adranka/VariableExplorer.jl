@@ -16,7 +16,8 @@ import REPL
 import Tables
 import Dates
 using Dates: Date, DateTime, Time
-using LinearAlgebra: Adjoint, Transpose
+using LinearAlgebra: AbstractQ, Adjoint, BunchKaufman, Cholesky, CholeskyPivoted, Eigen, GeneralizedEigen, GeneralizedSchur, GeneralizedSVD,
+    Hessenberg, LDLt, LQ, LU, QR, QRCompactWY, QRPivoted, SVD, Schur, SymTridiagonal, Transpose, issuccess
 using Statistics: mean, median!, quantile, std
 
 export variable_explorer, close_variable_explorer
@@ -37,6 +38,7 @@ include("labels.jl")
 include("pictures.jl")
 include("stored.jl")
 include("sections.jl")
+include("factorizations.jl")
 include("export.jl")
 include("log.jl")
 include("edit.jl")

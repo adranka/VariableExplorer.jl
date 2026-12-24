@@ -60,6 +60,10 @@ The tests run a real `LineEditREPL` that reads from a stream, on the versions of
 | `showvariable` in `src/viewers.jl` | `Core.TypeofVararg` | The error is caught, and functions and modules appear in the list | yes |
 | `showvariable` in `src/viewers.jl`, `vscode_session` in `src/vscode.jl` | Names that Julia generates start with `#` | Such names appear in the list | yes |
 | `_find_debugger`, `vscode_session` in `src/vscode.jl`, `_unbox` in `ext/InfiltratorExt.jl` | `Core.Box` and its field `contents`, which hold a captured variable that is assigned again. Captured variables are the fields of a closure | A debugger's locals aren't found, or are shown as boxes | yes |
+| `src/factorizations.jl` | The types `QRCompactWY`, which `qr` returns, and `AbstractQ` of LinearAlgebra | The package doesn't load | yes |
+| `ext/SparseArraysExt.jl` | The type `SPQR.QRSparse`, which `qr` of a sparse matrix returns | The extension doesn't load | yes |
+| `isllt` in `ext/SparseArraysExt.jl` | The field `is_ll` of the struct that a `CHOLMOD.Factor` points to: whether it is a Cholesky or an LDLt | A sparse `cholesky` or `ldlt` has no buttons for its factors | yes |
+| `ext/SparseArraysExt.jl` | `Base.USE_GPL_LIBS`, whether Julia has SuiteSparse | The extension doesn't load | yes |
 | `FinitePart` in `src/indices.jl` | `Base.IdentityUnitRange` (has a docstring) | Infinite arrays with offset indices can't be shown | yes |
 
 ### Everything else
