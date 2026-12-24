@@ -45,6 +45,7 @@ Best to start playing around in the interface, but here's a summary of what you 
 
 When you right click on the variable in the list, you can decide to:
 - Open the variable,
+- Copy the name of the variable,
 - Copy the variable to clipboard,
 - Copy the variable as valid Julia code,
 - Export to a file (CSV for arrays and tables, an image for plots, text for the rest),
