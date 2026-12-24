@@ -5,6 +5,8 @@ using JLArrays: JLArray, JLArrays
 import DistributedArrays
 import Infiltrator
 import CategoricalArrays
+import DataStructures
+import Dictionaries
 using Base64: base64decode
 using Colors: Gray, HSV, N0f8, RGB, RGBA
 import DiskArrays
@@ -1141,10 +1143,100 @@ end
     @test ask("describe", "model", "path" => [Dict("section" => "Variables")])["nrows"] == 5
 end
 
+@testset "collections of DataStructures.jl" begin
+    D = DataStructures
+    filled(x, vs) = foldl(push!, vs; init = x)
+    # In the order that they would be taken out in.
+    for (x, order) in ((D.Deque{Int}(), [3, 1, 2]), (D.Queue{Int}(), [3, 1, 2]), (D.Stack{Int}(), [2, 1, 3]), (D.CircularDeque{Int}(3), [3, 1, 2]),
+            (D.MutableLinkedList{Int}(), [3, 1, 2]), (D.BinaryMinHeap{Int}(), [1, 2, 3]), (D.BinaryMaxHeap{Int}(), [3, 2, 1]),
+            (D.MutableBinaryMinHeap{Int}(), [1, 2, 3]), (D.MutableBinaryMaxHeap{Int}(), [3, 2, 1]), (D.BinaryMinMaxHeap{Int}(), [1, 2, 3]))
+        name = nameof(typeof(x))
+        @test isempty(sectionvalue(x, "Contents")) && VE.preview(x) == "$name(Int64[])" && VE.sizestring(x) == "0 entries"
+        foreach(v -> push!(x, v), [3, 1, 2])
+        @test sectionnames(x) == ["Contents"] && VE.sizestring(x) == "3 entries"
+        @test sectionvalue(x, "Contents") == order && VE.preview(x) == "$name($order)"
+        @test length(x) == 3 && first(x isa D.BinaryMinMaxHeap ? minimum(x) : x) == order[1]        # nothing was taken out
+    end
+    @test VE.preview(filled(D.Deque{Int}(), 1:5000)) == "Deque([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, …])"
+    @test VE.preview(D.BinaryMaxHeap(collect(1:5000))) == "BinaryHeap([5000, …])" && VE.preview(D.BinaryMinMaxHeap(collect(1:5000))) == "BinaryMinMaxHeap([1, …])"
+    @test length(VE.preview(filled(D.Queue{String}(), fill("a"^500, 3)))) == VE.MAX_PREVIEW_CHARS
+
+    d = D.SortedMultiDict("b" => 1, "a" => 2, "b" => 3)
+    @test sectionrows(d, "Entries") == [["a", 2], ["b", 1], ["b", 3]] && VE.sizestring(d) == "3 entries"
+    @test VE.preview(d) == "SortedMultiDict([\"a\"=>2, \"b\"=>1, \"b\"=>3])"
+    a = D.counter(["a", "b", "b", "c", "b", "c"])
+    @test sectionrows(a, "Counts") == [["b", 3], ["c", 2], ["a", 1]] && VE.section_info(a, VE.section_list(a))["sectionplain"] == "Entries"
+    @test isempty(sectionrows(D.counter(Int), "Counts")) && isempty(sectionrows(D.SortedMultiDict{Int,Int}(), "Entries"))
+
+    @test VE.preview(D.SortedSet([3, 1, 2])) == "SortedSet([1, 2, 3])" && VE.preview(D.SparseIntSet([5, 1])) == "SparseIntSet([5, 1])"
+    s = D.DisjointSet(["a", "b", "c"])
+    union!(s, "a", "b")
+    @test VE.preview(s) == "DisjointSet([\"a\", \"b\", \"c\"]) in 2 groups" && VE.sizestring(s) == "3 entries"
+
+    m = Module(:CollectionTest)
+    Core.eval(m, :(h = $(D.BinaryMinHeap([3, 1, 2]))))
+    srv, ask, edit = asker(m)
+    r = ask("describe", "h")
+    @test r["kind"] == "tree" && r["sections"] == ["Contents"] && r["sectionplain"] == "Fields"
+    @test ask("slice", "h", "path" => [Dict("section" => "Contents")])["rows"] == [[1], [2], [3]]
+end
+
+@testset "Dictionaries.jl" begin
+    D = Dictionaries
+    labels(x) = [c["label"] => c["preview"] for c in VE.children(VE.showas(x))["children"]]
+    d = D.Dictionary(["b", "a"], [1, 2])
+    i = VE.listinfo(d)
+    @test i["kind"] == "tree" && i["size"] == "2 entries" && i["preview"] == "{\"b\" = 1, \"a\" = 2}" && i["type"] == "Dictionary{String, Int64}"
+    mapped(f, ds...) = D.MappedDictionary{String,Int,typeof(f),typeof(ds)}(f, ds)
+    # The other kinds, and one after a deletion.
+    e = D.Dictionary(["x", "b", "a"], [0, 1, 2])
+    delete!(e, "x")
+    for x in (d, e, D.ArrayDictionary(["b", "a"], [1, 2]), map(identity, d), view(e, D.Indices(["b", "a"])), mapped(+, d, D.Dictionary(["b", "a"], [0, 0])))
+        @test labels(x) == ["\"b\"" => "1", "\"a\"" => "2"]
+    end
+    @test Set(labels(D.UnorderedDictionary(["b", "a"], [1, 2]))) == Set(labels(d))
+    filtered = D.filterview(>(1), d)
+    @test labels(filtered) == ["\"a\"" => "2"] && VE.listinfo(filtered)["size"] == ""
+    @test labels(similar(d, String)) == ["\"b\"" => ":#undef", "\"a\"" => ":#undef"] || last.(labels(similar(d, String))) == fill("Symbol(\"#undef\")", 2)
+    for x in (D.Indices([3, 1]), D.ArrayIndices([3, 1]), D.UnorderedIndices([3, 1]))
+        @test VE.listinfo(x)["size"] == "2 entries" && Set(labels(x)) == Set(["∋" => "3", "∋" => "1"])
+    end
+    @test VE.listinfo(D.Dictionary{Int,Int}())["size"] == "0 entries" && isempty(labels(D.Indices{Int}()))
+    @test VE.children(VE.showas(D.Dictionary(1:2500, 1:2500)), 1500)["from"] == 1000
+
+    # Rows have their keys in the table.
+    rows = D.Dictionary([:p, :q], [(key = 1, y = "s"), (key = 3, y = "t")])
+    x = VE.showas(rows)
+    @test VE.viewkind(x) === :tree && VE.section_info(x, VE.section_list(x))["sectionplain"] == "Entries"
+    @test sectionrows(x, "Table") == [[":p", 1, "s"], [":q", 3, "t"]] && VE.Tables.columnnames(sectionvalue(x, "Table")) == [:key_1, :key, :y]
+    @test isempty(sectionnames(VE.showas(d)))
+
+    using_d = Module(:UsingDictionaries)
+    Core.eval(using_d, :(using Dictionaries))
+    nested = D.Dictionary([:a], [d])
+    for x in (d, nested, rows, D.Indices(["u", "v"]), D.Dictionary{String,Int}())
+        back = Core.eval(using_d, Meta.parse(juliacode(VE.showas(x))))
+        @test isequal(back, x) && typeof(back) == typeof(x)
+    end
+
+    # Through the server, down to an array inside, which can be edited.
+    m = Module(:DictionariesTest)
+    v = [1.0, 2.0]
+    Core.eval(m, :(d = $(D.Dictionary(["in"], [D.Dictionary([1], [v])]))))
+    srv, ask, edit = asker(m)
+    step(x) = ask("describe", "d", "path" => x)["children"][1]["step"]
+    path = Any[step([])]
+    push!(path, step(path))
+    @test ask("describe", "d", "path" => path)["editable"]
+    ask("set_cell", "d", "path" => path, "row" => 1, "col" => 0, "old" => 1.0, "value" => "5", "version" => VE.version_of(srv.tracker, "d"))
+    @test v == [5, 2]
+end
+
 @testset "saving what is shown as something else" begin
     file = joinpath(mktempdir(), "shown.jld2")
     C = JuMP.Containers
-    vars = [:dense => C.DenseAxisArray([1.0, 2.0], ["a", "b"]), :sparse => C.SparseAxisArray(Dict((1, 2) => 3.0))]
+    vars = [:dense => C.DenseAxisArray([1.0, 2.0], ["a", "b"]), :sparse => C.SparseAxisArray(Dict((1, 2) => 3.0)),
+        :dict => Dictionaries.Dictionary(["a"], [1]), :indices => Dictionaries.Indices([3, 1])]
     @test isempty(VE.write_jld2(file, vars).skipped)
     # A dataset is saved as its contents.
     HDF5.h5open(joinpath(mktempdir(), "data.h5"), "w") do h
@@ -1155,7 +1247,7 @@ end
     end
     VE.JLD2.jldopen(file) do io
         for (name, x) in vars
-            @test typeof(io[String(name)]) == typeof(x) && io[String(name)] == x
+            @test typeof(io[String(name)]) == typeof(x) && (name in (:dict, :indices) ? isequal(io[String(name)], x) : io[String(name)] == x)
         end
     end
 end

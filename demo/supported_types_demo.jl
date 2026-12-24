@@ -20,7 +20,9 @@ using AxisKeys: KeyedArray
 using CategoricalArrays: categorical
 using Colors: Gray, HSV, RGB, RGBA, @colorant_str
 using DataFrames: DataFrame
+using DataStructures: BinaryMinHeap, Queue, SortedMultiDict, counter
 using Dates
+using Dictionaries: Dictionary, Indices
 using DimensionalData: DimArray, Ti, X, Y
 using DistributedArrays: DistributedArrays, distribute
 using Distributions: Gamma, MvNormal, Poisson
@@ -135,6 +137,19 @@ tree_set = Set(["red", "green", "blue"])
 tree_tuple = (1, "two", [3.0, 4.0], (five = 5,))
 tree_named_tuple = (name = "run 1", seed = 1234, scores = [0.9, 0.8])
 tree_big_dict = Dict(i => i^2 for i in 1:2_500)               # pages of 1,000 entries
+
+# ---------------------------------------------------------------------------
+# Collections of DataStructures.jl. The other button on the tab shows what they are made of.
+
+collection_queue = foldl(push!, ["first", "second", "third"]; init = Queue{String}())
+collection_heap = BinaryMinHeap(rand(1:1_000, 100))           # sorted
+collection_counter = counter(rand(["red", "green", "blue"], 1_000))
+collection_multidict = SortedMultiDict("fruit" => "apple", "vegetable" => "leek", "fruit" => "pear")
+
+# Those of Dictionaries.jl are trees too. One of named tuples is also a table.
+dictionary_ages = Dictionary(["Ann", "Bob", "Cleo"], [31, 27, 45])
+dictionary_rows = Dictionary(["north", "south"], [(sales = 120, returns = 3), (sales = 95, returns = 8)])
+dictionary_indices = Indices(["red", "green", "blue"])
 
 # ---------------------------------------------------------------------------
 # Images: matrices of colors. Click one for its actual size, or Array for its colors.

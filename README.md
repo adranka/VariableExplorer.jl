@@ -63,6 +63,9 @@ There are also some [minor caveats](https://adranka.github.io/VariableExplorer.j
 | Distributions (Distributions.jl) | A plot of the density, or tables of statistics and quantiles |
 | Benchmarks (BenchmarkTools.jl) | Tables of the statistics and samples |
 | Optimization models (JuMP.jl) | Tables of the solution, variables and constraints |
+| Queues, stacks, linked lists and heaps (DataStructures.jl) | A list of what is inside, in the order it would be taken out |
+| Counters and sorted multi-dictionaries (DataStructures.jl) | A table of the keys and their counts or values |
+| Dictionaries and indices (Dictionaries.jl) | A tree, like other dictionaries and sets. If the values are named tuples, also a table |
 
 Some array types also get special treatment:
 
