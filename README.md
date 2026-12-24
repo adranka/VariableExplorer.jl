@@ -63,6 +63,7 @@ There are also some [minor caveats](https://adranka.github.io/VariableExplorer.j
 | Distributions (Distributions.jl) | A plot of the density, or tables of statistics and quantiles |
 | Benchmarks (BenchmarkTools.jl) | Tables of the statistics and samples, and a plot of the distribution of the times |
 | Optimization models (JuMP.jl) | Tables of the solution, variables and constraints |
+| Differential equations, nonlinear problems and optimizations (OrdinaryDiffEq.jl, NonlinearSolve.jl, Optimization.jl and others that use SciMLBase.jl) | Tables of the solution, parameters and statistics, with the names of a ModelingToolkit.jl system, and a plot over time. An ensemble is a table of its trajectories |
 | Queues, stacks, linked lists and heaps (DataStructures.jl) | A list of what is inside, in the order it would be taken out |
 | Counters and sorted multi-dictionaries (DataStructures.jl) | A table of the keys and their counts or values |
 | Factorizations (LinearAlgebra and SparseArrays: `lu`, `qr`, `svd`, `eigen`, `cholesky`, etc.) | Each factor, and tables of the singular values |

@@ -31,6 +31,8 @@ import Graphs
 import HiGHS
 import JuMP
 import MixedModels
+import OrdinaryDiffEqTsit5
+import SciMLBase
 
 # Reading single elements of these arrays is an error from here on.
 JLArrays.allowscalar(false)
@@ -1094,6 +1096,137 @@ sectionrows(x, name) = VE.table_slice(VE.tablecolumns(sectionvalue(x, name)), 0,
     vc = MixedModels.VarCorr(m).σρ
     @test Dict((r[1], r[2]) => r[5] for r in rows)[("g", "x")] == string(round(vc.g.ρ[1]; digits = 2))
     @test length(sectionrows(m, "Random effects: g")) == 4 && length(sectionrows(m, "Random effects: h")) == 3
+end
+
+# Names for the states of a differential equation, with one more variable that follows from them, as ModelingToolkit.jl has.
+struct NamesWithSum
+    cache::SciMLBase.SymbolicIndexingInterface.SymbolCache
+end
+SciMLBase.SymbolicIndexingInterface.symbolic_container(x::NamesWithSum) = x.cache
+SciMLBase.SymbolicIndexingInterface.all_variable_symbols(::NamesWithSum) = [:a, :b, :c, :(a + b)]
+
+@testset "SciML" begin
+    solve(prob; kwargs...) = SciMLBase.solve(prob, OrdinaryDiffEqTsit5.Tsit5(); kwargs...)
+    columns(x) = string.(VE.Tables.columnnames(VE.tablecolumns(x)))
+    column(x, name) = VE.Tables.getcolumn(VE.tablecolumns(x), Symbol(name))
+    svg(x) = String(first(VE.draw(sectionvalue(x, "Plot").value)))
+    decay = SciMLBase.ODEProblem((u, p, t) -> p .* u, [1.0, 2.0], (0.0, 1.0), [-1.0, -2.0]; abstol = 1e-8)
+
+    @testset "solutions" begin
+        @test VE.preview(decay) == "2 states, t = 0.0 to 1.0" && sectionnames(decay) == ["Initial values", "Parameters", "Options"]
+        @test sectionvalue(decay, "Initial values") == [1.0, 2.0] && sectionrows(decay, "Options")[end] == ["abstol", 1e-8]
+        sol = solve(decay; saveat = 0.25)
+        @test VE.preview(sol) == "2 states, 5 times, t = 0.0 to 1.0, Success"
+        @test sectionnames(sol) == ["Solution", "Plot", "Parameters", "Statistics"]
+        s = sectionvalue(sol, "Solution")
+        @test columns(s) == ["t", "u[1]", "u[2]"] && column(s, "t") == 0:0.25:1 && column(s, "u[2]") == sol[2, :]
+        @test sectionvalue(sol, "Parameters") == [-1.0, -2.0]
+        stats = Dict(sectionrows(sol, "Statistics"))
+        @test stats["Return code"] == "Success" && stats["Algorithm"] == "Tsit5" && stats["Saved times"] == 5 && stats["Accepted steps"] == sol.stats.naccept
+        @test occursin(">u[1]<", svg(sol)) && !occursin(r"NaN|Inf", svg(sol))
+
+        # Parameters that are functions aren't called, and there can be none.
+        f = SciMLBase.ODEProblem((u, p, t) -> p(u), 1.0, (0.0, 1.0), () -> error("called"))
+        @test sectionvalue(f, "Parameters") === f.p
+        sol = solve(SciMLBase.ODEProblem((u, p, t) -> -u, 1.0, (0.0, 1.0)))
+        @test columns(sectionvalue(sol, "Solution")) == ["t", "u"] && !("Parameters" in sectionnames(sol)) && occursin(">u over t<", svg(sol))
+        # Nothing was saved in between, or at all.
+        @test "Plot" in sectionnames(solve(decay; save_everystep = false))
+        none = solve(decay; save_everystep = false, save_start = false, save_end = false)
+        @test VE.preview(none) isa String && all(n -> sectionvalue(none, n) !== nothing, sectionnames(none))
+
+        # Matrices, and more states than a table has columns for.
+        zero_growth(u, p, t) = zero(u)
+        sol = solve(SciMLBase.ODEProblem(zero_growth, [1.0 2.0; 3.0 4.0], (0.0, 1.0)))
+        @test VE.preview(sol) == "2×2 states, $(length(sol.t)) times, t = 0.0 to 1.0, Success"
+        @test columns(sectionvalue(sol, "Solution")) == ["t", "u[1,1]", "u[2,1]", "u[1,2]", "u[2,2]"]
+        sol = solve(SciMLBase.ODEProblem(zero_growth, reshape(1.0:100.0, 10, 10) |> collect, (0.0, 1.0)))
+        s = sectionvalue(sol, "Solution")
+        @test VE.viewkind(s) === :grid && size(s) == (length(sol.t), 100) && s[1, 12] == 12 && !("Plot" in sectionnames(sol))
+        labels = VE.slice_labels(s, 0, 1, 10, 12)
+        @test labels["rowkeys"] == ["0.0"] && labels["colkeys"] == ["u[1,2]", "u[2,2]"]
+    end
+
+    @testset "names" begin
+        names = NamesWithSum(SciMLBase.SymbolicIndexingInterface.SymbolCache([:a, :b, :c], [:k, :birth, :death], :time))
+        prob = SciMLBase.ODEProblem(SciMLBase.ODEFunction((u, p, t) -> p[1] .* u; sys = names), [1.0, 2.0, 3.0], (0.0, 1.0), [0.5, 6.0, 7.0])
+        @test sectionrows(prob, "Initial values") == [["a", 1], ["b", 2], ["c", 3]] && sectionrows(prob, "Parameters") == [["k", 0.5], ["birth", 6], ["death", 7]]
+        sol = solve(prob)
+        @test columns(sectionvalue(sol, "Solution")) == ["time", "a", "b", "c"]
+        s = sectionvalue(sol, "Observed")
+        @test columns(s) == ["time", "a + b"] && column(s, "a + b") ≈ sol[1, :] + sol[2, :]
+        # Each keeps its name when only some are saved. SciMLBase stores a single index in another way.
+        first_value = Dict("a" => 1.0, "b" => 2.0, "c" => 3.0)
+        for (idxs, saved) in ([3, 1] => ["c", "a"], [2] => ["b"], 1 => ["a"], 2 => ["b"], [:b] => ["b"], :b => ["b"], :c => ["c"])
+            s = sectionvalue(solve(prob; save_idxs = idxs), "Solution")
+            @test columns(s)[2:end] == saved && all(n -> column(s, n)[1] == first_value[n], saved)
+        end
+        x = SciMLBase.init(prob, OrdinaryDiffEqTsit5.Tsit5())
+        SciMLBase.step!(x)
+        @test startswith(VE.preview(x), "3 states, at t = ") && [r[1] for r in sectionrows(x, "State")] == ["a", "b", "c"]
+        @test length(sectionrows(x, "Solution so far")) == 2 && Dict(sectionrows(x, "Statistics"))["Time"] == x.t
+        # Names of the state itself.
+        sol = solve(SciMLBase.ODEProblem((u, p, t) -> -u, ComponentArrays.ComponentArray(x = 1.0, v = [2.0, 3.0]), (0.0, 1.0)))
+        @test columns(sectionvalue(sol, "Solution")) == ["t", "x", "v[1]", "v[2]"]
+    end
+
+    @testset "changing number of states" begin
+        grow = SciMLBase.DiscreteCallback((u, t, x) -> t == 0.5, x -> (resize!(x, 2); x.u[2] = 7.0))
+        sol = solve(SciMLBase.ODEProblem((du, u, p, t) -> (du .= 0), [1.0], (0.0, 1.0)); callback = grow, tstops = [0.5])
+        late = column(sectionvalue(sol, "Solution"), "u[2]")
+        @test ismissing(first(late)) && last(late) == 7
+        @test !occursin(r"NaN|Inf", svg(sol))
+    end
+
+    @testset "ensembles" begin
+        ens = SciMLBase.EnsembleProblem(decay; prob_func = (p, c) -> SciMLBase.remake(p; p = [10.0 * c.sim_id, 1.0]))
+        @test VE.preview(ens) == "ensemble of: 2 states, t = 0.0 to 1.0" && sectionnames(ens) == sectionnames(decay)
+        sim = SciMLBase.solve(ens, OrdinaryDiffEqTsit5.Tsit5(), SciMLBase.EnsembleSerial(); trajectories = 3)
+        @test !allequal(length(s.t) for s in sim.u)       # as an array it would have zeros in place of the missing times
+        @test VE.viewkind(sim) === :tree && VE.sizestring(sim) == "3 trajectories" && VE.preview(sim) == "3 trajectories, all successful"
+        t = sectionvalue(sim, "Trajectories")
+        @test columns(t) == ["trajectory", "status", "times", "end", "u[1]", "u[2]", "solution"]
+        @test column(t, "times") == [length(s.t) for s in sim.u] && column(t, "u[1]") == [s.u[end][1] for s in sim.u]
+        @test startswith(sectionrows(sim, "Trajectories")[1][end], "2 states, ")
+        m = Module(:EnsembleTest)
+        Core.eval(m, :(sim = $sim))
+        srv, ask, edit = asker(m)
+        d = ask("describe", "sim", "path" => Any[Dict("section" => "Trajectories"), Dict("t" => [2, 7])])
+        @test d["kind"] == "grid" && d["size"] == VE.sizestring(sim.u[2]) && !d["editable"]
+        summed = SciMLBase.EnsembleAnalysis.EnsembleSummary(sim, 0:0.5:1)
+        @test VE.preview(summed) == "summary of 3 trajectories at 3 times" && sectionnames(summed)[1:2] == ["Mean", "Median"]
+        @test columns(sectionvalue(summed, "Mean")) == ["t", "u[1]", "u[2]"] && column(sectionvalue(summed, "Mean"), "u[2]")[1] == 2
+        reduced = SciMLBase.solve(SciMLBase.EnsembleProblem(decay; output_func = (s, c) -> (s.u[end][1], false)), OrdinaryDiffEqTsit5.Tsit5(), SciMLBase.EnsembleSerial(); trajectories = 2)
+        @test sectionvalue(reduced, "Results") == reduced.u && VE.preview(reduced) == "2 trajectories"
+    end
+
+    @testset "without time" begin
+        prob = SciMLBase.NonlinearProblem((u, p) -> u .^ 2 .- p, [1.0, 1.0], [4.0, 9.0])
+        sol = SciMLBase.build_solution(prob, nothing, [2.0, 3.0], [0.0, 1e-9]; retcode = SciMLBase.ReturnCode.MaxIters, stats = SciMLBase.NLStats(5, 4, 0, 0, 6))
+        @test VE.preview(sol) == "MaxIters: [2.0, 3.0]" && sectionnames(sol) == ["Solution", "Residual", "Parameters", "Statistics"]
+        @test sectionvalue(sol, "Residual") == [0.0, 1e-9]
+        @test sectionrows(sol, "Statistics") == [["Return code", "MaxIters"], ["Steps", 6], ["Function evaluations", 5], ["Jacobians", 4]]
+        linear = SciMLBase.LinearProblem([2.0 0; 0 4], [1.0, 2.0])
+        @test VE.preview(linear) == "2×2 linear system" && sectionnames(linear)[1:2] == ["A", "b"]
+        sol = SciMLBase.build_linear_solution(nothing, [0.5, 0.5], nothing, nothing; retcode = SciMLBase.ReturnCode.Success, iters = 3)
+        @test sectionnames(sol) == ["Solution", "Statistics"] && ["Iterations", 3] in sectionrows(sol, "Statistics")
+    end
+end
+
+@testset "line plots" begin
+    svg(lines; kwargs...) = String(first(VE.draw(VE.LinePlot(lines; kwargs...))))
+    # A gap where a value isn't finite, and names that would break the SVG.
+    s = svg([("a<b", [1.0, 2, 3, 4, 5], [1.0, 2, NaN, -4, 5]), ("c", [1.0, 5], [0.0, 0])]; xlabel = "x & y")
+    @test occursin("a&lt;b", s) && occursin("x &amp; y", s) && !occursin("NaN", s) && count("stroke-width=\"2\"", s) == 2
+    @test count('M', match(r"<path d=\"([^\"]*)\" fill=\"none\" stroke=\"#257de0\"", s)[1]) == 2
+    @test !occursin(r"NaN|Inf", svg([("a", [1.0, 1.0], [0.0, 0.0])]))
+    @test_throws "nothing to plot" svg([("a", [1.0], [NaN])])
+    # A long line is thinned out, but not its extremes and gaps.
+    x = collect(1.0:100_000)
+    y = sin.(x)
+    y[777], y[55_555] = 50, NaN
+    a, b = VE.thin_line(x, y)
+    @test length(a) < 6000 && issorted(a) && maximum(filter(isfinite, b)) == 50 && any(isnan, b) && (first(a), last(a)) == (1, 100_000)
 end
 
 @testset "graphs" begin

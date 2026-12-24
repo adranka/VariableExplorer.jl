@@ -176,6 +176,7 @@ preview in the list.
 | `ext/MixedModelsExt.jl` | The fields `σρ` and `s` of a `VarCorr`, and the order of the correlations in it | yes |
 | `ext/DataStructuresExt.jl` | The fields `valtree` and `ordering` of a `BinaryHeap`, `valtree` of a `BinaryMinMaxHeap`, and `nodes` and `ordering` of a `MutableBinaryHeap`, whose nodes have a `value` | yes |
 | `ext/DictionariesExt.jl` | `Base.SizeUnknown` (has a docstring), which a filtered dictionary has as its `IteratorSize` | yes |
+| `ext/SciMLBaseExt.jl` | The fields of problems, solutions and integrators that the manual of SciMLBase.jl lists, the fields of `DEStats`, `NLStats` and `OptimizationStats`, `state_map` of a `SavedSubsystem`, that `SciMLBase.SymbolicIndexingInterface` can be reached, and that the parameters ModelingToolkit.jl makes up start with `Initial(` | yes, but not with ModelingToolkit.jl |
 | `ext/StatsAPIExt.jl` | That what `coeftable` returns is a table for Tables.jl, as that of StatsBase.jl is | yes |
 
 ## Programs that aren't dependencies

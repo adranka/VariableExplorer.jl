@@ -33,7 +33,9 @@ using InfiniteArrays: ∞
 using JLArrays: JLArray, JLArrays
 using LinearAlgebra: Symmetric, cholesky, eigen, lu, qr, svd
 using OffsetArrays: OffsetArray
+using OrdinaryDiffEqTsit5: EnsembleProblem, ODEFunction, ODEProblem, Tsit5, remake, solve
 using Random: Random
+using SciMLBase.SymbolicIndexingInterface: SymbolCache
 using SparseArrays: sprand, spdiagm
 using Unitful: @u_str
 using UUIDs: UUID
@@ -42,6 +44,7 @@ import BenchmarkTools
 import CairoMakie
 import HiGHS
 import JuMP
+import SciMLBase
 import Plots
 
 Random.seed!(1)   # the same numbers every time
@@ -259,6 +262,15 @@ optimization_shipped = let model = optimization_model
     JuMP.optimize!(model)
     JuMP.value.(ship)                                          # its keys are the headers
 end
+
+# Rabbits and foxes. ModelingToolkit.jl gives names to the states and parameters too.
+ode_problem = let names = SymbolCache([:rabbits, :foxes], [:birth, :hunting, :death, :growth], :t)
+    change(u, p, t) = [(p[1] - p[2] * u[2]) * u[1], (p[4] * u[1] - p[3]) * u[2]]
+    ODEProblem(ODEFunction(change; sys = names), [1.0, 1.0], (0.0, 20.0), [1.5, 1.0, 3.0, 1.0])
+end
+ode_solution = solve(ode_problem, Tsit5())                     # try the plot
+# From other numbers of rabbits. Double-click a solution to open it.
+ode_ensemble = solve(EnsembleProblem(ode_problem; prob_func = (prob, context) -> remake(prob; u0 = [context.sim_id / 2, 1.0])), Tsit5(); trajectories = 10)
 
 # ---------------------------------------------------------------------------
 # Your own types. `Track` is shown as the table that `showas` returns.
