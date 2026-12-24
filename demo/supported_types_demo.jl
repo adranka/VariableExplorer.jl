@@ -23,6 +23,9 @@ using DataFrames: DataFrame
 using Dates
 using DimensionalData: DimArray, Ti, X, Y
 using DistributedArrays: DistributedArrays, distribute
+using Distributions: Gamma, MvNormal, Poisson
+using GLM: @formula, lm
+using Graphs: path_digraph, smallgraph
 using HDF5: h5open
 using InfiniteArrays: ∞
 using JLArrays: JLArray, JLArrays
@@ -31,6 +34,7 @@ using Random: Random
 using SparseArrays: sprand, spdiagm
 using Unitful: @u_str
 using UUIDs: UUID
+import BenchmarkTools
 # Both export `plot`, `lines` and more.
 import CairoMakie
 import Plots
@@ -198,6 +202,19 @@ remote_hdf5 = let file = joinpath(mktempdir(), "demo.h5")
     h5open(h -> (h["measurements"] = rand(1_000, 50)), file, "w")
     h5open(file)["measurements"]
 end
+
+# ---------------------------------------------------------------------------
+# Models, distributions, graphs and benchmarks. The buttons on the tab switch between their parts.
+
+model_regression = let x = randn(200)
+    lm(@formula(y ~ x), DataFrame(; x, y = 1 .+ 2 .* x .+ randn(200)))
+end
+distribution_gamma = Gamma(2, 3)
+distribution_poisson = Poisson(4)
+distribution_normal_2d = MvNormal([1.0, 2.0], [2.0 0.5; 0.5 1.0])
+graph_karate = smallgraph(:karate)
+graph_directed = path_digraph(10)
+benchmark_sort = BenchmarkTools.@benchmark sort(x) setup = (x = rand(1_000)) seconds = 1
 
 # ---------------------------------------------------------------------------
 # Your own types. `Track` is shown as the table that `showas` returns.

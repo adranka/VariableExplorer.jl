@@ -158,6 +158,16 @@ An error here affects only the arrays of that package.
 | `ext/UnitfulExt.jl` | The parameters of `Quantity{N,D,U}`, where `U()` is the unit | yes |
 | `src/indices.jl`, for InfiniteArrays.jl | An infinite length is a number for which `isinf` is `true`, and a lazy array that isn't printed in full has a `…` | yes |
 
+### Models, benchmarks and tables
+
+An error here affects only the sections of that package's types: a tab says why it has none.
+
+| Where | Relies on | Tested |
+|:--|:--|:--|
+| `ext/BenchmarkToolsExt.jl` | `BenchmarkTools.Trial` and its fields `times` and `gctimes`, the field `evals` of its parameters, and `leaves`, `prettytime` and `prettymemory`, which its manual uses but which aren't exported | yes |
+| `ext/MixedModelsExt.jl` | The fields `σρ` and `s` of a `VarCorr`, and the order of the correlations in it | yes |
+| `ext/StatsAPIExt.jl` | That what `coeftable` returns is a table for Tables.jl, as that of StatsBase.jl is | yes |
+
 ## Programs that aren't dependencies
 
 No version of these is fixed anywhere, so they can change at any time.

@@ -441,7 +441,8 @@ end
 # all counted from 1. `{"row": i}` and `{"col": j}` are a row and a column of a matrix, or of a table,
 # where `j` is the name of the column. `{"p": layout}` is a pivot table of a table, and `{"d": …}` the rows
 # behind one of its cells (see `pivot_step`). `{"v": "table"}` is an array with names or keys
-# as a table (see `ArrayTable`), or the picture of a plot or image (see `Picture`). Positions, not indices, so offset arrays work too.
+# as a table (see `ArrayTable`), or the picture of a plot or image (see `Picture`). `{"section": name}` is a
+# section of a value (see `sections`). Positions, not indices, so offset arrays work too.
 
 struct EntryGone <: Exception end
 Base.showerror(io::IO, ::EntryGone) = print(io, "this entry no longer exists")
@@ -533,9 +534,12 @@ end
 
 _matrix(@nospecialize(x)) = x isa AbstractMatrix ? x : throw(EntryGone())
 
-"Follow `path` from `x` to the value it names. `pivot` makes pivot tables, or finds them in a cache."
-function resolve_path(@nospecialize(x), path; pivot = pivot_step)
-    for step in path
+"""
+Follow `path` from `x` to the value it names. `pivot` makes pivot tables and `section`
+the sections of a value, or they find them in a cache.
+"""
+function resolve_path(@nospecialize(x), path; pivot = pivot_step, section = (x, name) -> find_section(section_list(x), name))
+    for (k, step) in enumerate(path)
         x = finitepart(showas(x))
         if haskey(step, "f")
             x = getfield(x, Int(step["f"]))
@@ -566,6 +570,11 @@ function resolve_path(@nospecialize(x), path; pivot = pivot_step)
             x = _row(x, Int(step["row"]))
         elseif haskey(step, "col")
             x = _column(x, step["col"])
+        elseif haskey(step, "section")
+            v = section(x, step["section"])
+            # A tab of the section itself goes back to `x`, but there is nothing inside it any more.
+            v === nothing && section_parent(path) != k - 1 && throw(EntryGone())
+            v === nothing || (x = something(v))
         elseif haskey(step, "v")
             x = tableview(x)
         elseif haskey(step, "p") || haskey(step, "d")

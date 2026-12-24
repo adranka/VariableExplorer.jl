@@ -653,6 +653,11 @@ class Tab {
     this.asTable = false;        // whether the other view is shown: a table of an array's keys or stored values, or a picture
     this.pickedView = false;     // whether the user chose between the two
     this.otherView = {};         // the state of the view not shown, array or table
+    this.rootPath = path;
+    this.rootTitle = title;
+    this.section = null;         // the name of the section shown, such as the coefficients of a model
+    this.pickedSection = false;  // whether the user chose what to show
+    this.sectionViews = new Map();   // the state of the sections not shown, by name
     this.colKeys = {};           // the keys of the columns on this page, by column
     this.title = title;
     this.active = false;
@@ -694,11 +699,12 @@ class Tab {
     this.viewBtns = [['Array', false], ['Table', true]]
       .map(([label, on]) => el('button', { onclick: () => { this.pickedView = true; this.showAsTable(on); } }, label));
     this.viewSwitch = el('span', { class: 'switch', role: 'group', 'aria-label': 'Show as', hidden: '' }, ...this.viewBtns);
+    this.sectionSwitch = el('span', { class: 'switch', role: 'group', 'aria-label': 'Section', hidden: '' });
     const copyBtn = el('button', { title: 'Copy all of it to the clipboard', onclick: () => copyValue(this.target()) }, 'Copy');
     const juliaBtn = el('button', { title: 'Copy Julia code that rebuilds it, to paste into the REPL', onclick: () => copyValue(this.target(), 'julia') }, 'Copy as Julia');
     this.body = el('div', { class: 'tabbody', role: 'tabpanel' },
       el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl, this.viewEl,
-        el('span', { class: 'actions' }, this.viewSwitch, this.undoBtn, this.summaryBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn)),
+        el('span', { class: 'actions' }, this.sectionSwitch, this.viewSwitch, this.undoBtn, this.summaryBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn)),
       this.banner, source ? el('div', { class: 'pivotrow' }, this.content, this.pivot.el) : this.content);
     this.pane.bodies.append(this.body);
     this.load();
@@ -728,6 +734,34 @@ class Tab {
     this.viewEl.textContent = '';
     this.closeSummary();
     this.load();
+  }
+
+  // Show a section of the value, or with `null` the value itself. Each keeps its own state.
+  showSection(name) {
+    if (name === this.section) return;
+    const { asTable, pickedView, otherView, slice, view, gridState, colStart, formats } = this;
+    this.sectionViews.set(this.section, { asTable, pickedView, otherView, slice, view, gridState, colStart, formats });
+    this.closeSummary();
+    Object.assign(this, { asTable: false, pickedView: false, otherView: {}, slice: null, view: null, gridState: undefined, colStart: 0, formats: new Map() },
+      this.sectionViews.get(name));
+    this.section = name;
+    this.arrayPath = name === null ? this.rootPath : [...this.rootPath, { section: name }];
+    this.path = this.asTable ? [...this.arrayPath, { v: 'table' }] : this.arrayPath;
+    this.title = name === null ? this.rootTitle : `${this.rootTitle} ${name}`;
+    this.viewEl.textContent = '';
+    this.desc = null;
+    this.clear();
+    this.load();
+  }
+
+  drawSections(d) {
+    this.sectionSwitch.hidden = !d.sections;
+    if (!d.sections) return;
+    this.sectionSwitch.replaceChildren(...[...d.sections, null].map((name) => el('button', {
+      'aria-pressed': String(name === this.section),
+      title: name === null ? 'Show the value itself' : '',
+      onclick: () => { this.pickedSection = true; this.showSection(name); },
+    }, name ?? d.sectionplain)));
   }
 
   // What Copy and Export act on: a table as it is sorted and filtered in this tab, or
@@ -772,12 +806,19 @@ class Tab {
     if (this.loading) { this.reloadAfter = true; return; }
     this.loading = true;
     this.stale = false;
-    const asTable = this.asTable;
+    const { asTable, section } = this;
     try {
       if (this.pivot) await this.pivot.loadFields();
       const d = await request('describe', { ...this.ref, path: this.path, from: this.pageStart(this.path) });
       this.setGone(false);
-      if (this.asTable && !d.tableview) this.showAsTable(false);   // the variable is something else now
+      if (section !== this.section) return;   // the user switched meanwhile, which loads the other one
+      const sections = this.pivot ? [] : d.sections || [];
+      if (section !== null && !sections.includes(section)) {   // the variable is something else now
+        this.pickedSection = false;
+        this.showSection(null);
+      }
+      else if (sections.length && section === null && !this.pickedSection && !(this.desc && this.desc.sections)) this.showSection(sections[0]);
+      else if (this.asTable && !d.tableview) this.showAsTable(false);   // the variable is something else now
       // A big array of zeros starts with the values that aren't, and a plot or image with its picture,
       // also if the variable was something else before.
       else if (d.opentable && !this.asTable && !this.pickedView && (!this.desc || (d.plainview && !this.desc.tableview))) this.showAsTable(true);
@@ -817,6 +858,7 @@ class Tab {
     this.exportBtn.textContent = d.kind === 'image' ? 'Export image…' : exportLabel(isGridKind(d.kind));
     this.editBtn.hidden = !(d.editable && d.kind === 'text');
     this.undoBtn.hidden = !d.undo;
+    this.drawSections(d);
     this.viewSwitch.hidden = !d.tableview;
     if (d.tableview) {
       const stored = d.tableview !== 'Table';

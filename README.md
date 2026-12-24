@@ -58,6 +58,10 @@ There are also some [minor caveats](https://adranka.github.io/VariableExplorer.j
 | Structs, dictionaries, sets and tuples | A tree. Double click an entry to open it in its own tab |
 | Plots (Plots.jl, Makie.jl and others that can draw a PNG or SVG) | The plot, or its fields |
 | Images (matrices of colors from Colors.jl) | The image, or its colors |
+| Regressions (GLM.jl, MixedModels.jl, FixedEffectModels.jl and others that use StatsAPI.jl) | Tables of the coefficients, the fit and the residuals |
+| Graphs (Graphs.jl) | Tables of the edges and vertices, or the adjacency matrix |
+| Distributions (Distributions.jl) | A plot of the density, or tables of statistics and quantiles |
+| Benchmarks (BenchmarkTools.jl) | Tables of the statistics and samples |
 
 Some array types also get special treatment:
 
