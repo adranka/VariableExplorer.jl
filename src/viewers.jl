@@ -8,6 +8,8 @@ const MAX_PREVIEW_CHARS = 120
 const MAX_TEXT_CHARS = 5_000_000
 const MAX_CELL_CHARS = 500
 const MAX_TREE_CHILDREN = 1000   # entries on one page of a tree
+const MAX_DIGITS = 10_000         # of a `BigInt` or `BigFloat` in the list, a cell or inside another value
+const MAX_TEXT_DIGITS = 100_000   # of one in its own tab
 const MAX_INLINE_ARRAY = 12
 const MAX_INLINE_TUPLE = 32
 
@@ -25,6 +27,9 @@ showas(@nospecialize(x)) = x
 Which viewer shows `x` in a detail tab: `:text`, `:grid` (arrays),
 `:table` (anything that supports Tables.jl) or `:tree` (fields of a struct, entries
 of a dictionary, set or tuple). Add a method for your own types to change it.
+
+A table that has only rows, and no columns, is shown by its fields, as reading the rows of a database
+cursor uses them up. If those of your type can be read again, return `:table` for it.
 """
 function viewkind(x)
     x isa AbstractString && return :text
@@ -32,10 +37,10 @@ function viewkind(x)
     if x isa AbstractArray
         # Only a vector of rows is a table, not a matrix of them, nor a vector with keys,
         # which can be shown as either (see `ArrayTable`).
-        return ndims(x) == 1 && _istable(x) && axislabels(x) === nothing ? :table : :grid
+        return ndims(x) == 1 && _istable(x) && _axislabels(x) === nothing ? :table : :grid
     end
     x isa AbstractSet && return :tree
-    _istable(x) && !_isragged(x) && return :table
+    _istable(x) && !_isragged(x) && !_readsonce(x) && return :table
     x isa Union{AbstractDict,NamedTuple,Tuple,Pair} && return :tree
     _istextual(x) && return :text
     T = typeof(x)
@@ -57,6 +62,13 @@ _istable(x) = try
     Tables.istable(x)
 catch
     false
+end
+
+"Whether `x` is a table whose rows may be gone once they are read, such as a database cursor."
+_readsonce(@nospecialize(x)) = !(x isa AbstractVector) && _istable(x) && try
+    !Tables.columnaccess(x)
+catch
+    true
 end
 
 # Tables.jl counts any named tuple or dictionary of vectors as a table, even when the
@@ -128,24 +140,52 @@ end
 
 """
 The type, size, preview and viewer of a value, as the variable list and trees show them.
-A value whose methods throw gets placeholders, so that it can't take the others down.
+If a method for its type throws, the usual one is called, and if that does too it gets a placeholder,
+so that it can't take the others down. What was slow before is left out (see slow.jl).
+
+`partial` gets what is known before the preview, in case that never ends.
 """
-function listinfo(@nospecialize(x))
+function listinfo(@nospecialize(x); partial::Ref{Any} = Ref{Any}(nothing))
+    level = slowlevel(x)
+    level >= 2 && return _typeinfo(x)
+    basic = @timed _basicinfo(x)
+    shown, info = basic.value
+    partial[] = info
+    if level == 1
+        _owntime(basic) > SLOW_PREVIEW && mark_slow!(x, 2)
+        return copy(info)
+    end
+    text = @timed _attempt(_preview, shown, "<error showing value>")
+    slowest = max(_owntime(basic), _owntime(text))
+    if slowest > SLOW_PREVIEW
+        mark_slow!(x, _owntime(basic) > SLOW_PREVIEW ? 2 : 1, slowest > VERY_SLOW_PREVIEW)
+    else
+        _mark_fast!(x)
+    end
+    return merge(info, Dict{String,Any}("preview" => text.value))
+end
+
+"What the list shows of a value of which even the size takes long to find out."
+_typeinfo(@nospecialize(x)) = Dict{String,Any}("type" => _attempt(typestring, x, "?"), "size" => "",
+    "preview" => SLOW_TEXT, "kind" => "text", "tabular" => false)
+
+"The value that is shown for `x`, and what the list shows of it, except for the preview."
+function _basicinfo(@nospecialize(x))
     x = try
-        showas(x)
+        _showas(x)
     catch
         x
     end
-    return Dict{String,Any}(
+    return x, Dict{String,Any}(
         "type" => _attempt(typestring, x, "?"),
-        "size" => _attempt(sizestring, x, ""),
-        "preview" => _attempt(preview, x, "<error showing value>"),
-        "kind" => _attempt(v -> string(viewkind(v)), x, "text"),
+        "size" => _attempt(_sizestring, x, ""),
+        "preview" => SLOW_TEXT,
+        "kind" => _attempt(v -> string(_viewkind(v)), x, "text"),
         "tabular" => _attempt(v -> string(istabular(v)), x, "false") == "true",
     )
 end
 
-_unlabeled(x::AbstractArray) = (l = axislabels(x); l === nothing ? x : l.data)
+_unlabeled(x::AbstractArray) = (l = _axislabels(x); l === nothing ? x : l.data)
 
 _attempt(f, @nospecialize(x), fallback::String) = try
     String(f(x))
@@ -171,6 +211,43 @@ function Base.unsafe_write(io::_LimitedIO, p::Ptr{UInt8}, n::UInt)
     throw(_LimitReached())
 end
 Base.write(io::_LimitedIO, b::UInt8) = write(io, Ref(b))
+
+# Converting a number with millions of digits to text takes seconds, so say only how long it is.
+Base.show(io::IOContext{_LimitedIO}, x::BigInt) = print(io, _numbertext(x, get(io, :maxdigits, MAX_DIGITS)))
+# The compact form is rounded to a few digits, so it is fast.
+Base.show(io::IOContext{_LimitedIO}, x::BigFloat) = get(io, :compact, false)::Bool ?
+    invoke(show, Tuple{IO,BigFloat}, io, x) : print(io, _numbertext(x, get(io, :maxdigits, MAX_DIGITS)))
+
+_numbertext(x::Integer, limit::Integer = MAX_DIGITS) = string(x)
+_numbertext(x::BigInt, limit::Integer = MAX_DIGITS) = _toolong(x, limit) ? "<BigInt, about $(_roughcount(_roughdigits(x))) digits>" : string(x)
+_numbertext(x::BigFloat, limit::Integer = MAX_DIGITS) = _toolong(x, limit) ?
+    "<BigFloat $(sprint(show, x; context = :compact => true)), about $(_roughcount(_roughdigits(x))) digits>" : string(x)
+
+# Counting them exactly is slow too, but not in base 2.
+_roughdigits(x::BigInt) = ndigits(x; base = 2) * log10(2)
+_roughdigits(x::BigFloat) = precision(x) * log10(2)
+
+"Whether `x` is or has a `BigInt` or `BigFloat` with more than `limit` digits, which are then not shown."
+_toolong(x::BigInt, limit::Integer) = _roughdigits(x) > limit
+_toolong(x::BigFloat, limit::Integer) = isfinite(x) && !iszero(x) && _roughdigits(x) > limit
+_toolong(x::Rational, limit::Integer) = _toolong(numerator(x), limit) || _toolong(denominator(x), limit)
+_toolong(x::Complex, limit::Integer) = _toolong(real(x), limit) || _toolong(imag(x), limit)
+_toolong(@nospecialize(x), limit::Integer) = false
+
+"A big number in words, such as `9.5 million`."
+function _roughcount(n::Real)
+    n = round(n; sigdigits = 2)
+    size, word = n >= 1e9 ? (1e9, "billion") : n >= 1e6 ? (1e6, "million") : (1e3, "thousand")
+    q = n / size
+    return string(isinteger(q) ? Int(q) : q, ' ', word)
+end
+
+"What `show` prints for `x`, all of it except for the digits of very long numbers."
+function _show_all(@nospecialize(x), mime...; context...)
+    io = _LimitedIO(IOBuffer(), typemax(Int), false)
+    show(IOContext(io, context...), mime..., x)
+    return String(take!(io.buf))
+end
 
 """
 What `show` prints for `x`, up to about `limit` bytes and then `…`. Printing stops there,
@@ -224,7 +301,7 @@ function text_content(@nospecialize(x))
         String(x)
     else
         try
-            sprint(show, MIME"text/plain"(), x; context = (:limit => true, :displaysize => (2000, 250)))
+            _show_all(x, MIME"text/plain"(); limit = true, displaysize = (2000, 250), maxdigits = MAX_TEXT_DIGITS)
         catch err
             "<error showing value: $(sprint(showerror, err))>"
         end
@@ -247,13 +324,13 @@ function cellvalue(@nospecialize(v))
         return Int64(v)
     elseif v isa Union{Int64,UInt64,Int128,UInt128,BigInt}
         # JavaScript numbers are exact only up to 2^53.
-        return -2^53 <= v <= 2^53 ? Int64(v) : string(v)
+        return -2^53 <= v <= 2^53 ? Int64(v) : _numbertext(v)
     elseif v isa Union{Float16,Float32,Float64}
         return isfinite(v) ? Float64(v) : string(v)
     elseif v isa BigFloat
         # As text unless a Float64 holds it exactly.
         f = Float64(v)
-        return isfinite(f) && f == v ? f : string(v)
+        return isfinite(f) && f == v ? f : _numbertext(v)
     elseif v isa AbstractString
         return _truncate(v, MAX_CELL_CHARS)
     elseif v === missing
@@ -261,13 +338,13 @@ function cellvalue(@nospecialize(v))
     elseif v === nothing
         return "nothing"
     end
-    plain = plainvalue(v)
+    plain = _plainvalue(v)
     plain === v || return cellvalue(plain)
     s = try
         if _hastryparse(typeof(v))
             string(v)       # 2024-01-31 rather than Date("2024-01-31"), and easier to edit
         else
-            sprint(show, v; context = (:compact => true, :limit => true))
+            _show_all(v; compact = true, limit = true)
         end
     catch
         "<error>"
@@ -352,9 +429,17 @@ end
 
 """
 The columns of a table. Those of a vector of rows are collected from its elements, and columns
-without an end are cut short.
+without an end are cut short. Throws an error rather than use up the rows of `x` (see `_readsonce`).
 """
 function tablecolumns(x)
+    _check_readable(x)
+    return _readcolumns(x)
+end
+
+_check_readable(@nospecialize(x)) = _readsonce(x) && _viewkind(x) !== :table &&
+    throw(ArgumentError("reading the rows of this table may use them up"))
+
+function _readcolumns(x)
     cols = Tables.columns(x isa AbstractVector ? hostcopy(x) : x)
     _endless(cols) || return cols
     names = collect(Symbol, Tables.columnnames(cols))
@@ -439,10 +524,11 @@ end
 # matrix cut from an array with more dimensions, see `array_slice`) or
 # `{"t": [i, j]}` (the cell of a table at row i, in its original order, and column j),
 # all counted from 1. `{"row": i}` and `{"col": j}` are a row and a column of a matrix, or of a table,
-# where `j` is the name of the column. `{"p": layout}` is a pivot table of a table, and `{"d": …}` the rows
+# where `j` is the name of the column. `{"rows": [i, j], "cols": …}` is a block of cells of either (see `block_step`). `{"p": layout}` is a pivot table of a table, and `{"d": …}` the rows
 # behind one of its cells (see `pivot_step`). `{"v": "table"}` is an array with names or keys
 # as a table (see `ArrayTable`), or the picture of a plot or image (see `Picture`). `{"section": name}` is a
-# section of a value (see `sections`). Positions, not indices, so offset arrays work too.
+# section of a value (see `sections`), and `{"read": true}` the rows that were read from a table that may
+# have them only once (see `read_rows!`). Positions, not indices, so offset arrays work too.
 
 struct EntryGone <: Exception end
 Base.showerror(io::IO, ::EntryGone) = print(io, "this entry no longer exists")
@@ -498,7 +584,7 @@ function _fieldchild(@nospecialize(x), i::Int)
         "preview" => "#undef", "kind" => "text", "expandable" => false, "step" => nothing)
 end
 
-cellvalue_string(@nospecialize(k)) = k isa AbstractString ? repr(k) : sprint(show, k; context = :compact => true)
+cellvalue_string(@nospecialize(k)) = k isa AbstractString ? repr(k) : _show_all(k; compact = true)
 
 function _child(label, @nospecialize(v), step)
     info = listinfo(v)
@@ -512,7 +598,7 @@ _element_at(x, idx...) = isremote(x) ? something(readcell(x, idx...)) : x[idx...
 
 "Row `i`, counted from 1, of a matrix, or of a table as a named tuple."
 function _row(@nospecialize(x), i::Int)
-    viewkind(x) === :table || return view(_matrix(x), _at(axes(x, 1), i), :)
+    _viewkind(x) === :table || return view(_matrix(x), _at(axes(x, 1), i), :)
     x isa AbstractVector && return _element_at(x, firstindex(x) + i - 1)
     cols = Tables.columns(x)
     names = Tuple(Symbol.(Tables.columnnames(cols)))
@@ -526,7 +612,7 @@ end
 "Column `j`, counted from 1, of a matrix, or the one named `j` of a table."
 _column(@nospecialize(x), j::Integer) = view(_matrix(x), :, _at(axes(x, 2), Int(j)))
 function _column(@nospecialize(x), name::AbstractString)
-    viewkind(x) === :table || throw(EntryGone())
+    _viewkind(x) === :table || throw(EntryGone())
     cols = tablecolumns(x)
     Symbol(name) in Symbol.(Tables.columnnames(cols)) || throw(EntryGone())
     return Tables.getcolumn(cols, Symbol(name))
@@ -534,13 +620,16 @@ end
 
 _matrix(@nospecialize(x)) = x isa AbstractMatrix ? x : throw(EntryGone())
 
+_notread(@nospecialize(x)) = throw(ArgumentError("The rows that were read are no longer kept. To read what is left, open the variable again."))
+
 """
-Follow `path` from `x` to the value it names. `pivot` makes pivot tables and `section`
-the sections of a value, or they find them in a cache.
+Follow `path` from `x` to the value it names. `pivot` makes pivot tables, `section` the
+sections of a value and `block` blocks of cells, or they find them in a cache. `rows` finds the rows
+that were read from a table before.
 """
-function resolve_path(@nospecialize(x), path; pivot = pivot_step, section = (x, name) -> find_section(section_list(x), name))
+function resolve_path(@nospecialize(x), path; pivot = pivot_step, section = (x, name) -> find_section(section_list(x), name), block = block_step, rows = _notread)
     for (k, step) in enumerate(path)
-        x = finitepart(showas(x))
+        x = finitepart(_showas(x))
         if haskey(step, "f")
             x = getfield(x, Int(step["f"]))
         elseif haskey(step, "i")
@@ -562,10 +651,15 @@ function resolve_path(@nospecialize(x), path; pivot = pivot_step, section = (x, 
                 # A vector of rows: index the row, without building the columns.
                 x = Tables.getcolumn(_element_at(x, firstindex(x) + i - 1), j)
             else
+                _check_readable(x)
                 cols = Tables.columns(x)
                 col = Tables.getcolumn(cols, collect(Tables.columnnames(cols))[j])
                 x = _element_at(col, firstindex(col) + i - 1)
             end
+        elseif haskey(step, "rows")
+            x = block(x, step)
+        elseif haskey(step, "read")
+            x = rows(x)
         elseif haskey(step, "row")
             x = _row(x, Int(step["row"]))
         elseif haskey(step, "col")
@@ -583,7 +677,7 @@ function resolve_path(@nospecialize(x), path; pivot = pivot_step, section = (x, 
             throw(ArgumentError("unknown path step $step"))
         end
     end
-    return finitepart(showas(x))
+    return finitepart(_showas(x))
 end
 
 # ---------------------------------------------------------------------------
@@ -596,15 +690,30 @@ Everything a detail tab needs before it requests data: the viewer, type, size,
 for text the full contents, and for a tree the page of entries that holds entry `from`.
 """
 function describe(@nospecialize(x); tablecache = nothing, from::Integer = 0)
-    kind = viewkind(x)
+    try
+        return _describe(x, _viewkind(x), tablecache, from)
+    catch err
+        # The usual display wouldn't say what is wrong with a layout, or would read a file bit by bit.
+        (err isa EntryGone || x isa Union{PivotOutput,DerivedTable,TableBlock} || isremote(x)) && rethrow()
+        _failed_method(describe, x, err)
+    end
+    d = try
+        x isa AbstractArray || nfields(x) == 0 ? _describe(x, :text, nothing, 0) : _describe(x, :tree, nothing, from)
+    catch
+        _describe(x, :text, nothing, 0)
+    end
+    return d
+end
+
+function _describe(@nospecialize(x), kind::Symbol, tablecache, from::Integer)
     d = Dict{String,Any}(
         "kind" => string(kind),
-        "type" => typestring(x),
-        "size" => sizestring(x),
+        "type" => _attempt(typestring, x, "?"),
+        "size" => _attempt(_sizestring, x, ""),
         "summary" => try
             summary(x)
         catch
-            typestring(x)
+            _attempt(typestring, x, "?")
         end,
     )
     if kind === :text
@@ -612,7 +721,7 @@ function describe(@nospecialize(x); tablecache = nothing, from::Integer = 0)
         d["text"] = s
         d["truncated"] = truncated
     elseif kind === :grid
-        merge!(d, grid_info(x), label_info(x), view_info(x))
+        merge!(d, grid_info(x), _extra(label_info, x), _extra(view_info, x))
         note = indices_note(x)
         note === nothing || (d["note"] = haskey(d, "note") ? "$note · $(d["note"])" : note)
     elseif kind === :table
@@ -624,7 +733,7 @@ function describe(@nospecialize(x); tablecache = nothing, from::Integer = 0)
         if x isa DerivedTable
             a = x.array
             # To find the element that a row stands for.
-            merge!(d, view_info(a), Dict{String,Any}("labeled" => x isa ArrayTable, "type" => typestring(a), "size" => sizestring(a),
+            merge!(d, view_info(a), Dict{String,Any}("labeled" => x isa ArrayTable, "type" => typestring(a), "size" => _sizestring(a),
                 "dims" => collect(Int, size(a)), "firsts" => grid_info(a)["firsts"]))
         end
     elseif kind === :tree
@@ -634,6 +743,10 @@ function describe(@nospecialize(x); tablecache = nothing, from::Integer = 0)
     elseif kind === :image
         merge!(d, picture_info(x), view_info(x.value))
     end
-    kind in (:text, :tree) && merge!(d, view_info(x))
+    if kind in (:text, :tree)
+        merge!(d, _extra(view_info, x))
+        # To offer to read the rows.
+        _readsonce(x) && (d["readsonce"] = true)
+    end
     return d
 end

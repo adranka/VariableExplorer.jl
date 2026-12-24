@@ -20,7 +20,7 @@ your own array type that returns `(; data, names, keys)`:
 axislabels(x::AbstractArray) = nothing
 
 function axislabels(x::PermutedDimsArray{<:Any,N,perm}) where {N,perm}
-    l = axislabels(parent(x))
+    l = _axislabels(parent(x))
     l === nothing && return nothing
     return (; data = PermutedDimsArray(l.data, perm), names = map(d -> l.names[d], perm), keys = map(d -> l.keys[d], perm))
 end
@@ -36,7 +36,7 @@ _keyat(keys, i) = (j = firstindex(keys) + i - 1; isassigned(keys, j) ? keys[j] :
 
 "What the window needs to know about the names and keys of `x` before it asks for rows."
 function label_info(x::AbstractArray)
-    l = axislabels(x)
+    l = _axislabels(x)
     l === nothing && return Dict{String,Any}()
     d = Dict{String,Any}(
         "labeled" => true,
@@ -50,7 +50,7 @@ end
 
 "The keys of the rows `r0:r1-1` and columns `c0:c1-1` (counted from 0) of a vector or matrix."
 function slice_labels(x::AbstractArray, r0::Integer, r1::Integer, c0::Integer, c1::Integer)
-    l = axislabels(x)
+    l = _axislabels(x)
     l === nothing && return Dict{String,Any}()
     part(d, a, b) = d > ndims(x) ? nothing : keytexts(l.keys[d], clamp(a, 0, size(x, d))+1:clamp(b, 0, size(x, d)))
     return Dict{String,Any}("rowkeys" => part(1, r0, r1), "colkeys" => part(2, c0, c1))
@@ -58,7 +58,7 @@ end
 
 "For a slice at `positions` of `x`, the key in each dimension."
 function position_labels(x::AbstractArray, positions)
-    l = axislabels(x)
+    l = _axislabels(x)
     (l === nothing || isempty(x)) && return nothing
     return [k === nothing ? nothing : only(keytexts(k, Int(p):Int(p))) for (k, p) in zip(l.keys, positions)]
 end
@@ -90,7 +90,7 @@ Tables.istable(::Type{<:ArrayTable}) = true
 Tables.columnaccess(::Type{<:ArrayTable}) = true
 function Tables.columns(t::ArrayTable)
     x = t.array
-    l = axislabels(x)
+    l = _axislabels(x)
     names = Symbol[]
     for (d, n) in enumerate(l.names)
         push!(names, _uniquename(something(n, Symbol(:dim_, d)), names))

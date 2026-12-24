@@ -153,7 +153,8 @@ VariableExplorer.preview(x)
 VariableExplorer.viewkind(VariableExplorer.showas(x))
 ```
 
-A method that throws doesn't stop the explorer: the variable gets a placeholder in the list, and
-its tab shows the error. The extensions in
+A method that throws doesn't stop the explorer: the value gets the usual display, as if the type
+didn't have the method, and a note in its tab says what failed. If the first section can't be shown,
+the tab shows the value itself. The extensions in
 [`ext`](https://github.com/adranka/VariableExplorer.jl/tree/main/ext) of this package are short
 examples of nearly all of these functions.

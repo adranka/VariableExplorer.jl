@@ -61,19 +61,23 @@ There are also some [minor caveats](https://adranka.github.io/VariableExplorer.j
 | Regressions (GLM.jl, MixedModels.jl, FixedEffectModels.jl and others that use StatsAPI.jl) | Tables of the coefficients, the fit and the residuals |
 | Graphs (Graphs.jl) | Tables of the edges and vertices, or the adjacency matrix |
 | Distributions (Distributions.jl) | A plot of the density, or tables of statistics and quantiles |
-| Benchmarks (BenchmarkTools.jl) | Tables of the statistics and samples |
+| Benchmarks (BenchmarkTools.jl) | Tables of the statistics and samples, and a plot of the distribution of the times |
 | Optimization models (JuMP.jl) | Tables of the solution, variables and constraints |
+| Differential equations, nonlinear problems and optimizations (OrdinaryDiffEq.jl, NonlinearSolve.jl, Optimization.jl and others that use SciMLBase.jl) | Tables of the solution, parameters and statistics, with the names of a ModelingToolkit.jl system, and a plot over time. An ensemble is a table of its trajectories |
 | Queues, stacks, linked lists and heaps (DataStructures.jl) | A list of what is inside, in the order it would be taken out |
 | Counters and sorted multi-dictionaries (DataStructures.jl) | A table of the keys and their counts or values |
+| Factorizations (LinearAlgebra and SparseArrays: `lu`, `qr`, `svd`, `eigen`, `cholesky`, etc.) | Each factor, and tables of the singular values |
 | Dictionaries and indices (Dictionaries.jl) | A tree, like other dictionaries and sets. If the values are named tuples, also a table |
 
 Some array types also get special treatment:
 
 | Package | What's different |
 | --- | --- |
-| AxisKeys.jl, DimensionalData.jl | The keys are used as row and column headers |
+| AxisKeys.jl, DimensionalData.jl, NamedArrays.jl, AxisArrays.jl | The keys are used as row and column headers |
+| ComponentArrays.jl, LabelledArrays.jl | The name of each element is its header, such as `layer.weight[2,1]` |
 | JuMP.jl containers | The same for a `DenseAxisArray`. A `SparseAxisArray` is a table of its keys and values |
-| SparseArrays | Can show just the stored values |
+| SparseArrays | Can show just the stored values. **Summary** plots where they are |
+| Matrices of `Bool` | **Summary** plots where they are `true` |
 | CategoricalArrays.jl | Sorted by level, and edited by picking a level |
 | Unitful.jl | The unit goes in the header, so the values act like regular numbers |
 | OffsetArrays.jl | Shows the actual indices |

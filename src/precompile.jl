@@ -49,7 +49,7 @@ end
 
 "Ask for what the window shows of each variable in `m`, and return the replies."
 function _workload(m::Module)
-    srv = ExplorerServer(nothing, 0, "", Tracker(m; isidle = () -> true), HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), false, CellEdit[])
+    srv = ExplorerServer(nothing, 0, "", Tracker(m; isidle = () -> true), Client[], ReentrantLock(), Dict{String,Any}(), false, CellEdit[])
     replies = Dict{String,Any}[]
     function ask(type, name, more...)
         reply = handle_message(srv, JSON.json(Dict{String,Any}("type" => type, "name" => name, more...)))
@@ -83,7 +83,7 @@ function _workload(m::Module)
     # Copying and exporting, without the HTTP stream that carries the text.
     for name in ("matrix", "table")
         x = something(lookup(srv.tracker, name))
-        cols = viewkind(x) === :table ? tablecolumns(x) : nothing
+        cols = _viewkind(x) === :table ? tablecolumns(x) : nothing
         write_delimited(IOBuffer(), x, '\t'; cols)
         write_range(IOBuffer(), x, Dict{String,Any}("r0" => 0, "r1" => 2, "cols" => Any[0, 1]); cols)
         write_julia(IOBuffer(), x; cols)

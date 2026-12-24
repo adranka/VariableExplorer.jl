@@ -31,8 +31,11 @@ using Graphs: path_digraph, smallgraph
 using HDF5: h5open
 using InfiniteArrays: ∞
 using JLArrays: JLArray, JLArrays
+using LinearAlgebra: Symmetric, cholesky, eigen, lu, qr, svd
 using OffsetArrays: OffsetArray
+using OrdinaryDiffEqTsit5: EnsembleProblem, ODEFunction, ODEProblem, Tsit5, remake, solve
 using Random: Random
+using SciMLBase.SymbolicIndexingInterface: SymbolCache
 using SparseArrays: sprand, spdiagm
 using Unitful: @u_str
 using UUIDs: UUID
@@ -41,6 +44,7 @@ import BenchmarkTools
 import CairoMakie
 import HiGHS
 import JuMP
+import SciMLBase
 import Plots
 
 Random.seed!(1)   # the same numbers every time
@@ -78,7 +82,7 @@ vector_range = 0.0:0.25:100.0
 vector_mixed = Any[1, "two", :three, [4, 5, 6], (six = 6,)]   # right-click a cell, Open in new tab
 
 matrix_floats = randn(200, 12)
-matrix_bools = rand(Bool, 20, 20)
+matrix_bools = [hypot(i - 20, j - 30) < 15 || rand() < 0.05 for i in 1:40, j in 1:60]   # Summary shows where it is true
 matrix_wide = [1000 * i + j for i in 1:50, j in 1:350]        # pages of 100 columns
 # To compare them, drag one tab to the right edge.
 matrix_before = [round(sin(i / 5) * j; digits = 3) for i in 1:40, j in 1:8]
@@ -206,6 +210,16 @@ offset_vector = OffsetArray([i^2 for i in -5:5], -5:5)        # indices -5 to 5
 infinite_range = 1:∞
 
 # ---------------------------------------------------------------------------
+# Factorizations. The buttons on the tab show each factor.
+
+factors_svd = svd(randn(100, 5) * randn(5, 8))                # three of the singular values are about 0
+factors_eigen = eigen(Symmetric([2.0 1.0 0.0; 1.0 3.0 1.0; 0.0 1.0 4.0]))
+factors_lu = lu(rand(6, 6))
+factors_qr = qr(rand(8, 4))
+factors_cholesky = cholesky([4.0 2.0; 2.0 3.0])
+factors_sparse_lu = lu(sparse_tridiagonal)
+
+# ---------------------------------------------------------------------------
 # Arrays whose elements are elsewhere. They are read in blocks.
 
 # JLArray stands in for the arrays of CUDA.jl, AMDGPU.jl and others, and needs no GPU.
@@ -248,6 +262,15 @@ optimization_shipped = let model = optimization_model
     JuMP.optimize!(model)
     JuMP.value.(ship)                                          # its keys are the headers
 end
+
+# Rabbits and foxes. ModelingToolkit.jl gives names to the states and parameters too.
+ode_problem = let names = SymbolCache([:rabbits, :foxes], [:birth, :hunting, :death, :growth], :t)
+    change(u, p, t) = [(p[1] - p[2] * u[2]) * u[1], (p[4] * u[1] - p[3]) * u[2]]
+    ODEProblem(ODEFunction(change; sys = names), [1.0, 1.0], (0.0, 20.0), [1.5, 1.0, 3.0, 1.0])
+end
+ode_solution = solve(ode_problem, Tsit5())                     # try the plot
+# From other numbers of rabbits. Double-click a solution to open it.
+ode_ensemble = solve(EnsembleProblem(ode_problem; prob_func = (prob, context) -> remake(prob; u0 = [context.sim_id / 2, 1.0])), Tsit5(); trajectories = 10)
 
 # ---------------------------------------------------------------------------
 # Your own types. `Track` is shown as the table that `showas` returns.

@@ -45,7 +45,8 @@ The tests run a real `LineEditREPL` that reads from a stream, on the versions of
 
 | Where | Relies on | If it changes | Tested |
 |:--|:--|:--|:--|
-| `on_main_thread` in `src/pictures.jl` | The C function `jl_set_task_tid` and the field `sticky` of a `Task`, to run a task on the first thread | Plots show an error, or are drawn on another thread, which can crash GR and OpenGL | yes |
+| `on_main_thread` in `src/mainthread.jl` | The C function `jl_set_task_tid` and the field `sticky` of a `Task`, to run a task on the first thread | No value can be shown, or values are read on another thread than the REPL's, which can crash GR, OpenGL and other code that isn't thread-safe | yes |
+| `spawn_aside` in `src/tracker.jl` | The same, and `Threads.threadpooltids`, to keep a task on another interactive thread than the first, if there is one | The explorer doesn't start, or Ctrl+C can stop its tasks instead of a command | in part |
 | `attach_vscode!` in `src/vscode.jl` | The field `code` of a `Task`: its function | VS Code's debugger isn't found | yes |
 | `_waiting`, `current_session` in `ext/InfiltratorExt.jl` | The fields `queue` of a `Task` and `locked_by` of a `ReentrantLock` | Infiltrator's locals aren't shown | yes |
 
@@ -60,19 +61,23 @@ The tests run a real `LineEditREPL` that reads from a stream, on the versions of
 | `showvariable` in `src/viewers.jl` | `Core.TypeofVararg` | The error is caught, and functions and modules appear in the list | yes |
 | `showvariable` in `src/viewers.jl`, `vscode_session` in `src/vscode.jl` | Names that Julia generates start with `#` | Such names appear in the list | yes |
 | `_find_debugger`, `vscode_session` in `src/vscode.jl`, `_unbox` in `ext/InfiltratorExt.jl` | `Core.Box` and its field `contents`, which hold a captured variable that is assigned again. Captured variables are the fields of a closure | A debugger's locals aren't found, or are shown as boxes | yes |
+| `src/factorizations.jl` | The types `QRCompactWY`, which `qr` returns, and `AbstractQ` of LinearAlgebra | The package doesn't load | yes |
+| `ext/SparseArraysExt.jl` | The type `SPQR.QRSparse`, which `qr` of a sparse matrix returns | The extension doesn't load | yes |
+| `isllt` in `ext/SparseArraysExt.jl` | The field `is_ll` of the struct that a `CHOLMOD.Factor` points to: whether it is a Cholesky or an LDLt | A sparse `cholesky` or `ldlt` has no buttons for its factors | yes |
+| `ext/SparseArraysExt.jl` | `Base.USE_GPL_LIBS`, whether Julia has SuiteSparse | The extension doesn't load | yes |
 | `FinitePart` in `src/indices.jl` | `Base.IdentityUnitRange` (has a docstring) | Infinite arrays with offset indices can't be shown | yes |
 
 ### Everything else
 
 | Where | Relies on | If it changes | Tested |
 |:--|:--|:--|:--|
-| `_serve_value`, `_ChunkedWriter` in `src/server.jl` | The field `size` of an `IOBuffer`: the bytes written | Copying and exporting fail | yes |
+| `_data_reply`, `_ChunkedWriter` in `src/server.jl` | The field `size` of an `IOBuffer`: the bytes written | Copying and exporting fail | yes |
 | `_isloaded`, `_load_package` in `src/jld2.jl` | `Base.loaded_modules_array` and `Base.require` with a `PkgId` | Loading a JLD2 file fails, or doesn't load the packages it needs | yes |
 | `_indirect_package` in `src/jld2.jl` | `Base.project_file_manifest_path` and `Base.parsed_toml`, `Base.PkgId`, and the table `deps` of a manifest | The error is caught, and packages that are only dependencies of others aren't loaded with a JLD2 file | yes |
 | `src/log.jl` | `Base.CoreLogging`, which the standard library Logging exports the same names from: a logger's `handle_message`, `shouldlog` and `min_enabled_level`, and the levels `Debug`, `Info` and `Warn`. Tasks inherit the logger they are started with | Saving and loading JLD2 files fail, or the log of `debug = true` stays empty | yes |
 | `UNSAVEABLE` in `src/jld2.jl` | `Base.LibuvStream` (has a docstring) | The package doesn't load | yes |
 | `_current_variables` in `src/tracker.jl` | `Base.binding_module` | The list of a Pluto notebook fails to update | yes |
-| `check_disk` in `src/remote.jl`, `picture_info` in `src/pictures.jl`, `_serve_value` in `src/server.jl` | `Base.format_bytes` (has a docstring) | Messages that something is too big become other errors | in part |
+| `check_disk` in `src/remote.jl`, `picture_info` in `src/pictures.jl`, `_data_reply` in `src/server.jl` | `Base.format_bytes` (has a docstring) | Messages that something is too big become other errors | in part |
 
 ## Packages
 
@@ -144,6 +149,7 @@ shown.
 |:--|:--|:--|:--|
 | `handle_stream` in `src/server.jl` | The field `message` of a stream, as HTTP.jl's own examples use it | The page doesn't load | yes |
 | `handle_stream` in `src/server.jl` | `HTTP.URI` and `HTTP.queryparams` (have docstrings) | The page doesn't load | yes |
+| `disconnect!` in `src/server.jl` | That closing a WebSocket with the code 1006 neither sends anything nor waits for an answer | `close_variable_explorer()` takes 5 seconds for each window, or hangs if one has stopped reading | yes |
 
 ### Arrays
 
@@ -153,6 +159,8 @@ An error here affects only the arrays of that package.
 |:--|:--|:--|
 | `ext/AxisKeysExt.jl` | `AxisKeys.haskeys` and `AxisKeys.keyless_unname`, and that NamedDims.jl can be reached as `AxisKeys.NamedDims` | yes |
 | `ext/JuMPExt.jl` | The fields `data` and `names` of a `DenseAxisArray` and a `SparseAxisArray`, and that names JuMP.jl makes up start with `#` | yes |
+| `ext/ComponentArraysExt.jl` | The first parameter of the types `Axis`, `ViewAxis`, `PartitionedAxis`, `ShapedAxis` and `Shaped1DAxis`, and the field `ax` of a `ViewAxis` and a `PartitionedAxis` | yes |
+| `ext/LabelledArraysExt.jl` | The field `__x` and the last type parameter of an `LArray` and an `SLArray` | yes |
 | `ext/HDF5Ext.jl` | `HDF5.get_jl_type` and `HDF5.FixedString`, and `HDF5.Dataset` (has a docstring) | yes |
 | `ext/OffsetArraysExt.jl` | The field `offsets` of an `OffsetArray` | yes |
 | `ext/SparseArraysExt.jl` | `SparseArrays.getcolptr` and `SparseArrays.nonzeroinds`, and `AbstractSparseMatrixCSC` (has a docstring) | yes |
@@ -161,8 +169,8 @@ An error here affects only the arrays of that package.
 
 ### Models, benchmarks, collections and tables
 
-An error here affects only that package's types: their tabs have no sections and say why, or they have no size or
-preview in the list.
+An error here affects only that package's types: they get the usual display, and their tabs say why
+(see `src/fallback.jl`).
 
 | Where | Relies on | Tested |
 |:--|:--|:--|
@@ -170,6 +178,7 @@ preview in the list.
 | `ext/MixedModelsExt.jl` | The fields `σρ` and `s` of a `VarCorr`, and the order of the correlations in it | yes |
 | `ext/DataStructuresExt.jl` | The fields `valtree` and `ordering` of a `BinaryHeap`, `valtree` of a `BinaryMinMaxHeap`, and `nodes` and `ordering` of a `MutableBinaryHeap`, whose nodes have a `value` | yes |
 | `ext/DictionariesExt.jl` | `Base.SizeUnknown` (has a docstring), which a filtered dictionary has as its `IteratorSize` | yes |
+| `ext/SciMLBaseExt.jl` | The fields of problems, solutions and integrators that the manual of SciMLBase.jl lists, the fields of `DEStats`, `NLStats` and `OptimizationStats`, `state_map` of a `SavedSubsystem`, that `SciMLBase.SymbolicIndexingInterface` can be reached, and that the parameters ModelingToolkit.jl makes up start with `Initial(` | yes, but not with ModelingToolkit.jl |
 | `ext/StatsAPIExt.jl` | That what `coeftable` returns is a table for Tables.jl, as that of StatsBase.jl is | yes |
 
 ## Programs that aren't dependencies

@@ -62,6 +62,11 @@ When right clicking on the _actual_ variable it depends on the type:
 - For most collections, right clicking elements will let you see the same options
 - For arrays and tables, you can also open the cell, its row or its column in a new tab, copy just
   that part, change how numbers are displayed, or see a summary with plots of the column
+- If you select several cells first (drag, or Shift+click), you can open just those in a new tab
+
+The list of variables can be on the left, right, top or bottom. To move it, click the button in its top right
+corner, or right click the divider next to it. Drag the divider to resize the list, or double click it to
+reset the size. The window remembers this the next time you open it.
 
 To edit, double click a cell (or just start typing on it) and press Enter. Ctrl+Z undoes it. For a
 variable with a single value, like a number or a string, click **Edit** in its tab instead.
@@ -71,6 +76,7 @@ A few things to know about editing:
 - What you type is read as a plain value (`2.5`, `missing`, `:name`), it's never run as code.
 - The type of the array stays the same, so you can't put `2.5` in a `Vector{Int}`.
 - Some things can't be edited, such as constants, ranges, and values inside structs and dictionaries.
+- Cells opened from a selection can be edited like the original, unless the table was sorted or filtered.
 
 Tables can also be sorted by clicking on a column header (Shift+click to sort by more than one), and
 filtered using the row below the headers. This only changes what you see, not the variable itself.
@@ -123,14 +129,16 @@ A few things to be aware of:
 | Numbers, strings, dates, etc. | The value itself |
 | Vectors and matrices | A grid. With 3 or more dimensions, you pick which slice to see |
 | DataFrames and any other [Tables.jl](https://github.com/JuliaData/Tables.jl) table | A table you can sort, filter and pivot |
+| Tables that can only be read row by row, such as database cursors | Their fields. **Read rows** opens the rows as a table, but may use them up |
 | Structs, dictionaries, sets and tuples | A tree. Double click an entry to open it in its own tab |
 | Plots (Plots.jl, Makie.jl and others that can draw a PNG or SVG) | The plot, or its fields |
 | Images (matrices of colors from Colors.jl) | The image, or its colors |
 | Regressions (GLM.jl, MixedModels.jl, FixedEffectModels.jl and others that use StatsAPI.jl) | Tables of the coefficients, the fit and the residuals |
 | Graphs (Graphs.jl) | Tables of the edges and vertices, or the adjacency matrix |
 | Distributions (Distributions.jl) | A plot of the density, or tables of statistics and quantiles |
-| Benchmarks (BenchmarkTools.jl) | Tables of the statistics and samples |
+| Benchmarks (BenchmarkTools.jl) | Tables of the statistics and samples, and a plot of the distribution of the times |
 | Optimization models (JuMP.jl) | Tables of the solution, variables and constraints |
+| Differential equations, nonlinear problems and optimizations (OrdinaryDiffEq.jl, NonlinearSolve.jl, Optimization.jl and others that use SciMLBase.jl) | Tables of the solution, parameters and statistics, with the names of a ModelingToolkit.jl system, and a plot over time. An ensemble is a table of its trajectories |
 | Queues, stacks, linked lists and heaps (DataStructures.jl) | A list of what is inside, in the order it would be taken out |
 | Counters and sorted multi-dictionaries (DataStructures.jl) | A table of the keys and their counts or values |
 | Dictionaries and indices (Dictionaries.jl) | A tree, like other dictionaries and sets. If the values are named tuples, also a table |
@@ -139,9 +147,11 @@ Some array types also get special treatment:
 
 | Package | What's different |
 | --- | --- |
-| AxisKeys.jl, DimensionalData.jl | The keys are used as row and column headers |
+| AxisKeys.jl, DimensionalData.jl, NamedArrays.jl, AxisArrays.jl | The keys are used as row and column headers |
+| ComponentArrays.jl, LabelledArrays.jl | The name of each element is its header, such as `layer.weight[2,1]` |
 | JuMP.jl containers | The same for a `DenseAxisArray`. A `SparseAxisArray` is a table of its keys and values |
-| SparseArrays | Can show just the stored values |
+| SparseArrays | Can show just the stored values. **Summary** plots where they are |
+| Matrices of `Bool` | **Summary** plots where they are `true` |
 | CategoricalArrays.jl | Sorted by level, and edited by picking a level |
 | Unitful.jl | The unit goes in the header, so the values act like regular numbers |
 | OffsetArrays.jl | Shows the actual indices |
@@ -161,8 +171,11 @@ One should be able to run the variable explorer when debugging - either through 
 - Also when opened in Pluto, variables are read-only as Pluto won't be able to track those variables.
 - Makie figures don't remember their backend. If you load one from a file, you may need to load a backend yourself, such as `using CairoMakie`.
 - Values aren't read while a command is running, even with two interactive threads. Anything that isn't loaded yet will show up once it's done.
+- If a type takes long to show, its preview is left out of the list. The value still loads when you open it.
+- With two interactive threads, the REPL still waits while a value is being read (e.g. when exporting a large table).
 - If a background task changes something _inside_ a variable (e.g. `v[1] = 99`), it will only show up after the next REPL command.
 - Changing `poll_interval` while the explorer is running does nothing. Call `close_variable_explorer()` first.
+- A `BigInt` or `BigFloat` with more than 100,000 digits is shown as its length, such as `<BigInt, about 9.5 million digits>` (10,000 in the list, in cells and inside other values). Copying it still gives all of them.
 - For very large data, summaries of more than 10 million rows are estimated, and more than 5 million cells can't be copied (export them instead).
 - For arrays stored on disk, anything that needs to read more than 256 MiB at once (e.g. sorting) is refused.
 - `VariableExplorer.explorer_url()` has an access token in it, so don't share it.

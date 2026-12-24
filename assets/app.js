@@ -658,6 +658,8 @@ class Tab {
     this.rootTitle = title;
     this.section = null;         // the name of the section shown, such as the coefficients of a model
     this.pickedSection = false;  // whether the user chose what to show
+    this.sectionInfo = null;     // the last description, which has the names of the sections
+    this.failedSection = null;   // the first section if it couldn't be shown, and why: { name, note }
     this.sectionViews = new Map();   // the state of the sections not shown, by name
     this.colKeys = {};           // the keys of the columns on this page, by column
     this.title = title;
@@ -746,6 +748,7 @@ class Tab {
     Object.assign(this, { asTable: false, pickedView: false, otherView: {}, slice: null, view: null, gridState: undefined, colStart: 0, formats: new Map() },
       this.sectionViews.get(name));
     this.section = name;
+    if (this.sectionInfo) this.drawSections(this.sectionInfo);
     this.arrayPath = name === null ? this.rootPath : [...this.rootPath, { section: name }];
     this.path = this.asTable ? [...this.arrayPath, { v: 'table' }] : this.arrayPath;
     this.title = name === null ? this.rootTitle : `${this.rootTitle} ${name}`;
@@ -756,6 +759,7 @@ class Tab {
   }
 
   drawSections(d) {
+    this.sectionInfo = d;
     this.sectionSwitch.hidden = !d.sections;
     if (!d.sections) return;
     this.sectionSwitch.replaceChildren(...[...d.sections, null].map((name) => el('button', {
@@ -818,7 +822,11 @@ class Tab {
         this.pickedSection = false;
         this.showSection(null);
       }
-      else if (sections.length && section === null && !this.pickedSection && !(this.desc && this.desc.sections)) this.showSection(sections[0]);
+      else if (sections.length && section === null && !this.pickedSection && !(this.desc && this.desc.sections)) {
+        // The buttons, in case the section can't be shown.
+        this.drawSections(d);
+        this.showSection(sections[0]);
+      }
       else if (this.asTable && !d.tableview) this.showAsTable(false);   // the variable is something else now
       // A big array of zeros starts with the values that aren't, and a plot or image with its picture,
       // also if the variable was something else before.
@@ -832,7 +840,20 @@ class Tab {
         this.stale = true;
         if (!this.desc) this.showError('Julia is running a command. This tab loads when it finishes.');
       }
-      else if (!this.desc) this.showError(err.message);
+      else if (section !== null && section === this.section && !this.pickedSection && err.message !== 'not connected' && err.message !== 'disconnected') {
+        // The tab opened with this section by itself, so show the value instead.
+        this.failedSection = { name: section, note: `${section} can't be shown: ${err.message.split('\n')[0].slice(0, 200)}` };
+        this.pickedSection = true;
+        this.showSection(null);
+      }
+      else if (!this.desc) {
+        // What is left from the section shown before.
+        if (section !== null) {
+          this.sizeEl.textContent = '';
+          for (const b of [this.viewSwitch, this.editBtn, this.undoBtn]) b.hidden = true;
+        }
+        this.showError(err.message);
+      }
       else if (err.message === 'not connected' || err.message === 'disconnected') this.stale = true;
       else this.showError(err.message);
     } finally {
@@ -854,8 +875,9 @@ class Tab {
       return;
     }
     this.desc = d;
+    if (this.failedSection && this.failedSection.name === this.section) this.failedSection = null;   // it works now
     this.typeEl.textContent = d.type;
-    this.sizeEl.textContent = [d.size, d.note, d.kind === 'grid' && d.unit && `in ${d.unit}`].filter(Boolean).join(' · ');
+    this.sizeEl.textContent = [d.size, d.note, this.section === null && this.failedSection && this.failedSection.note, d.kind === 'grid' && d.unit && `in ${d.unit}`].filter(Boolean).join(' · ');
     this.exportBtn.textContent = d.kind === 'image' ? 'Export image…' : exportLabel(isGridKind(d.kind));
     this.editBtn.hidden = !(d.editable && d.kind === 'text');
     this.undoBtn.hidden = !d.undo;
@@ -996,6 +1018,7 @@ class Tab {
   }
 
   renderText(d) {
+    this.renderReadRows(d);
     const pre = el('pre', { class: 'text', tabindex: '0' });
     pre.textContent = d.text;
     if (d.editable) pre.addEventListener('dblclick', () => { if (!window.getSelection().toString()) this.startEdit(); });
@@ -1110,6 +1133,38 @@ class Tab {
     at[what === 'row' ? r : c] = pos + d.firsts[what === 'row' ? r : c] - 1;
     at[what === 'row' ? c : r] = ':';
     return { path: [...this.gridPath(), { [what]: pos }], title: `${this.title}[${at.join(', ')}]` };
+  }
+
+  // The path and title of a tab with the rows `r0` to `r1`, counted from 0 as they are shown, and the
+  // columns `cols`, or all of them if that is `null`.
+  blockPath(r0, r1, cols, rowfirst, isTable) {
+    const d = this.desc;
+    const path = [...this.gridPath(), { rows: [r0 + 1, r1 + 1] }];
+    const step = path[path.length - 1];
+    const span = (a, b) => `${a}:${b}`;
+    if (cols && cols.length === d.ncols && cols.every((j, k) => j === k)) cols = null;
+    const inRow = cols && cols.every((j, k) => j === cols[0] + k);
+    if (!isTable) {
+      if (d.ndims === 1) return { path, title: `${this.title}[${span(rowfirst + r0, rowfirst + r1)}]` };
+      if (cols) step.cols = cols.map((j) => j + 1);
+      const { r, c } = this.slice || { r: 0, c: 1 };
+      const at = (this.slice ? this.slice.pos : [0, 0]).map((p, k) => p + d.firsts[k] - 1);
+      at[r] = span(rowfirst + r0, rowfirst + r1);
+      at[c] = !cols ? ':' : inRow ? span(d.colfirst + cols[0], d.colfirst + cols[cols.length - 1]) : `[${cols.map((j) => d.colfirst + j).join(', ')}]`;
+      const title = `${this.title}[${at.join(', ')}]`;
+      return { path, title: r > c ? `permutedims(${title})` : title };
+    }
+    // Names, so that it still has the same columns after the table gains one.
+    const names = (cols || []).map((j) => d.columns[j].name);
+    if (cols) step.cols = names;
+    if (this.view) {
+      step.sort = this.view.sort.map((s) => ({ ...s, col: d.columns[s.col].name }));
+      step.filter = this.view.filter.map((f) => ({ ...f, col: d.columns[f.col].name }));
+    }
+    // Not all tables can be indexed, and rows that are sorted or filtered have other numbers.
+    const how = this.view ? [this.view.sort.length && 'sorted', this.view.filter.length && 'filtered'].filter(Boolean).join(', ') : '';
+    const rows = r0 === r1 ? `row ${r0 + 1}` : `rows ${r0 + 1}–${r1 + 1}`;
+    return { path, title: `${this.title} ${rows}${how && ` (${how})`}${cols ? ` of ${names.join(', ')}` : ''}` };
   }
 
   // A grid cell was edited. Julia sets it in place and sends back the stored value.
@@ -1314,13 +1369,13 @@ class Tab {
     const host = el('div', { class: 'grid' });
     const selection = this.selection = new CellSelection(host, () => copySelection());
     for (const def of columnDefs) def.cellClassRules = { selected: (p) => selection.isBlock() && selection.has(p.rowIndex, def.colId) };
+    // The columns of the selected block as they are ordered here, or `null` for all: whole rows of a
+    // wide matrix have more columns than this page of them.
+    const selectedColumns = () => (!selection.range.whole || ncols <= pageSize ? [...selection.box.cols].map((id) => colIndex.get(id)) : null);
     // The selected block, for Julia to copy: it may hold rows that aren't loaded here.
     const copySelection = () => {
-      const { r0, r1, cols } = selection.box;
-      const range = { r0, r1: r1 + 1 };
-      // Whole rows of a wide matrix have more columns than this page of them.
-      if (!selection.range.whole || ncols <= pageSize) range.cols = [...cols].map((id) => colIndex.get(id));
-      copyValue({ ...this.target(), range });
+      const { r0, r1 } = selection.box, cols = selectedColumns();
+      copyValue({ ...this.target(), range: { r0, r1: r1 + 1, ...(cols && { cols }) } });
     };
     const selectionSize = () => {
       const { r0, r1, cols } = selection.box;
@@ -1387,6 +1442,7 @@ class Tab {
         const open = inColumn ? this.cellPath(e, colIndex, rowfirst, isTable) : null;
         showMenu(e.event, [
           ...(pivot ? [{ label: 'Show the rows behind it', hint: 'Double-click', action: () => showRows(e) }] : []),
+          ...(selection.isBlock() && !pivot ? openItem(`Open ${selectionSize()} selection in new tab`, this.blockPath(selection.box.r0, selection.box.r1, selectedColumns(), rowfirst, isTable)) : []),
           ...openItem('Open cell in new tab', open),
           ...openItem('Open row in new tab', this.linePath('row', e, colIndex, rowfirst, isTable)),
           ...openItem('Open column in new tab', this.linePath('col', e, colIndex, rowfirst, isTable)),
@@ -1508,7 +1564,7 @@ class Tab {
     stat('75%', 'q3');
     stat('Maximum', 'max', col.float);
     this.panel.append(table);
-    if (r.pattern) this.panel.append(el('h3', {}, 'Stored values of the whole matrix'), patternChart(r.pattern));
+    if (r.pattern) this.panel.append(el('h3', {}, r.pattern.shares ? 'Where the whole matrix is true' : 'Stored values of the whole matrix'), patternChart(r.pattern));
     if (r.levels) this.panel.append(el('p', {}, `${formatCount(r.nlevels)} levels, in order: ${r.levels.join(', ')}${r.nlevels > r.levels.length ? ', …' : ''}`));
 
     if (r.histogram) {
@@ -1547,7 +1603,27 @@ class Tab {
       el('span', {}, `Columns ${label(c0)}–${label(c1 - 1)} of ${ncols}`), input);
   }
 
+  // Reading the rows of a database cursor uses them up, so that is left to the user.
+  renderReadRows(d) {
+    if (!d.readsonce) return;
+    const button = el('button', { onclick: async () => {
+      button.disabled = true;
+      try {
+        const path = this.path, title = this.title;
+        await request('read_rows', { ...this.ref, path });
+        openTab(this.ref, [...path, { read: true }], `${title} rows`);
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    } }, 'Read rows');
+    this.content.append(el('div', { class: 'readrows' }, button,
+      el('span', { class: 'muted' }, 'This table may allow its rows to be read only once. Reading them here can leave none for your code.')));
+  }
+
   renderTree(d) {
+    this.renderReadRows(d);
     if (d.text) {
       const details = el('details', { class: 'repr' }, el('summary', {}, 'Printed value'));
       const pre = el('pre');
@@ -1775,16 +1851,18 @@ function lineChart(points, rows, num, unit) {
   return f.svg;
 }
 
-// Where a sparse matrix has values: a cell for each block of rows and columns, darker for more.
-function patternChart({ counts, nrows, ncols }) {
-  const h = counts.length, w = counts[0].length;
-  const most = Math.max(1, ...counts.map((r) => Math.max(...r)));
+// Where a sparse matrix has values, or one of `Bool` is true: a cell for each block of rows and
+// columns, darker for more. A sparse one has `counts`, and the other `shares` of its blocks.
+function patternChart({ counts, shares, nrows, ncols }) {
+  const cells = shares || counts, h = cells.length, w = cells[0].length;
+  const most = shares ? 1 : Math.max(1, ...counts.map((r) => Math.max(...r)));
+  const opacity = (c) => (shares ? 0.1 + 0.9 * c : 0.35 + 0.65 * Math.sqrt(c / most));
   const width = CHART.width, height = Math.max(40, Math.min(width * 1.2, width * nrows / ncols));
-  const svg = svgEl('svg', { class: 'pattern', viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': `Where the values of a ${nrows} by ${ncols} matrix are` });
+  const svg = svgEl('svg', { class: 'pattern', viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': `Where ${shares ? 'the true values' : 'the values'} of a ${nrows} by ${ncols} matrix are` });
   const frame = svgEl('rect', { class: 'hit frame', x: 0.5, y: 0.5, width: width - 1, height: height - 1 });
   svg.append(frame);
-  counts.forEach((r, i) => r.forEach((c, j) => {
-    if (c) svg.append(svgEl('rect', { class: 'mark', 'pointer-events': 'none', x: j * width / w, y: i * height / h, width: Math.max(1.5, width / w), height: Math.max(1.5, height / h), opacity: 0.35 + 0.65 * Math.sqrt(c / most) }));
+  cells.forEach((r, i) => r.forEach((c, j) => {
+    if (c) svg.append(svgEl('rect', { class: 'mark', 'pointer-events': 'none', x: j * width / w, y: i * height / h, width: Math.max(1.5, width / w), height: Math.max(1.5, height / h), opacity: opacity(c) }));
   }));
   // The first and last row or column of block `k` of `m`, as Julia divided `n` of them.
   const span = (k, m, n) => { const a = Math.ceil(k * n / m) + 1, b = Math.ceil((k + 1) * n / m); return a === b ? formatCount(a) : `${formatCount(a)}–${formatCount(b)}`; };
@@ -1792,7 +1870,8 @@ function patternChart({ counts, nrows, ncols }) {
     const box = svg.getBoundingClientRect();
     const i = Math.max(0, Math.min(h - 1, Math.floor((e.clientY - box.top) / box.height * h)));
     const j = Math.max(0, Math.min(w - 1, Math.floor((e.clientX - box.left) / box.width * w)));
-    showChartTip(e, `${formatCount(counts[i][j])} stored`, `rows ${span(i, h, nrows)}, columns ${span(j, w, ncols)}`);
+    const c = cells[i][j];
+    showChartTip(e, !shares ? `${formatCount(c)} stored` : nrows === h && ncols === w ? String(c === 1) : `${(100 * c).toFixed(c > 0 && c < 0.1 ? 1 : 0)}% true`, `${nrows === h ? 'row' : 'rows'} ${span(i, h, nrows)}, ${ncols === w ? 'column' : 'columns'} ${span(j, w, ncols)}`);
   });
   frame.addEventListener('pointerleave', hideChartTip);
   return svg;
@@ -2147,13 +2226,16 @@ window.addEventListener('resize', closeMenu);
 // Resizing the workspace and the panes
 
 // `start` is called when a drag of `splitter` starts, and returns what to do as the pointer moves.
-function onSplitterDrag(splitter, start) {
+// `end` is called after it.
+function onSplitterDrag(splitter, start, end = () => {}) {
   splitter.addEventListener('pointerdown', (down) => {
+    if (down.button !== 0) return;
     const move = start(down);
     const up = () => {
       splitter.classList.remove('dragging');
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      end();
     };
     splitter.classList.add('dragging');
     window.addEventListener('pointermove', move);
@@ -2161,17 +2243,67 @@ function onSplitterDrag(splitter, start) {
   });
 }
 
-(function initSplitter() {
+// The variable list is on one side of the tabs, and takes a share of the window, which is kept apart
+// for beside and above or below them. The choice is kept in a cookie: unlike `localStorage`, it is
+// still there when the explorer runs on another port, as it does each time it starts.
+const SIDES = { left: 'List on the left', right: 'List on the right', top: 'List on top', bottom: 'List at the bottom' };
+const LIST_SHARE = 0.4;
+
+(function initLayout() {
+  const layout = document.getElementById('layout');
   const splitter = document.getElementById('splitter');
-  const pane = document.getElementById('workspace');
-  onSplitterDrag(splitter, (down) => {
-    const startW = pane.getBoundingClientRect().width;
-    return (e) => { pane.style.width = `${Math.max(240, startW + e.clientX - down.clientX)}px`; };
+  const button = document.getElementById('layoutbtn');
+  let side = 'left';
+  const shares = { across: LIST_SHARE, down: LIST_SHARE };
+  const stacked = () => side === 'top' || side === 'bottom';
+  const axis = () => (stacked() ? 'down' : 'across');
+
+  const show = () => {
+    layout.dataset.side = side;
+    layout.style.setProperty('--list', String(shares[axis()]));
+    splitter.setAttribute('aria-orientation', stacked() ? 'horizontal' : 'vertical');
+  };
+  const save = () => { document.cookie = `variable_explorer_layout=${side}_${shares.across.toFixed(3)}_${shares.down.toFixed(3)}; max-age=31536000; path=/; samesite=strict`; };
+  const setShare = (share) => {
+    shares[axis()] = Math.max(0.1, Math.min(0.8, share));
+    show();
+  };
+
+  const saved = /(?:^|; )variable_explorer_layout=([a-z]+)_([\d.]+)_([\d.]+)/.exec(document.cookie);
+  if (saved && Object.hasOwn(SIDES, saved[1])) {
+    side = saved[1];
+    ['across', 'down'].forEach((k, i) => { shares[k] = Math.max(0.1, Math.min(0.8, Number(saved[i + 2]) || LIST_SHARE)); });
+  }
+  show();
+
+  const menu = (ev) => showMenu(ev, Object.entries(SIDES).map(([to, label]) => ({
+    label: `${to === side ? '✓ ' : ''}${label}`,
+    action: () => { side = to; show(); save(); },
+  })));
+  button.addEventListener('click', (e) => {
+    const r = button.getBoundingClientRect();   // the keyboard clicks without a position
+    menu({ clientX: r.left, clientY: r.bottom + 2, preventDefault: () => e.preventDefault() });
   });
+  splitter.addEventListener('contextmenu', menu);
+
+  // How much of the window the list gains if the splitter moves by some pixels.
+  const gain = (dx, dy) => {
+    const box = layout.getBoundingClientRect();
+    return (stacked() ? dy / box.height : dx / box.width) * (side === 'left' || side === 'top' ? 1 : -1);
+  };
+  onSplitterDrag(splitter, (down) => {
+    const list = document.getElementById('workspace').getBoundingClientRect(), box = layout.getBoundingClientRect();
+    // Its real size, which is more than its share if that is under the minimum.
+    const start = stacked() ? list.height / box.height : list.width / box.width;
+    return (e) => setShare(start + gain(e.clientX - down.clientX, e.clientY - down.clientY));
+  }, save);
+  splitter.addEventListener('dblclick', () => { setShare(LIST_SHARE); save(); });
   splitter.addEventListener('keydown', (e) => {
-    const w = pane.getBoundingClientRect().width;
-    if (e.key === 'ArrowLeft') pane.style.width = `${Math.max(240, w - 20)}px`;
-    if (e.key === 'ArrowRight') pane.style.width = `${w + 20}px`;
+    const by = (stacked() ? { ArrowUp: [0, -20], ArrowDown: [0, 20] } : { ArrowLeft: [-20, 0], ArrowRight: [20, 0] })[e.key];
+    if (!by) return;
+    e.preventDefault();
+    setShare(shares[axis()] + gain(...by));
+    save();
   });
 })();
 

@@ -18,7 +18,7 @@ const MAX_PIVOT_COLUMNS = 1000
 const MAX_PIVOT_CELLS = 5_000_000
 const MAX_PIVOT_ITEMS = 500       # items listed at a time to filter by
 
-"A table of named columns, such as the rows behind one cell of a pivot table."
+"A table of named columns, such as the rows behind one cell of a pivot table, or those read from a cursor."
 struct ColumnTable
     names::Vector{Symbol}
     columns::Vector{AbstractVector}
@@ -51,7 +51,7 @@ Tables.columns(t::PivotOutput) = t
 Tables.columnnames(t::PivotOutput) = _columntable(t).names
 Tables.getcolumn(t::PivotOutput, i::Int) = _columntable(t).columns[i]
 Tables.getcolumn(t::PivotOutput, n::Symbol) = _columntable(t).columns[findfirst(==(n), _columntable(t).names)::Int]
-Base.show(io::IO, t::PivotOutput) = print(io, sizestring(t), t isa PivotTable ? " pivot table" : " table")
+Base.show(io::IO, t::PivotOutput) = print(io, _sizestring(t), t isa PivotTable ? " pivot table" : " table")
 
 # ---------------------------------------------------------------------------
 # Fields and their items

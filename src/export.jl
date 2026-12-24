@@ -11,7 +11,7 @@ const MAX_COPY_BYTES = 100_000_000
 
 "Whether `x` is written as delimited text (`true`) or as plain text."
 function istabular(@nospecialize(x))
-    kind = viewkind(x)
+    kind = _viewkind(x)
     return kind === :table || (kind === :grid && ndims(x) <= 2)
 end
 
@@ -55,7 +55,7 @@ Write a vector, matrix or table as delimited text. Tables get a header row of co
 names. For tables, `rows` picks and orders the rows (see [`table_rows`](@ref)).
 """
 function write_delimited(io::IO, x, delim::Char; rows = nothing, cols = nothing)
-    if viewkind(x) === :grid
+    if _viewkind(x) === :grid
         _write_grid(io, x, delim)
     else
         _write_table(io, cols === nothing ? tablecolumns(x) : cols, delim, rows)
@@ -107,7 +107,7 @@ end
 
 "The columns of a vector, matrix or table, and the numbers of the rows and columns in `range`."
 function _range_parts(x, range, rows, cols)
-    if viewkind(x) === :grid
+    if _viewkind(x) === :grid
         nr, nc = size(x, 1), size(x, 2)
         column = j -> ndims(x) == 1 ? x : view(x, :, _at(axes(x, 2), j))
     else
@@ -165,7 +165,7 @@ end
 
 "Number of cells a copy of `x` would hold, to refuse copies too big for the clipboard."
 function copy_cells(@nospecialize(x), cols, rows)
-    viewkind(x) === :grid && return length(x)
+    _viewkind(x) === :grid && return length(x)
     names = collect(Tables.columnnames(cols))
     nr = rows !== nothing ? length(rows) : isempty(names) ? 0 : length(Tables.getcolumn(cols, first(names)))
     return nr * max(length(names), 1)
@@ -193,13 +193,13 @@ those rows, in that order.
 """
 function write_julia(io::IO, @nospecialize(x); rows = nothing, cols = nothing)
     io = IOContext(io, :limit => false)
-    x isa AbstractArray && axislabels(x) === nothing && (x = hostcopy(x))
-    istable = viewkind(x) === :table
+    x isa AbstractArray && _axislabels(x) === nothing && (x = hostcopy(x))
+    istable = _viewkind(x) === :table
     if istable && _isinfinite_table(x)
         code = rows === nothing ? _shortcode(x) : nothing
         code === nothing || return (write(io, code); nothing)
         cols === nothing && (cols = tablecolumns(x))
-    elseif !istable || (rows === nothing && !(x isa DerivedTable))
+    elseif !istable || (rows === nothing && !(x isa Union{DerivedTable,TableBlock}))
         code = sprint(showcode, x; context = io)
         if !istable || parses_as_julia(code)
             write(io, code)
@@ -211,8 +211,9 @@ function write_julia(io::IO, @nospecialize(x); rows = nothing, cols = nothing)
         show(io, rows === nothing ? x : x[firstindex(x) .- 1 .+ rows])
     else
         nt = _column_tuple(cols === nothing ? tablecolumns(x) : cols, rows)
+        x isa TableBlock && (x = _blocksource(x))
         T = typeof(x)
-        if x isa Union{NamedTuple,AbstractDict}
+        if x isa Union{NamedTuple,AbstractDict,AbstractVector}
             _show_columns(io, nt)
         elseif isdefined(Main, nameof(T)) && getglobal(Main, nameof(T)) === T.name.wrapper
             print(io, nameof(T), '(')

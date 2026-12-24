@@ -96,10 +96,25 @@ _logdir(f::LogFile) = dirname(f.path)
 
 function open_log(dir::String)
     mkpath(dir; mode = 0o700)
+    @lock LOGGED_LOCK empty!(LOGGED_FAILURES)
     path = joinpath(dir, Dates.format(Dates.now(), "yyyy-mm-dd_HHMMSS") * "_$(getpid()).log")
+    return LogFile(path, _open_private(path), ReentrantLock())
+end
+
+"Open a file to add to it, which only this user can read: a log can hold values, and others may be able to read its folder."
+function _open_private(path::String)
     io = open(path, "a")
-    chmod(path, 0o600)       # it can hold values, and others may be able to read the folder
-    return LogFile(path, io, ReentrantLock())
+    chmod(path, 0o600)
+    return io
+end
+
+function _open_private(f, path::String)
+    io = _open_private(path)
+    return try
+        f(io)
+    finally
+        close(io)
+    end
 end
 
 close_log(::Nothing) = nothing

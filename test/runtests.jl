@@ -3,7 +3,12 @@ using Test
 using Dates
 using JLArrays: JLArray, JLArrays
 import DistributedArrays
+import AxisArrays
+import ComponentArrays
 import Infiltrator
+import LabelledArrays
+import LinearAlgebra
+import NamedArrays
 import CategoricalArrays
 import DataStructures
 import Dictionaries
@@ -18,6 +23,7 @@ using Unitful: Unitful, @u_str
 using InfiniteArrays: InfiniteArrays, ∞
 using OffsetArrays: OffsetArray
 import REPL
+import Sockets
 using AxisKeys: KeyedArray, NamedDimsArray, axiskeys, dimnames
 import BenchmarkTools
 import Distributions
@@ -26,6 +32,8 @@ import Graphs
 import HiGHS
 import JuMP
 import MixedModels
+import OrdinaryDiffEqTsit5
+import SciMLBase
 
 # Reading single elements of these arrays is an error from here on.
 JLArrays.allowscalar(false)
@@ -113,6 +121,41 @@ Base.size(::BadSize) = error("no size")
 struct BadMethods
     x::Int
 end
+struct AllBroken
+    a::Int
+    b::String
+end
+for f in (:showas, :viewkind, :preview, :sizestring, :sections, :plainvalue)
+    @eval VE.$f(::AllBroken) = error($("no $f"))
+end
+struct BrokenArray <: AbstractMatrix{Float64}
+    data::Matrix{Float64}
+end
+Base.size(x::BrokenArray) = size(x.data)
+Base.getindex(x::BrokenArray, i::Int, j::Int) = x.data[i, j]
+Base.setindex!(x::BrokenArray, v, i::Int, j::Int) = x.data[i, j] = v
+for f in (:axislabels, :storedentries, :choices, :sizestring)
+    @eval VE.$f(::BrokenArray) = error($("no $f"))
+end
+struct BrokenTable
+    x::Int
+end
+VE.Tables.istable(::Type{BrokenTable}) = true
+VE.Tables.columnaccess(::Type{BrokenTable}) = true
+VE.Tables.columns(::BrokenTable) = error("no columns")
+struct OddKind
+    x::Int
+end
+VE.viewkind(::OddKind) = :chart
+struct BrokenCell
+    x::Int
+end
+VE.plainvalue(::BrokenCell) = error("no plainvalue")
+VE.preview(::BrokenCell) = error("no preview")
+struct BrokenSection
+    x::Int
+end
+VE.sections(::BrokenSection) = ("Bad" => () -> error("no section"), "Good" => (; a = [1, 2]))
 VE.preview(::BadMethods) = error("no preview")
 VE.viewkind(::BadMethods) = error("no viewkind")
 VE.showvariable(::Symbol, ::BadMethods) = error("no showvariable")
@@ -224,6 +267,47 @@ end
     # Cutting never splits a character.
     @test all(n -> isvalid(VE._show_start("é"^100, n)), 1:20)
     @test VE._truncate("é"^5, 5) == "é"^5 && VE._truncate("é"^6, 5) == "é"^4 * "…"
+end
+
+@testset "very long integers" begin
+    huge, short = "<BigInt, about 9.5 million digits>", big(10)^9_999
+    x = big(10)^9_500_000
+    @test VE.preview(x) == VE.preview(-x) == VE.cellvalue(x) == first(VE.text_content(x)) == huge
+    @test VE.preview((1, x)) == "(1, $huge)" && VE.preview([x]) == "BigInt[$huge]"
+    @test VE.cellvalue(x // 3) == "$huge//3" && VE.cellvalue_string(x) == huge
+    @test occursin(huge, VE.describe((a = 1, b = Ref(x)))["text"])
+    VE.listinfo(x), VE.describe(x)
+    @test @allocated(VE.listinfo(x)) < 1_000_000 && @allocated(VE.describe(x)) < 1_000_000    # the text alone is 9.5 MB
+    @test VE.slowlevel(x) == 0
+    # Shorter ones are shown as before, and in full in their own tab.
+    @test VE.preview(short) == VE._truncate(string(short), VE.MAX_PREVIEW_CHARS)
+    @test VE.cellvalue(short) == string(short) && VE.cellvalue(big(2)^70) == string(big(2)^70)
+    long = big(10)^50_000
+    @test VE.preview(long) == "<BigInt, about 50 thousand digits>" && first(VE.text_content(long)) == string(long)
+    @test [VE._roughcount(n) for n in (12_345, 999_999, 2.04e9)] == ["12 thousand", "1 million", "2 billion"]
+    # What isn't shown can't be edited, but it can be copied.
+    m = Module(:LongTest)
+    Core.eval(m, :(x = $x; q = $(x // 3); long = $long))
+    @test !VE.editable(m, "x", [], m.x) && !VE.editable(m, "q", [], m.q) && VE.editable(m, "long", [], long)
+    @test length(sprint(VE.write_text, big(10)^200_000)) == 200_002
+end
+
+@testset "very precise floats" begin
+    third(digits) = setprecision(() -> big(1.0) / 3, BigFloat, ceil(Int, digits / log10(2)))
+    x, long = third(9_500_000), third(50_000)
+    text = "<BigFloat 0.333333, about 9.5 million digits>"
+    @test VE.preview(x) == "0.333333" && VE.preview((1, x)) == "(1, 0.333333)"       # as for any other
+    @test VE.cellvalue(x) == first(VE.text_content(x)) == text
+    @test VE._show_all(Ref(x)) == "Base.RefValue{BigFloat}($text)"
+    VE.listinfo(x), VE.describe(x)
+    # The number itself is 4 MB. As text it is 9.5 MB.
+    @test @elapsed(VE.listinfo(x)) < 0.2 && @elapsed(VE.describe(x)) < 0.2 && @elapsed(VE.cellvalue(x)) < 0.2
+    @test VE.cellvalue(long) == "<BigFloat 0.333333, about 50 thousand digits>" && first(VE.text_content(long)) == string(long)
+    @test VE.cellvalue(third(100)) == string(third(100))
+    @test [VE.cellvalue(BigFloat(v; precision = precision(x))) for v in (Inf, 0.0, 1.5)] == ["Inf", 0.0, 1.5]
+    m = Module(:PreciseTest)
+    Core.eval(m, :(x = $x; c = $(complex(x, x)); long = $long))
+    @test !VE.editable(m, "x", [], m.x) && !VE.editable(m, "c", [], m.c) && VE.editable(m, "long", [], long)
 end
 
 @testset "cell values" begin
@@ -500,7 +584,7 @@ end
     # The columns of a vector of rows are copies, so an edit of one would be lost.
     m = Module(:LineTest)
     Core.eval(m, :(rows = $rows; t = $t; M = $M))
-    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
     VE.scan!(srv.tracker; full = true)
     ask(type, name, path; more...) = VE.handle_message(srv, JSON.json(Dict("type" => type, "name" => name, "path" => path, (string(k) => v for (k, v) in more)...)))
     iseditable(name, step) = ask("describe", name, [step])["data"]["editable"]
@@ -585,16 +669,17 @@ end
     @test sort([a["name"] for a in r.added]) == ["a", "bad", "badsize", "nested", "z"]
     @test length(events) == 1
     info = only(a for a in r.added if a["name"] == "bad")
-    @test info["preview"] == "<error showing value>" && info["kind"] == "text"
+    @test info["preview"] == repr(m.bad) && info["kind"] == "tree"      # the usual ones
     @test isempty(VE.scan!(t; full = true).changed)
     @test [c["label"] for c in VE.children(m.nested)["children"]] == ["ok", "bad"]
 
-    # A window can still connect, and opening the bad value is an error only for its tab.
+    # A window can still connect, and opening the bad value is an error only for its tab if even the
+    # methods of Base throw.
     srv = VE.start_server(t)
     try
         HTTP.WebSockets.open("ws://127.0.0.1:$(srv.port)/ws?token=$(srv.token)"; headers = ["Origin" => "http://127.0.0.1:$(srv.port)"]) do ws
             @test length(JSON.parse(HTTP.WebSockets.receive(ws))["vars"]) == 5
-            for (name, ok) in ("bad" => false, "a" => true)
+            for (name, ok) in ("badsize" => false, "bad" => true, "a" => true)
                 HTTP.WebSockets.send(ws, JSON.json(Dict("id" => 1, "type" => "describe", "name" => name)))
                 @test JSON.parse(HTTP.WebSockets.receive(ws))["ok"] == ok
             end
@@ -613,6 +698,42 @@ end
     @test m.c.left == 5
     @test VE.sizestring(m.c) == ""
     @test VE.sizestring(ColTable((a = [1, 2],))) == "2×1"
+end
+
+@testset "closing the last window releases the data" begin
+    m = Module(:ReleaseTest)
+    Core.eval(m, :(t = $(ColTable((a = [1, 2],))); c = $(Cursor(2))))
+    srv = VE.start_server(VE.Tracker(m; isidle = () -> true))
+    child = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), srv.clients, srv.lock, Dict{String,Any}(), false, VE.CellEdit[])
+    connect(f) = HTTP.WebSockets.open(f, "ws://127.0.0.1:$(srv.port)/ws?token=$(srv.token)"; headers = ["Origin" => "http://127.0.0.1:$(srv.port)"])
+    function ask(ws, type, name)
+        HTTP.WebSockets.send(ws, JSON.json(Dict("id" => 1, "type" => type, "name" => name)))
+        while true
+            r = JSON.parse(HTTP.WebSockets.receive(ws))
+            r["type"] == "reply" && return r["ok"]
+        end
+    end
+    try
+        connect() do ws
+            connect() do other
+                @test ask(other, "describe", "t") && ask(other, "read_rows", "c")
+            end
+            @test timedwait(() -> length(srv.clients) == 1, 10) === :ok
+            @test ask(ws, "describe", "t")
+            @test !isempty(srv.tablecache) && length(srv.readrows) == 1       # a window is still open
+            srv.locals = child
+            child.tablecache["x"] = [1]
+        end
+        @test timedwait(() -> !VE.hasclients(srv), 10) === :ok
+        @test timedwait(() -> isempty(srv.tablecache) && isempty(srv.readrows) && isempty(child.tablecache), 10) === :ok
+        # A request that ends after that keeps nothing either.
+        srv.tablecache["x"] = [1]
+        VE.release_unwatched!(srv)
+        @test isempty(srv.tablecache)
+    finally
+        srv.locals = nothing
+        VE.stop_server(srv)
+    end
 end
 
 @testset "dictionary entries are found by key" begin
@@ -872,7 +993,7 @@ end
     # What the window asks for.
     m = Module(:KeysTest)
     Core.eval(m, :(A = $both))
-    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
     VE.scan!(srv.tracker)
     ask(type, path, more...) = VE.dispatch(srv, type, Dict{String,Any}("name" => "A", "path" => path, more...))
     page = ("r0" => 0, "r1" => 100, "c0" => 0, "c1" => 100)
@@ -888,7 +1009,7 @@ end
 
 # Send messages about the variables of `m`, as the window does.
 function asker(m)
-    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
     VE.scan!(srv.tracker)
     page = ("r0" => 0, "r1" => 100, "c0" => 0, "c1" => 100)
     ask(type, name, more...) = VE.dispatch(srv, type, Dict{String,Any}("name" => name, (type == "slice" ? page : ())..., more...))
@@ -897,6 +1018,50 @@ function asker(m)
 end
 
 juliacode(x) = sprint(VE.write_julia, x)
+
+@testset "opening a row source doesn't use it up" begin
+    m = Module(:ReadOnceTest)
+    Core.eval(m, :(c = $(Cursor(3)); nested = (c = $(Cursor(2)), n = 1)))
+    srv, ask, _ = asker(m)
+    d = ask("describe", "c")
+    @test d["kind"] == "tree" && d["readsonce"] && !d["editable"] && only(d["children"])["label"] == "left"
+    @test !haskey(ask("describe", "nested"), "readsonce")
+    data(mode, path = []) = VE._data_reply(srv, VE._target(srv, Dict("name" => "c", "path" => path))..., Dict{String,Any}(), mode)
+    @test data("copy").status == 200 && data("julia").status == 200
+    rm(dirname(data("export").file); recursive = true)
+    pivot = Dict("p" => Dict("rows" => [], "columns" => [], "values" => [], "filters" => []))
+    for step in (pivot, Dict("t" => [1, 1]), Dict("row" => 1), Dict("col" => "a"), Dict("rows" => [1, 2]), Dict("read" => true))
+        @test_throws Exception ask("describe", "c", "path" => [step])
+    end
+    @test_throws ArgumentError VE.tablecolumns(m.c)
+    @test_throws ArgumentError ask("slice", "c")
+    @test_throws ArgumentError ask("pivot_items", "c", "field" => "a")
+    @test m.c.left == 3 && m.nested.c.left == 2
+
+    # Only when asked to, and what was read outlives the next commands.
+    ask("read_rows", "c")
+    @test m.c.left == 0
+    ask("read_rows", "c")
+    rows = [Dict("read" => true)]
+    for _ in 1:2
+        d = ask("describe", "c", "path" => rows)
+        @test d["kind"] == "table" && d["nrows"] == 3 && !d["editable"]
+        @test ask("slice", "c", "path" => rows)["rows"] == [[2], [1], [0]]
+        VE.on_tracker_change(srv, [], [], String[], true)
+    end
+    @test String(data("copy", rows).body) == "a\n2\n1\n0\n"
+    @test ask("describe", "c", "path" => [rows; Dict("col" => "a")])["kind"] == "grid"
+    ask("read_rows", "nested", "path" => [Dict("i" => 1)])
+    @test ask("describe", "nested", "path" => [Dict("i" => 1); rows])["nrows"] == 2
+    @test_throws ArgumentError ask("read_rows", "nested")
+
+    # Until the variable is something else.
+    Core.eval(m, :(c = $(Cursor(1))))
+    VE.on_tracker_change(srv, [], [], String[], true)
+    @test only(srv.readrows).name == "nested"
+    @test_throws "no longer kept" ask("describe", "c", "path" => rows)
+    @test m.c.left == 1
+end
 
 @testset "sparse arrays" begin
     A = sparse([1, 3, 3], [2, 2, 4], [1.5, 2.5, 0.0], 100, 200)
@@ -936,6 +1101,111 @@ juliacode(x) = sprint(VE.write_julia, x)
     @test !ask("describe", "A", stored)["editable"] && edit("A", 5, 0, 0.0, "9")["value"] == 9 && nnz(A) == 4
     @test ask("slice", "A", stored)["rows"][1] == [5, 1, 9.0]
     @test eval(Meta.parse(juliacode(A))) == A && startswith(sprint(VE.write_delimited, VE.tableview(A), ','), "row,column,value\n5,1,9.0\n")
+end
+
+@testset "where a matrix is true" begin
+    p = VE.matrix_pattern([true false; false true; true true])
+    @test p["shares"] == [[1, 0], [0, 1], [1, 1]] && p["nrows"] == 3 && p["ncols"] == 2
+    @test VE.matrix_pattern(trues(300, 2))["shares"] == fill([1, 1], 100)
+    @test VE.matrix_pattern([i <= 150 for i in 1:300, j in 1:200])["shares"] == [fill(i <= 50, 100) for i in 1:100]
+    @test VE.matrix_pattern([true missing; false true])["shares"] == [[1, 0], [0, 1]]
+    @test VE.matrix_pattern(JLArray([true false]))["shares"] == VE.matrix_pattern(OffsetArray([true false], 5, 5))["shares"] == [[1, 0]]
+    @test haskey(VE.matrix_pattern(sparse([true false])), "counts")
+    @test all(x -> VE.matrix_pattern(x) === nothing, ([1 0], [true], trues(0, 3), Any[true false]))
+    # Sampled, but with some of each block, also if one side is short.
+    big = VE.matrix_pattern(view(trues(1, 1), ones(Int, 3), ones(Int, 20_000_000)))
+    @test big["shares"] == fill(fill(1, 100), 3)
+end
+
+@testset "opening a block of cells" begin
+    block(x, rows, cols = nothing; more...) = VE.block_step(x, merge(Dict{String,Any}("rows" => rows, "cols" => cols), Dict{String,Any}(string(k) => v for (k, v) in more)))
+    M = [10i + j for i in 1:4, j in 1:5]
+    @test block(M, [2, 3], [2, 3]) == M[2:3, 2:3] && block(M, [2, 3], [4, 1]) == M[2:3, [4, 1]] && block(M, [4, 9]) == M[4:4, :]
+    @test block([1, 2, 3], [2, 3]) == [2, 3] && collect(block(OffsetArray(M, -3, 7), [2, 3], [1, 2])) == M[2:3, 1:2]
+    @test VE.grid_slice(block(JLArray(M), [2, 3], [2, 3]), 0, 9, 0, 9) == [[22, 23], [32, 33]]
+    @test_throws VE.EntryGone block(M, [5, 6])
+    @test_throws VE.EntryGone block(M, [1, 2], [6])
+    @test_throws VE.EntryGone block((1, 2), [1, 1])
+
+    t = (a = [3, 1, 2, 5], b = ["x", "y", "z", "w"], c = JLArray([1, 2, 3, 4]))
+    cells(b) = VE.table_slice(VE.tablecolumns(b), 0, 9, 0, 9)
+    asc = [Dict("col" => "a", "desc" => false)]
+    under_5 = [Dict("col" => "a", "model" => Dict("filterType" => "number", "type" => "lessThan", "filter" => 5))]
+    @test cells(block(t, [2, 3], ["c", "a"])) == [[2, 1], [3, 2]] && cells(block(ColTable(t), [4, 4])) == [[5, "w", 4]]
+    @test cells(block(t, [2, 9]; sort = asc, filter = under_5)) == [[2, "z", 3], [3, "x", 1]]
+    @test_throws VE.EntryGone block(t, [1, 2], ["gone"])
+    @test_throws VE.EntryGone block(t, [1, 2]; sort = [Dict("col" => "gone")])
+    rows = [(a = 1, b = "x"), (a = 2, b = "y")]
+    @test cells(block(rows, [2, 2])) == [[2, "y"]]
+    b = block(ColTable(t), [1, 2], ["a"])
+    @test VE.describe(b)["kind"] == "table" && VE.typestring(b) == VE.typestring(ColTable(t)) && VE.sizestring(b) == "2×1"
+    @test eval(Meta.parse(juliacode(block(t, [1, 2], ["a", "b"])))) == (a = [3, 1], b = ["x", "y"]) && juliacode(block(rows, [2, 2])) == "(a = [2], b = [\"y\"])"
+
+    m = Module(:BlockTest)
+    Core.eval(m, :(M = $M; t = $t; rows = $rows; A = $(sparse([1, 3], [2, 2], [1.5, 2.5]))))
+    srv, ask, edit = asker(m)
+    path(steps...) = "path" => Any[steps...]
+    here = path(Dict("rows" => [2, 3], "cols" => ["a"]))
+    version(name) = "version" => VE.version_of(srv.tracker, name)
+    @test ask("describe", "t", here)["editable"] && ask("slice", "t", here)["rows"] == [[1], [2]]
+    ask("set_cell", "t", here, "row" => 2, "col" => 0, "old" => 2, "value" => "7", version("t"))
+    @test t.a == [3, 1, 7, 5]                               # shares memory with the table
+    @test ask("undo", "t", here)["undo"] == 0 && t.a == [3, 1, 2, 5]
+    ask("set_cell", "M", path(Dict("rows" => [2, 3], "cols" => [2, 3])), "row" => 1, "col" => 1, "old" => 23, "value" => "0", version("M"))
+    @test M[2, 3] == 0
+    # Rows of a sorted table can move after an edit, and those of a vector of rows are copies.
+    sorted = Dict("rows" => [1, 2], "sort" => asc)
+    @test !ask("describe", "t", path(sorted))["editable"] && !ask("describe", "rows", path(Dict("rows" => [1, 1])))["editable"]
+    @test !ask("describe", "t", path(sorted, Dict("col" => "a")))["editable"] && ask("describe", "t", here[1] => [here[2]; Dict("col" => "a")])["editable"]
+    @test ask("slice", "t", path(sorted), "sort" => [Dict("col" => 0, "desc" => true)])["index"] == [2, 1]
+    # A block of a block, of a slice, and of stored values.
+    @test ask("slice", "t", path(sorted, Dict("rows" => [2, 2], "cols" => ["b"])))["rows"] == [["z"]]
+    stored = ask("describe", "A", path(Dict("v" => "table"), Dict("rows" => [2, 2])))
+    @test stored["nrows"] == 1 && startswith(stored["type"], "SparseMatrixCSC") && !stored["editable"] && !haskey(stored, "tableview")
+end
+
+@testset "the usual display if a method throws" begin
+    m = Module(:FallbackTest)
+    Core.eval(m, :(all = $(AllBroken(1, "b")); array = $(BrokenArray([1.5 2.5; 3.5 4.5])); table = $(BrokenTable(3)); odd = $(OddKind(4));
+        cells = [$(BrokenCell(7)), $(BrokenCell(8))]; bad = $(BadMethods(1)); part = $(BrokenSection(5)); n = 1))
+    srv, ask, edit = asker(m)
+    info = Dict(v["name"] => v for v in ask("list", ""))
+    @test (info["all"]["kind"], info["all"]["preview"], info["all"]["size"]) == ("tree", repr(m.all), "")
+    @test (info["array"]["kind"], info["array"]["size"]) == ("grid", "2×2")
+
+    d = ask("describe", "all")
+    @test d["kind"] == "tree" && [c["label"] for c in d["children"]] == ["a", "b"] && !d["editable"]
+    @test occursin("usual display, as `showas` failed: no showas", d["note"]) && occursin("no sections: no sections", d["note"])
+    @test ask("describe", "all", "path" => [Dict("f" => 2)])["text"] == "b"
+    @test occursin("`viewkind` failed: no viewkind", ask("describe", "bad")["note"])
+    # Only the preview is wrong, which the tab says.
+    @test occursin("`preview` failed: no preview", ask("describe", "cells", "path" => [Dict("a" => [1])])["note"])
+    @test !haskey(ask("describe", "n"), "note")
+
+    # The rows are asked for in the same way.
+    d = ask("describe", "array")
+    @test d["kind"] == "grid" && !haskey(d, "tableview") && !haskey(d, "labeled") && occursin("`sizestring` failed", d["note"])
+    @test ask("slice", "array")["rows"] == [[1.5, 2.5], [3.5, 4.5]]
+    @test edit("array", 1, 0, 1.5, "9")["value"] == 9 && m.array[1, 1] == 9
+
+    # Methods that return something that can't be shown.
+    d = ask("describe", "table")
+    @test d["kind"] == "tree" && only(d["children"])["label"] == "x" && occursin("no columns", d["note"]) && !d["editable"]
+    d = ask("describe", "odd")
+    @test d["kind"] == "tree" && occursin("no viewer :chart", d["note"])
+    @test ask("slice", "cells")["rows"] == [[sprint(show, c; context = :compact => true)] for c in m.cells]
+
+    # One section fails, and the value and the other sections are still there.
+    @test ask("describe", "part")["sections"] == ["Bad", "Good"]
+    @test_throws "no section" ask("describe", "part", "path" => [Dict("section" => "Bad")])
+    @test ask("describe", "part", "path" => [Dict("section" => "Good")])["kind"] == "table"
+
+    # Each is logged once for a type.
+    empty!(VE.LOGGED_FAILURES)
+    logs, _ = Test.collect_test_logs(min_level = Base.CoreLogging.Debug) do
+        foreach(_ -> VE.listinfo(m.all), 1:3)
+    end
+    @test count(l -> occursin("A method failed", string(l.message)), logs) == 4
 end
 
 @testset "sections" begin
@@ -1012,6 +1282,8 @@ sectionrows(x, name) = VE.table_slice(VE.tablecolumns(sectionvalue(x, name)), 0,
     end
     @test [r[1] for r in sectionrows(model, "Coefficients")] == ["(Intercept)", "x"]
     # It has no R² or residuals.
+    d = VE.describe(GLM.coeftable(model))                   # its rows can be read again
+    @test d["kind"] == "table" && d["nrows"] == 2 && !haskey(d, "readsonce")
     m = GLM.glm([ones(6) x], [0, 0, 1, 0, 1, 1], GLM.Binomial())
     @test sectionnames(m) == ["Coefficients", "Fit", "Observations"] && !haskey(Dict(sectionrows(m, "Fit")), "R²")
 
@@ -1028,6 +1300,137 @@ sectionrows(x, name) = VE.table_slice(VE.tablecolumns(sectionvalue(x, name)), 0,
     vc = MixedModels.VarCorr(m).σρ
     @test Dict((r[1], r[2]) => r[5] for r in rows)[("g", "x")] == string(round(vc.g.ρ[1]; digits = 2))
     @test length(sectionrows(m, "Random effects: g")) == 4 && length(sectionrows(m, "Random effects: h")) == 3
+end
+
+# Names for the states of a differential equation, with one more variable that follows from them, as ModelingToolkit.jl has.
+struct NamesWithSum
+    cache::SciMLBase.SymbolicIndexingInterface.SymbolCache
+end
+SciMLBase.SymbolicIndexingInterface.symbolic_container(x::NamesWithSum) = x.cache
+SciMLBase.SymbolicIndexingInterface.all_variable_symbols(::NamesWithSum) = [:a, :b, :c, :(a + b)]
+
+@testset "SciML" begin
+    solve(prob; kwargs...) = SciMLBase.solve(prob, OrdinaryDiffEqTsit5.Tsit5(); kwargs...)
+    columns(x) = string.(VE.Tables.columnnames(VE.tablecolumns(x)))
+    column(x, name) = VE.Tables.getcolumn(VE.tablecolumns(x), Symbol(name))
+    svg(x) = String(first(VE.draw(sectionvalue(x, "Plot").value)))
+    decay = SciMLBase.ODEProblem((u, p, t) -> p .* u, [1.0, 2.0], (0.0, 1.0), [-1.0, -2.0]; abstol = 1e-8)
+
+    @testset "solutions" begin
+        @test VE.preview(decay) == "2 states, t = 0.0 to 1.0" && sectionnames(decay) == ["Initial values", "Parameters", "Options"]
+        @test sectionvalue(decay, "Initial values") == [1.0, 2.0] && sectionrows(decay, "Options")[end] == ["abstol", 1e-8]
+        sol = solve(decay; saveat = 0.25)
+        @test VE.preview(sol) == "2 states, 5 times, t = 0.0 to 1.0, Success"
+        @test sectionnames(sol) == ["Solution", "Plot", "Parameters", "Statistics"]
+        s = sectionvalue(sol, "Solution")
+        @test columns(s) == ["t", "u[1]", "u[2]"] && column(s, "t") == 0:0.25:1 && column(s, "u[2]") == sol[2, :]
+        @test sectionvalue(sol, "Parameters") == [-1.0, -2.0]
+        stats = Dict(sectionrows(sol, "Statistics"))
+        @test stats["Return code"] == "Success" && stats["Algorithm"] == "Tsit5" && stats["Saved times"] == 5 && stats["Accepted steps"] == sol.stats.naccept
+        @test occursin(">u[1]<", svg(sol)) && !occursin(r"NaN|Inf", svg(sol))
+
+        # Parameters that are functions aren't called, and there can be none.
+        f = SciMLBase.ODEProblem((u, p, t) -> p(u), 1.0, (0.0, 1.0), () -> error("called"))
+        @test sectionvalue(f, "Parameters") === f.p
+        sol = solve(SciMLBase.ODEProblem((u, p, t) -> -u, 1.0, (0.0, 1.0)))
+        @test columns(sectionvalue(sol, "Solution")) == ["t", "u"] && !("Parameters" in sectionnames(sol)) && occursin(">u over t<", svg(sol))
+        # Nothing was saved in between, or at all.
+        @test "Plot" in sectionnames(solve(decay; save_everystep = false))
+        none = solve(decay; save_everystep = false, save_start = false, save_end = false)
+        @test VE.preview(none) isa String && all(n -> sectionvalue(none, n) !== nothing, sectionnames(none))
+
+        # Matrices, and more states than a table has columns for.
+        zero_growth(u, p, t) = zero(u)
+        sol = solve(SciMLBase.ODEProblem(zero_growth, [1.0 2.0; 3.0 4.0], (0.0, 1.0)))
+        @test VE.preview(sol) == "2×2 states, $(length(sol.t)) times, t = 0.0 to 1.0, Success"
+        @test columns(sectionvalue(sol, "Solution")) == ["t", "u[1,1]", "u[2,1]", "u[1,2]", "u[2,2]"]
+        sol = solve(SciMLBase.ODEProblem(zero_growth, reshape(1.0:100.0, 10, 10) |> collect, (0.0, 1.0)))
+        s = sectionvalue(sol, "Solution")
+        @test VE.viewkind(s) === :grid && size(s) == (length(sol.t), 100) && s[1, 12] == 12 && !("Plot" in sectionnames(sol))
+        labels = VE.slice_labels(s, 0, 1, 10, 12)
+        @test labels["rowkeys"] == ["0.0"] && labels["colkeys"] == ["u[1,2]", "u[2,2]"]
+    end
+
+    @testset "names" begin
+        names = NamesWithSum(SciMLBase.SymbolicIndexingInterface.SymbolCache([:a, :b, :c], [:k, :birth, :death], :time))
+        prob = SciMLBase.ODEProblem(SciMLBase.ODEFunction((u, p, t) -> p[1] .* u; sys = names), [1.0, 2.0, 3.0], (0.0, 1.0), [0.5, 6.0, 7.0])
+        @test sectionrows(prob, "Initial values") == [["a", 1], ["b", 2], ["c", 3]] && sectionrows(prob, "Parameters") == [["k", 0.5], ["birth", 6], ["death", 7]]
+        sol = solve(prob)
+        @test columns(sectionvalue(sol, "Solution")) == ["time", "a", "b", "c"]
+        s = sectionvalue(sol, "Observed")
+        @test columns(s) == ["time", "a + b"] && column(s, "a + b") ≈ sol[1, :] + sol[2, :]
+        # Each keeps its name when only some are saved. SciMLBase stores a single index in another way.
+        first_value = Dict("a" => 1.0, "b" => 2.0, "c" => 3.0)
+        for (idxs, saved) in ([3, 1] => ["c", "a"], [2] => ["b"], 1 => ["a"], 2 => ["b"], [:b] => ["b"], :b => ["b"], :c => ["c"])
+            s = sectionvalue(solve(prob; save_idxs = idxs), "Solution")
+            @test columns(s)[2:end] == saved && all(n -> column(s, n)[1] == first_value[n], saved)
+        end
+        x = SciMLBase.init(prob, OrdinaryDiffEqTsit5.Tsit5())
+        SciMLBase.step!(x)
+        @test startswith(VE.preview(x), "3 states, at t = ") && [r[1] for r in sectionrows(x, "State")] == ["a", "b", "c"]
+        @test length(sectionrows(x, "Solution so far")) == 2 && Dict(sectionrows(x, "Statistics"))["Time"] == x.t
+        # Names of the state itself.
+        sol = solve(SciMLBase.ODEProblem((u, p, t) -> -u, ComponentArrays.ComponentArray(x = 1.0, v = [2.0, 3.0]), (0.0, 1.0)))
+        @test columns(sectionvalue(sol, "Solution")) == ["t", "x", "v[1]", "v[2]"]
+    end
+
+    @testset "changing number of states" begin
+        grow = SciMLBase.DiscreteCallback((u, t, x) -> t == 0.5, x -> (resize!(x, 2); x.u[2] = 7.0))
+        sol = solve(SciMLBase.ODEProblem((du, u, p, t) -> (du .= 0), [1.0], (0.0, 1.0)); callback = grow, tstops = [0.5])
+        late = column(sectionvalue(sol, "Solution"), "u[2]")
+        @test ismissing(first(late)) && last(late) == 7
+        @test !occursin(r"NaN|Inf", svg(sol))
+    end
+
+    @testset "ensembles" begin
+        ens = SciMLBase.EnsembleProblem(decay; prob_func = (p, c) -> SciMLBase.remake(p; p = [10.0 * c.sim_id, 1.0]))
+        @test VE.preview(ens) == "ensemble of: 2 states, t = 0.0 to 1.0" && sectionnames(ens) == sectionnames(decay)
+        sim = SciMLBase.solve(ens, OrdinaryDiffEqTsit5.Tsit5(), SciMLBase.EnsembleSerial(); trajectories = 3)
+        @test !allequal(length(s.t) for s in sim.u)       # as an array it would have zeros in place of the missing times
+        @test VE.viewkind(sim) === :tree && VE.sizestring(sim) == "3 trajectories" && VE.preview(sim) == "3 trajectories, all successful"
+        t = sectionvalue(sim, "Trajectories")
+        @test columns(t) == ["trajectory", "status", "times", "end", "u[1]", "u[2]", "solution"]
+        @test column(t, "times") == [length(s.t) for s in sim.u] && column(t, "u[1]") == [s.u[end][1] for s in sim.u]
+        @test startswith(sectionrows(sim, "Trajectories")[1][end], "2 states, ")
+        m = Module(:EnsembleTest)
+        Core.eval(m, :(sim = $sim))
+        srv, ask, edit = asker(m)
+        d = ask("describe", "sim", "path" => Any[Dict("section" => "Trajectories"), Dict("t" => [2, 7])])
+        @test d["kind"] == "grid" && d["size"] == VE.sizestring(sim.u[2]) && !d["editable"]
+        summed = SciMLBase.EnsembleAnalysis.EnsembleSummary(sim, 0:0.5:1)
+        @test VE.preview(summed) == "summary of 3 trajectories at 3 times" && sectionnames(summed)[1:2] == ["Mean", "Median"]
+        @test columns(sectionvalue(summed, "Mean")) == ["t", "u[1]", "u[2]"] && column(sectionvalue(summed, "Mean"), "u[2]")[1] == 2
+        reduced = SciMLBase.solve(SciMLBase.EnsembleProblem(decay; output_func = (s, c) -> (s.u[end][1], false)), OrdinaryDiffEqTsit5.Tsit5(), SciMLBase.EnsembleSerial(); trajectories = 2)
+        @test sectionvalue(reduced, "Results") == reduced.u && VE.preview(reduced) == "2 trajectories"
+    end
+
+    @testset "without time" begin
+        prob = SciMLBase.NonlinearProblem((u, p) -> u .^ 2 .- p, [1.0, 1.0], [4.0, 9.0])
+        sol = SciMLBase.build_solution(prob, nothing, [2.0, 3.0], [0.0, 1e-9]; retcode = SciMLBase.ReturnCode.MaxIters, stats = SciMLBase.NLStats(5, 4, 0, 0, 6))
+        @test VE.preview(sol) == "MaxIters: [2.0, 3.0]" && sectionnames(sol) == ["Solution", "Residual", "Parameters", "Statistics"]
+        @test sectionvalue(sol, "Residual") == [0.0, 1e-9]
+        @test sectionrows(sol, "Statistics") == [["Return code", "MaxIters"], ["Steps", 6], ["Function evaluations", 5], ["Jacobians", 4]]
+        linear = SciMLBase.LinearProblem([2.0 0; 0 4], [1.0, 2.0])
+        @test VE.preview(linear) == "2×2 linear system" && sectionnames(linear)[1:2] == ["A", "b"]
+        sol = SciMLBase.build_linear_solution(nothing, [0.5, 0.5], nothing, nothing; retcode = SciMLBase.ReturnCode.Success, iters = 3)
+        @test sectionnames(sol) == ["Solution", "Statistics"] && ["Iterations", 3] in sectionrows(sol, "Statistics")
+    end
+end
+
+@testset "line plots" begin
+    svg(lines; kwargs...) = String(first(VE.draw(VE.LinePlot(lines; kwargs...))))
+    # A gap where a value isn't finite, and names that would break the SVG.
+    s = svg([("a<b", [1.0, 2, 3, 4, 5], [1.0, 2, NaN, -4, 5]), ("c", [1.0, 5], [0.0, 0])]; xlabel = "x & y")
+    @test occursin("a&lt;b", s) && occursin("x &amp; y", s) && !occursin("NaN", s) && count("stroke-width=\"2\"", s) == 2
+    @test count('M', match(r"<path d=\"([^\"]*)\" fill=\"none\" stroke=\"#257de0\"", s)[1]) == 2
+    @test !occursin(r"NaN|Inf", svg([("a", [1.0, 1.0], [0.0, 0.0])]))
+    @test_throws "nothing to plot" svg([("a", [1.0], [NaN])])
+    # A long line is thinned out, but not its extremes and gaps.
+    x = collect(1.0:100_000)
+    y = sin.(x)
+    y[777], y[55_555] = 50, NaN
+    a, b = VE.thin_line(x, y)
+    @test length(a) < 6000 && issorted(a) && maximum(filter(isfinite, b)) == 50 && any(isnan, b) && (first(a), last(a)) == (1, 100_000)
 end
 
 @testset "graphs" begin
@@ -1143,6 +1546,103 @@ end
     @test ask("describe", "model", "path" => [Dict("section" => "Variables")])["nrows"] == 5
 end
 
+@testset "factorizations" begin
+    L = LinearAlgebra
+    I = L.I
+    part(F, name) = sectionvalue(F, name)
+    A = [4.0 1 2; 1 5 3; 2 3 6]
+    B = [2.0 0 1; 0 3 0; 1 0 4]
+    N = [1.0 2 0; 3 1 5; 0 2 7]
+    tall = [1.0 2; 3 4; 5 7]
+    all_shown(F) = (@test VE.viewkind(F) === :tree; foreach(n -> (@test part(F, n) isa Union{AbstractArray,NamedTuple}), sectionnames(F)))
+
+    F = L.lu(N)
+    @test sectionnames(F) == ["L", "U", "Row order"] && part(F, "L") * part(F, "U") ≈ N[part(F, "Row order"), :]
+    @test VE.preview(F) == "LU of a 3×3 matrix" && VE.sizestring(F) == "3×3"
+    @test VE.preview(L.lu(zeros(2, 2); check = false)) == "LU of a 2×2 matrix (failed)"
+    T = L.Tridiagonal([1.0, 1], [4.0, 5, 6], [1.0, 1])
+    F = L.lu(T)
+    @test part(F, "L") * part(F, "U") ≈ T[part(F, "Row order"), :]
+
+    for F in (L.qr(tall), L.qr(big.(tall)))
+        @test sectionnames(F) == ["Q", "R"] && size(part(F, "Q")) == (3, 2) && part(F, "Q") * part(F, "R") ≈ tall
+        @test VE.preview(F) == "QR of a 3×2 matrix" && VE.sizestring(F) == "3×2"
+    end
+    F = L.qr(tall, L.ColumnNorm())
+    @test part(F, "Q") * part(F, "R") ≈ tall[:, part(F, "Column order")] && VE.preview(F) == "Pivoted QR of a 3×2 matrix"
+    F = L.lq(tall')
+    @test part(F, "L") * part(F, "Q") ≈ tall' && VE.preview(F) == "LQ of a 2×3 matrix"
+    Q = L.qr(tall).Q
+    @test part(Q, "Matrix")' * part(Q, "Matrix") ≈ I && VE.preview(Q) == "3×3 Q of a factorization" && VE.sizestring(Q) == "3×3"
+
+    F = L.cholesky(A)
+    @test sectionnames(F) == ["U"] && part(F, "U")' * part(F, "U") ≈ A && VE.preview(F) == "Cholesky of a 3×3 matrix"
+    F = L.cholesky(L.Symmetric(A, :L))
+    @test sectionnames(F) == ["L"] && part(F, "L") * part(F, "L")' ≈ A
+    @test VE.preview(L.cholesky(-A; check = false)) == "Cholesky of a 3×3 matrix (failed)"
+    F = L.cholesky(A, L.RowMaximum())
+    p = part(F, "Order")
+    @test part(F, "U")' * part(F, "U") ≈ A[p, p] && VE.preview(F) == "Pivoted Cholesky of a 3×3 matrix, rank 3"
+    for uplo in (:U, :L)
+        F = L.bunchkaufman(L.Symmetric(A, uplo))
+        M, p = part(F, string(uplo)), part(F, "Order")
+        @test M * part(F, "D") * M' ≈ A[p, p] && VE.preview(F) == "Bunch-Kaufman of a 3×3 matrix"
+    end
+    T = L.SymTridiagonal([4.0, 5, 6], [1.0, 1])
+    F = L.ldlt(T)
+    @test part(F, "L") * part(F, "D") * part(F, "L")' ≈ T && VE.preview(F) == "LDLt of a 3×3 matrix"
+
+    F = L.svd([3.0 0; 0 4; 0 0])
+    @test sectionrows(F, "Singular values") == [[4.0, 0.64, 0.64], [3.0, 0.36, 1.0]]
+    @test part(F, "U") * L.Diagonal(F.S) * part(F, "V")' ≈ [3.0 0; 0 4; 0 0]
+    @test VE.preview(F) == "SVD of a 3×2 matrix, singular values [4.0, 3.0]" && VE.preview(L.svd(rand(20, 20))) == "SVD of a 20×20 matrix"
+    @test isempty(part(L.svd(zeros(0, 0)), "Singular values").share)
+    F = L.svd(A, B)
+    @test part(F, "U") * part(F, "D1") * part(F, "R0") * part(F, "Q")' ≈ A && part(F, "V") * part(F, "D2") * part(F, "R0") * part(F, "Q")' ≈ B
+    @test part(F, "Singular values") ≈ L.svdvals(A, B) && VE.preview(F) == "Generalized SVD of a 3×3 matrix"
+
+    F = L.eigen(L.Diagonal([1.0, 2.0]))
+    @test sectionnames(F) == ["Values", "Vectors"] && VE.preview(F) == "Eigen of a 2×2 matrix, values [1.0, 2.0]" && VE.sizestring(F) == "2×2"
+    F = L.eigen(N, B)
+    @test N * part(F, "Vectors") ≈ B * part(F, "Vectors") * L.Diagonal(part(F, "Values")) && startswith(VE.preview(F), "Generalized eigen of a 3×3 matrix, values [")
+    F = L.schur(N)
+    @test part(F, "Z") * part(F, "T") * part(F, "Z")' ≈ N && VE.preview(F) == "Schur of a 3×3 matrix"
+    F = L.schur(N, B)
+    @test part(F, "Q") * part(F, "S") * part(F, "Z")' ≈ N && part(F, "Q") * part(F, "T") * part(F, "Z")' ≈ B && VE.preview(F) == "Generalized Schur of a 3×3 matrix"
+    F = L.hessenberg(N)
+    @test sectionnames(F) == ["H", "Q"] && part(F, "Q") * part(F, "H") * part(F, "Q")' ≈ N && VE.preview(F) == "Hessenberg of a 3×3 matrix"
+    F += 2I
+    @test part(F, "Q") * (part(F, "H") + part(F, "Shift") * I) * part(F, "Q")' ≈ N + 2I
+
+    # Sparse ones.
+    F = L.lu(sparse(N))
+    @test part(F, "L") * part(F, "U") ≈ (part(F, "Row scale") .* N)[part(F, "Row order"), part(F, "Column order")]
+    @test VE.preview(F) == "Sparse LU of a 3×3 matrix" && VE.sizestring(F) == "3×3"
+    # An arrow, whose rows are put in another order.
+    arrow = [10.0 1 1 1; 1 5 0 0; 1 0 5 0; 1 0 0 5]
+    F = L.cholesky(sparse(arrow))
+    M, p = part(F, "L"), part(F, "Order")
+    @test sectionnames(F) == ["L", "Order"] && M * M' ≈ arrow[p, p] && VE.preview(F) == "Sparse Cholesky of a 4×4 matrix" && VE.sizestring(F) == "4×4"
+    @test VE.preview(L.cholesky(sparse(-arrow); check = false)) == "Sparse Cholesky of a 4×4 matrix (failed)"
+    F = L.ldlt(sparse(arrow))
+    M, p = part(F, "L"), part(F, "Order")
+    @test L.diag(M) == ones(4) && M * part(F, "D") * M' ≈ arrow[p, p] && VE.preview(F) == "Sparse LDLt of a 4×4 matrix"
+    F = L.qr(sparse(tall))
+    @test part(F, "Q") * part(F, "R") ≈ tall[part(F, "Row order"), part(F, "Column order")] && VE.preview(F) == "Sparse QR of a 3×2 matrix, rank 2"
+    huge = L.qr(sparse(1:10_000, 1:10_000, 1.0))
+    @test size(part(huge, "R")) == (10_000, 10_000) && occursin("too big", try part(huge, "Q"); "" catch e; sprint(showerror, e) end)
+
+    foreach(all_shown, (L.lu(N), L.svd(A), L.eigen(N), L.schur(N), L.lu(sparse(N)), L.cholesky(sparse(A))))
+
+    m = Module(:FactorizationTest)
+    Core.eval(m, :(F = $(L.lu(N)); S = $(L.cholesky(sparse(A)))))
+    srv, ask, edit = asker(m)
+    r = ask("describe", "F")
+    @test r["kind"] == "tree" && r["sections"] == ["L", "U", "Row order"] && r["sectionplain"] == "Fields"
+    @test ask("slice", "F", "path" => [Dict("section" => "Row order")])["rows"] == [[i] for i in L.lu(N).p]
+    @test ask("describe", "S")["sections"] == ["L", "Order"]
+end
+
 @testset "collections of DataStructures.jl" begin
     D = DataStructures
     filled(x, vs) = foldl(push!, vs; init = x)
@@ -1255,11 +1755,16 @@ end
 @testset "benchmarks" begin
     trial(times) = BenchmarkTools.Trial(BenchmarkTools.Parameters(; evals = 3), times, zero(times), 2048, 4)
     t = trial([2000.0, 1000.0, 3000.0])
-    @test sectionnames(t) == ["Statistics", "Samples"] && VE.sizestring(t) == "3 samples"
+    @test sectionnames(t) == ["Statistics", "Distribution", "Samples"] && VE.sizestring(t) == "3 samples"
     s = Dict(sectionrows(t, "Statistics"))
     @test s["Minimum time"] == "1.000 μs" && s["Memory"] == "2.00 KiB" && s["Allocations"] == "4" && s["Evaluations per sample"] == "3"
     @test sectionrows(t, "Samples") == [[2000, 0], [1000, 0], [3000, 0]]
     @test isempty(sectionnames(trial(Float64[]))) && Dict(sectionrows(trial([5.0]), "Statistics"))["Standard deviation"] == ""
+    # The histogram has a bar for each bin with samples, and leaves out the slowest if they are far off.
+    svg(t) = String(first(VE.draw(sectionvalue(t, "Distribution").value)))
+    @test count("Z", svg(t)) == 3 && occursin(">Time (μs)<", svg(t)) && occursin("Median 2.000 μs", svg(t))
+    @test occursin("Time (ms), without a sample of 1.000 s", svg(trial([1e6 .+ (1:99) .* 1e3; 1e9])))
+    @test all(times -> !occursin(r"NaN|Inf", svg(trial(times))), ([5.0], [5.0, 5.0], [1.0, 2e9]))
     g = BenchmarkTools.BenchmarkGroup()
     @test isempty(sectionnames(g))
     g["sum"]["b"], g["sum"]["a"], g["c"] = t, trial([5.0]), BenchmarkTools.@benchmarkable(1 + 1)
@@ -1377,6 +1882,89 @@ end
     for a in (x[Ti = 1], v, plain)
         back = eval(Meta.parse(juliacode(a)))
         @test back == a && DimensionalData.lookup(back) == DimensionalData.lookup(a) && DimensionalData.name(DimensionalData.dims(back)) == DimensionalData.name(DimensionalData.dims(a))
+    end
+end
+
+# Evaluates code that **Copy as Julia** made, with `pkg` loaded.
+rebuilt(pkg, x) = (m = Module(:Rebuilt); Core.eval(m, :(using $pkg)); Core.eval(m, Meta.parse(juliacode(x))))
+
+@testset "NamedArrays.jl and AxisArrays.jl" begin
+    N, A = NamedArrays, AxisArrays
+    data = reshape(collect(1:24), 2, 3, 4)
+    ks = (["x", "y"], [10, 20, 30], [:p, :q, :r, :s])
+    named(data, ks) = N.NamedArray(data, ks, (:a, "b", :c)[1:length(ks)])
+    axed(data, ks) = A.AxisArray(data, map((n, k) -> A.Axis{n}(k), (:a, :b, :c)[1:length(ks)], ks)...)
+    for (make, pkg) in ((named, :NamedArrays), (axed, :AxisArrays))
+        x = make(copy(data), ks)
+        l = VE.axislabels(x)
+        @test l.names == (:a, :b, :c) && l.keys == ks && l.data isa Array
+        d = VE.describe(x)
+        @test d["kind"] == "grid" && d["dimnames"] == ["a", "b", "c"] && d["dimkeys"] == [["x", "y"], ["10", "20", "30"], [":p", ":q", ":r", ":s"]]
+        for (r, c) in ((1, 2), (3, 2))
+            s = VE.array_slice(x, [2, 1, 3], r, c)
+            @test VE.grid_slice(s, 0, 9, 0, 9) == VE.grid_slice(VE.array_slice(data, [2, 1, 3], r, c), 0, 9, 0, 9)
+            @test VE.slice_labels(s, 0, 2, 0, 9) == Dict("rowkeys" => r == 1 ? ["x", "y"] : [":p", ":q"], "colkeys" => ["10", "20", "30"])
+            back = rebuilt(pkg, s)
+            @test Array(back) == Array(s) && VE.axislabels(back).keys == VE.axislabels(s).keys && VE.axislabels(back).names == VE.axislabels(s).names
+        end
+        s = VE.array_slice(x, [2, 1, 3], 3, 2)
+        @test VE.set_cell!(s, 4, 1, "-1") == -1 && parent(x)[2, 2, 4] == -1
+        t = VE.tablecolumns(VE.tableview(make(copy(data), ks)))
+        @test VE.Tables.columnnames(t) == [:a, :b, :c, :value] && VE.table_slice(t, 23, 24, 0, 4) == [["y", 30, ":s", 24]]
+        v = make([1.5, 2.5], (["u", "v"],))
+        @test VE.viewkind(v) === :grid && VE.preview(v) == "[1.5, 2.5]" && VE.slice_labels(v, 0, 9, 0, 1)["rowkeys"] == ["u", "v"]
+        g = make(JLArray(data[:, :, 1]), ks[1:2])
+        @test VE.grid_slice(g, 0, 2, 1, 3) == [[3, 5], [4, 6]] && VE.set_cell!(g, 1, 1, "9") == 9 && Array(parent(g))[1, 2] == 9
+    end
+    plain = A.AxisArray([1 2; 3 4])
+    @test VE.describe(plain)["haskeys"] == [false, false] && rebuilt(:AxisArrays, plain) == plain
+end
+
+@testset "ComponentArrays.jl" begin
+    C = ComponentArrays
+    x = C.ComponentArray(a = 1.0, b = [2.0, 3.0], c = (d = 4.0, e = [5.0 6.0; 7.0 8.0]), f = [(g = 1.0, h = 2.0), (g = 3.0, h = 4.0)])
+    l = VE.axislabels(x)
+    @test only(l.keys) == C.labels(x) && l.data isa Vector && l.names == (nothing,)
+    @test VE.slice_labels(x, 2, 5, 0, 1)["rowkeys"] == ["b[2]", "c.d", "c.e[1,1]"]
+    @test VE.preview(C.ComponentArray(a = 1.0, b = [2.0, 3.0])) == "(a = 1.0, b = [2.0, 3.0])" && VE.sizestring(x) == "12"
+    @test VE.set_cell!(x, 5, 0, "9") == 9 && x.c.e[1, 1] == 9
+    back = rebuilt(:ComponentArrays, x)
+    @test back == x && C.getaxes(back) == C.getaxes(x)
+    @test VE.table_slice(VE.tablecolumns(VE.tableview(x)), 3, 4, 0, 2) == [["c.d", 4.0]]
+
+    m = x * x'
+    @test map(collect, VE.axislabels(m).keys) == (C.labels(x), C.labels(x)) && VE.grid_slice(m, 0, 1, 4, 5) == [[9.0]]
+    @test VE.slice_labels(m, 0, 1, 11, 99) == Dict("rowkeys" => ["a"], "colkeys" => ["f[2].h"])
+    back = rebuilt(:ComponentArrays, m)
+    @test back == m && C.getaxes(back) == C.getaxes(m)
+    # Names for the rows only, and for some of them.
+    half = C.ComponentArray([1.0 2.0; 3.0 4.0; 5.0 6.0], C.Axis(a = 1, b = 3), C.FlatAxis())
+    @test VE.describe(half)["haskeys"] == [true, false] && VE.slice_labels(half, 0, 3, 0, 2) == Dict("rowkeys" => ["a", "[2]", "b"], "colkeys" => nothing)
+    @test VE.set_cell!(half, 3, 1, "7") == 7 && half[3, 2] == 7
+    # Labels are made only when they are looked at.
+    big = C.ComponentArray(layer = (weight = zeros(1000, 1000), bias = zeros(1000)))
+    @test VE.slice_labels(big, 999_999, 1_000_001, 0, 1)["rowkeys"] == ["layer.weight[1000,1000]", "layer.bias[1]"]
+    @test (VE.listinfo(big); @allocated(VE.listinfo(big))) < 1_000_000
+    g = C.ComponentArray(JLArray([1.0, 2.0, 3.0]), C.Axis(a = 1, b = 2:3))
+    @test VE.grid_slice(g, 1, 3, 0, 1) == [[2.0], [3.0]] && VE.set_cell!(g, 2, 0, "9") == 9 && Array(C.getdata(g))[2] == 9
+    @test VE.preview(g) isa String && VE.slice_labels(g, 0, 3, 0, 1)["rowkeys"] == ["a", "b[1]", "b[2]"]
+end
+
+@testset "LabelledArrays.jl" begin
+    L = LabelledArrays
+    v, s = L.LVector(a = 1.0, b = 2.0), L.SLVector(a = 1.0, b = 2.0)
+    for x in (v, s)
+        @test VE.viewkind(x) === :grid && VE.preview(x) == "[1.0, 2.0]" && VE.slice_labels(x, 0, 9, 0, 1)["rowkeys"] == ["a", "b"]
+        @test juliacode(x) == (x === v ? "LVector" : "SLVector") * "(a = 1.0, b = 2.0)" && typeof(rebuilt(:LabelledArrays, x)) == typeof(x)
+    end
+    @test VE.set_cell!(v, 2, 0, "9") == 9 && v.b == 9
+    r = L.LArray{(a = 1:2, b = 4:5, c = 6)}(collect(1.0:6.0))
+    @test only(VE.axislabels(r).keys) == ["a[1]", "a[2]", "[3]", "b[1]", "b[2]", "c"]
+    @test typeof(rebuilt(:LabelledArrays, r)) == typeof(r) && rebuilt(:LabelledArrays, r) == r
+    # The labels of a matrix aren't those of its rows and columns.
+    for m in (L.LArray((2, 2); a = 1, b = 2, c = 3, d = 4), L.SLArray{Tuple{2,2},(:a, :b, :c, :d)}((1, 2, 3, 4)))
+        @test VE.axislabels(m) === nothing && VE.preview(m) == "[1 3; 2 4]" && VE.grid_slice(m, 0, 2, 0, 2) == [[1, 3], [2, 4]]
+        @test typeof(rebuilt(:LabelledArrays, m)) == typeof(m) && rebuilt(:LabelledArrays, m) == m
     end
 end
 
@@ -1997,7 +2585,7 @@ end
     t.onchange = (a, c, r, cmd) -> VE.on_tracker_change(srv, a, c, r, cmd)
     describe = JSON.json(Dict("type" => "describe", "name" => "v"))
     base = "127.0.0.1:$(srv.port)"
-    t.task = Threads.@spawn VE._scanloop(t)
+    Threads.@spawn VE._scanloop(t)
     try
         @test VE.handle_message(srv, describe)["ok"]
         idle[] = false
@@ -2047,7 +2635,7 @@ end
     busy = Ref(false)
     current = Ref{Any}(nothing)
     stop() = current[] = VE.DebugSession("f at a.jl:1", inner, (n, v) -> n !== :inherited, () -> !busy[])
-    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(main; isidle = () -> !busy[]), VE.HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(main; isidle = () -> !busy[]), VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
     VE.scan!(srv.tracker)
     ask(type, name, more...) = VE.handle_message(srv, JSON.json(Dict{String,Any}("type" => type, "name" => name, more...)))
     here = "scope" => "locals"
@@ -2151,7 +2739,7 @@ end
         # The task that handles a message has the session among what it captured.
         wait(@async (dispatcher; VE.attach_vscode!()))
         @test VE.VSCODE[].session === session
-        srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(main), VE.HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+        srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(main), VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
         previews() = Dict(v["name"] => v["preview"] for v in VE.snapshot(srv.locals.tracker))
         @test !VE.julia_idle() && !VE.sync_locals!(srv) && srv.locals === nothing     # it runs
         waiting()
@@ -2533,7 +3121,11 @@ end
         log = VE.open_log(VE._logdir("a/b"))
         VE.close_log(log)
         @test isfile(log.path) && VE._logdir(log) == VE._logdir("a/b")
-        Sys.isunix() && @test filemode(log.path) & 0o077 == 0
+        # That of Electron too, also if the file is there already.
+        write(VE.electron_log(log), "old\n")
+        VE._open_private(io -> println(io, "new"), VE.electron_log(log))
+        @test readlines(VE.electron_log(log)) == ["old", "new"]
+        Sys.isunix() && @test all(f -> filemode(f) & 0o077 == 0, (log.path, VE.electron_log(log)))
     end
     if Sys.iswindows()
         # Either slash works, with or without one at the end.
@@ -2583,6 +3175,19 @@ end
     @test isdefined(m, :HookStruct)
     @test Core.eval(m, hook(:(using Test))) === nothing
     @test VE.repl_idle(nothing)
+    # It starts no task, which would change the random numbers of the user's own.
+    state = current_task().rngState4
+    VE._command_started(t)
+    @test current_task().rngState4 == state
+    VE.stop!(t)
+    @test VE._command_started(t) === nothing
+end
+
+@testset "waiting for a long command polls less and less" begin
+    calls = Ref(0)
+    stop = time() + 1
+    VE._wait_while(() -> (calls[] += 1; time() < stop))
+    @test 5 < calls[] < 30
 end
 
 # In a real REPL whose keyboard is a stream, as it relies on some of the REPL's internals.
@@ -2625,11 +3230,32 @@ end
         @test !VE.repl_idle() && commands() == 1 && preview(:repltest_v) == "[1, 2]"
         notify(gate)
         @test until(() -> commands() == 2) && preview(:repltest_v) == "[5, 6]"
+        # The explorer doesn't change the random numbers of tasks that a command starts.
+        write(keyboard, "repltest_seeded() = (Random.seed!(1); nothing); import Random\n")
+        @test until(() -> commands() == 3)
+        write(keyboard, "repltest_seeded()\n")
+        @test until(() -> commands() == 4)
+        write(keyboard, "repltest_random = fetch(Threads.@spawn rand(UInt64))\n")
+        @test until(() -> commands() == 5)
+        # A new task has the same generator, but no hook.
+        expected = fetch(Threads.@spawn (Random.seed!(1); fetch(Threads.@spawn rand(UInt64))))
+        @test Base.invokelatest(getglobal, Main, :repltest_random) == expected
+        # If an interrupt hits one of the explorer's tasks, another takes over. The task itself must fail,
+        # as Julia then passes the interrupt on to the command.
+        interrupted = copy(t.tasks)
+        for task in interrupted
+            schedule(task, InterruptException(); error = true)
+        end
+        @test until(() -> all(istaskfailed, interrupted) && count(!istaskdone, t.tasks) == 2)
+        sleep(0.5)                               # they scan again
+        ncommands = commands()
         # A command that throws ends too.
         write(keyboard, "(repltest_v[1] = 7; error())\n")
-        @test until(() -> commands() == 3) && preview(:repltest_v) == "[7, 6]" && VE.repl_idle()
+        @test until(() -> commands() == ncommands + 1) && preview(:repltest_v) == "[7, 6]" && VE.repl_idle()
 
+        loops = copy(t.tasks)
         VE.stop!(t)
+        @test until(() -> all(istaskdone, loops))
         @test isempty(filter(h -> nameof(h) === :variable_explorer_hook, backend.ast_transforms))
     finally
         VE.stop!(t)
@@ -2694,6 +3320,143 @@ end
             @test (file, filter(n -> !startswith(n, "Tables.") && !(last(split(n, '.')) in listed), names)) == (file, Set{String}())
         end
     end
+end
+
+# Calls a function each time it is shown.
+struct Shown
+    f::Any
+end
+Base.show(io::IO, x::Shown) = (x.f(); print(io, "shown"))
+# The same, for other types, as what is slow is remembered for a type.
+struct Sleepy
+    f::Any
+end
+Base.show(io::IO, x::Sleepy) = (x.f(); print(io, "awake"))
+struct Stuck
+    until::Base.Event
+end
+Base.show(io::IO, x::Stuck) = wait(x.until)
+
+@testset "values are read on the first thread, between commands" begin
+    m = Module(:MainThreadTest)
+    threads, idle = Int[], Ref(true)
+    Core.eval(m, :(a = $(Shown(() -> push!(threads, Threads.threadid()))); b = 1; v = [1, 2]))
+    t = VE.Tracker(m; isidle = () -> idle[])
+    srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    ask(type, name, more...) = VE.handle_message(srv, JSON.json(Dict("type" => type, "name" => name, more...)))
+    @test !fetch(Threads.@spawn VE.scan!(t)).interrupted
+    @test fetch(Threads.@spawn ask("describe", "a"))["ok"] && !isempty(threads) && all(==(1), threads)
+
+    # A command that starts during a scan ends it. What was read before is reported.
+    Core.eval(m, :(a = $(Shown(() -> idle[] = false)); b = 2))
+    changes = []
+    t.onchange = (args...) -> push!(changes, args)
+    r = VE.scan!(t; full = true, command = true)
+    @test r.interrupted && [c["name"] for c in r.changed] == ["a"] && t.commands == 0 && !last(only(changes))
+    @test VE.scan!(t; full = true).interrupted && t.vars[:b].info["preview"] == "1"
+    Core.eval(m, :(a = 1))
+    idle[] = true
+    r = VE.scan!(t; full = true, command = true)
+    @test !r.interrupted && t.vars[:b].info["preview"] == "2" && t.commands == 1
+
+    # Nor is a value changed if one starts between the request and the edit.
+    calls = Ref(0)
+    t.isidle = () -> (calls[] += 1) < 3             # when it arrives, and when its job starts
+    r = ask("set_cell", "v", "row" => 1, "col" => 0, "old" => 1, "value" => "5", "version" => VE.version_of(t, "v"))
+    @test !r["ok"] && r["busy"] && m.v == [1, 2] && isempty(srv.undo)
+
+    # A job that couldn't start doesn't run later.
+    ran = Ref(false)
+    @test_throws VE.Busy VE.on_main_thread(() -> ran[] = true; isidle = () -> false)
+    @test !ran[]
+    @test VE.on_main_thread(() -> VE.on_main_thread(() -> 1, 0.01)) == 1
+    @test_throws DivideError VE.on_main_thread(() -> div(1, 0))
+end
+
+@testset "slow previews" begin
+    VE.forget_slow!()
+    m = Module(:SlowTest)
+    never = Base.Event()
+    calls = Ref(0)
+    slow = Sleepy(() -> (calls[] += 1; sleep(1.2)))
+    Core.eval(m, :(a = $slow; any = Any[$slow]; other = Any[1]; stuck = $(Stuck(never)); z = 1))
+    t = VE.Tracker(m; isidle = () -> true)
+    srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    preview(name) = t.vars[name].info["preview"]
+    try
+        # One that never ends doesn't keep the others from the list.
+        VE.scan!(t; full = true)
+        @test preview(:stuck) == VE.SLOW_TEXT && preview(:z) == "1" && preview(:a) == "awake"
+        calls[] = 0
+        @test (@elapsed VE.scan!(t; full = true)) < 1 && calls[] == 0
+        @test preview(:a) == VE.SLOW_TEXT && occursin("Sleepy", t.vars[:a].info["type"])
+        # A slow element says nothing of another collection of the same type.
+        @test preview(:any) == VE.SLOW_TEXT && preview(:other) == "Any[1]"
+        # The value loads when it is opened.
+        r = VE.handle_message(srv, JSON.json(Dict("type" => "describe", "name" => "a")))
+        @test r["ok"] && occursin("awake", r["data"]["text"]) && calls[] > 0
+        # A new method gets another chance.
+        @eval Base.show(io::IO, ::Sleepy) = print(io, "quick")
+        VE.scan!(t; full = true)
+        @test preview(:a) == "quick"
+    finally
+        notify(never)
+        VE.forget_slow!()
+    end
+
+    # Only a long time counts at once.
+    VE.mark_slow!(slow, 1, false)
+    @test VE.slowlevel(slow) == 0
+    VE.mark_slow!(slow, 1, false)
+    @test VE.slowlevel(slow) == 1
+    VE._mark_fast!(slow)
+    @test VE.slowlevel(slow) == 0
+end
+
+@testset "a window that stops reading" begin
+    m = Module(:StalledTest)
+    Core.eval(m, :(v = 1))
+    srv = VE.start_server(VE.Tracker(m; isidle = () -> true))
+    address = "127.0.0.1:$(srv.port)"
+    until(f) = timedwait(f, 30; pollint = 0.01) === :ok
+    # It connects, and never reads.
+    function stall()
+        n = length(srv.clients)
+        socket = Sockets.connect("127.0.0.1", srv.port)
+        write(socket, "GET /ws?token=$(srv.token) HTTP/1.1\r\nHost: $address\r\nOrigin: http://$address\r\nUpgrade: websocket\r\n",
+            "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+        @test until(() -> length(srv.clients) == n + 1)
+        return socket
+    end
+    socket = stall()
+    stopped = false
+    try
+        HTTP.WebSockets.open("ws://$address/ws?token=$(srv.token)"; headers = ["Origin" => "http://$address"]) do ws
+            HTTP.WebSockets.receive(ws)
+            # More than the system keeps for a connection, so that sending has to wait.
+            text = "x"^10_000_000
+            took = @elapsed for i in 1:20
+                VE.broadcast_message(srv, Dict("type" => "test", "text" => text))
+                @test sizeof(HTTP.WebSockets.receive(ws)) > sizeof(text)
+            end
+            @test took < 20
+            # The stalled one fell behind, and only that is disconnected.
+            @test until(() -> length(srv.clients) == 1)
+            close(socket)
+            socket = stall()
+            VE.broadcast_message(srv, Dict("type" => "test", "text" => text))
+            HTTP.WebSockets.receive(ws)
+            # Stopping waits neither for that one, nor for an answer from the other.
+            @test (@elapsed VE.stop_server(srv)) < 3
+            stopped = true
+        end
+    catch err
+        stopped && err isa HTTP.WebSockets.WebSocketError || rethrow()
+    finally
+        close(socket)
+        VE.stop_server(srv)
+    end
+    @test until(() -> isempty(srv.clients))
 end
 
 @testset "server" begin

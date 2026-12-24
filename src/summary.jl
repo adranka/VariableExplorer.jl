@@ -19,7 +19,7 @@ function column_summary(col::AbstractVector, rows = nothing)
     col = hostcopy(unitless(col))
     rows = something(rows, 1:length(col))
     d = Dict{String,Any}("rows" => length(rows))
-    levels = choices(col)
+    levels = _choices(col)
     if levels !== nothing
         d["levels"] = String[_truncate(_celltext(v), 100) for v in first(levels, MAX_SUMMARY_LEVELS)]
         d["nlevels"] = length(levels)
@@ -82,12 +82,12 @@ _histogram_bins(n) = clamp(ceil(Int, 2 * cbrt(n)), 5, 24)
 
 """
 Counts of `sorted` in bins with round edges, or `nothing` if the range is too wide. Bins of
-whole numbers also have their last value: 0 to 4 and 5 to 9, not 0 to 5 and 5 to 10.
+whole numbers also have their last value: 0 to 4 and 5 to 9, not 0 to 5 and 5 to 10. There are about `bins`.
 """
-function _histogram(sorted::Vector{Float64}, integers::Bool)
+function _histogram(sorted::Vector{Float64}, integers::Bool, bins::Int = _histogram_bins(length(sorted)))
     lo, hi = first(sorted), last(sorted)
     isfinite(hi - lo) || return nothing
-    step = _nice_step((hi - lo) / _histogram_bins(length(sorted)))
+    step = _nice_step((hi - lo) / bins)
     integers && (step = max(step, 1.0))
     # One bin if all values are equal, or too close for steps between them.
     (hi == lo || lo + step == lo || hi - step == hi) &&

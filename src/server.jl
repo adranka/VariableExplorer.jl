@@ -13,7 +13,7 @@
 # the command tells the window to ask again.
 #
 # Copying and exporting go over plain HTTP instead (`/data`), so that a big value can be
-# streamed to a file without passing through a WebSocket message. So do saving and loading
+# downloaded without passing through a WebSocket message. So do saving and loading
 # JLD2 files (see jld2.jl).
 
 const ASSETS = normpath(joinpath(@__DIR__, "..", "assets"))
@@ -33,12 +33,31 @@ struct StandIns
     vars::Dict{Symbol,Any}
 end
 
+"The rows read from the table `source`, which may not have them any more. It is in the variable `name`, whose value has the `objectid` `root`."
+struct ReadRows
+    name::String
+    root::UInt
+    source::Any
+    rows::ColumnTable
+end
+
+"A connected window, and the messages that wait to be sent to it."
+mutable struct Client
+    const ws::HTTP.WebSockets.WebSocket
+    const lock::ReentrantLock            # guards the fields below
+    const queue::Channel{String}         # has no limit itself, so that adding to it never waits
+    waiting::Int                         # messages not sent yet
+    bytes::Int                           # their size
+end
+
+Client(ws) = Client(ws, ReentrantLock(), Channel{String}(Inf), 0, 0)
+
 mutable struct ExplorerServer
     http::Any
     port::Int
     token::String
     tracker::Tracker
-    clients::Vector{HTTP.WebSockets.WebSocket}
+    clients::Vector{Client}
     lock::ReentrantLock
     tablecache::Dict{String,Any}
     readonly::Bool
@@ -49,16 +68,17 @@ mutable struct ExplorerServer
     session::Any                 # the `DebugSession` whose variables this is for, or `nothing`
     saved::Union{Nothing,Tuple{String,String}}  # guarded by `lock`: id and path of a file to download
     standins::Vector{StandIns}   # guarded by `lock`
+    readrows::Vector{ReadRows}   # guarded by `lock`
 end
 
 ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo) =
-    ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo, ReentrantLock(), nothing, 1, nothing, nothing, StandIns[])
+    ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo, ReentrantLock(), nothing, 1, nothing, nothing, StandIns[], ReadRows[])
 
 const PROTOCOL_VERSION = 1
 
 function start_server(tracker::Tracker; port::Integer = 0, readonly::Bool = false)
     token = Random.randstring(Random.RandomDevice(), 32)
-    srv = ExplorerServer(nothing, 0, token, tracker, HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), readonly, CellEdit[])
+    srv = ExplorerServer(nothing, 0, token, tracker, Client[], ReentrantLock(), Dict{String,Any}(), readonly, CellEdit[])
     srv.http = HTTP.listen!("127.0.0.1", port) do stream
         handle_stream(srv, stream)
     end
@@ -79,12 +99,7 @@ end
 
 function stop_server(srv::ExplorerServer)
     clients = @lock srv.lock copy(srv.clients)
-    for ws in clients
-        try
-            close(ws)
-        catch
-        end
-    end
+    foreach(disconnect!, clients)
     try
         HTTP.forceclose(srv.http)
     catch
@@ -99,6 +114,23 @@ end
 server_url(srv::ExplorerServer) = "http://127.0.0.1:$(srv.port)/?token=$(srv.token)"
 
 hasclients(srv::ExplorerServer) = @lock srv.lock !isempty(srv.clients)
+
+"""
+Let go of the values kept for the windows if none is open, so that the user can free their memory.
+Called when a window closes, and after each request, which may have kept some after that. The list of
+edits to undo stays, for a page that is loaded again.
+"""
+function release_unwatched!(srv::ExplorerServer)
+    @lock srv.lock begin
+        isempty(srv.clients) || return
+        for s in (srv, srv.locals)
+            s === nothing && continue
+            empty!(s.tablecache)
+            empty!(s.readrows)
+        end
+    end
+    return
+end
 
 # Compare without stopping at the first difference, so timing reveals nothing.
 function _token_ok(srv::ExplorerServer, given)
@@ -165,8 +197,55 @@ end
 # ---------------------------------------------------------------------------
 # WebSocket sessions
 
-function _send(ws, msg)
-    HTTP.WebSockets.send(ws, _json(msg))
+# A window that has more than this waiting for it has stopped reading, and is disconnected. If it
+# still runs, it connects again and gets everything anew. A single message can be of any size.
+const MAX_WAITING_MESSAGES = 256
+const MAX_WAITING_BYTES = 100_000_000
+
+"Queue `text` to be sent to a window. Never waits for the window."
+function _send(c::Client, text::String)
+    fits = @lock c.lock begin
+        isopen(c.queue) || return
+        ok = c.waiting == 0 || (c.waiting < MAX_WAITING_MESSAGES && c.bytes + sizeof(text) <= MAX_WAITING_BYTES)
+        if ok
+            c.waiting += 1
+            c.bytes += sizeof(text)
+            put!(c.queue, text)
+        end
+        ok
+    end
+    if !fits
+        @debug "VariableExplorer: a window doesn't read its messages, so it is disconnected"
+        disconnect!(c)
+    end
+    return
+end
+_send(c::Client, msg) = _send(c, _json(msg))
+
+"Send what is queued for a window, until it is disconnected."
+function _sendloop(c::Client)
+    try
+        for text in c.queue
+            HTTP.WebSockets.send(c.ws, text)
+            @lock c.lock (c.waiting -= 1; c.bytes -= sizeof(text))
+        end
+    catch
+        # The window was closed.
+    end
+    disconnect!(c)
+    return
+end
+
+"Close the connection to a window at once."
+function disconnect!(c::Client)
+    @lock c.lock close(c.queue)
+    try
+        # This code stands for a connection that was lost. With any other, HTTP.jl first sends a
+        # goodbye, which waits for messages being sent, and then waits 5 seconds for the answer.
+        close(c.ws, HTTP.WebSockets.CloseFrameBody(1006, ""))
+    catch
+    end
+    return
 end
 
 # Strings in Julia can hold bytes that aren't valid UTF-8, and a browser closes the
@@ -178,13 +257,7 @@ function broadcast_message(srv::ExplorerServer, msg)
     clients = @lock srv.lock copy(srv.clients)
     isempty(clients) && return
     text = _json(msg)
-    for ws in clients
-        try
-            HTTP.WebSockets.send(ws, text)
-        catch
-            @lock srv.lock filter!(c -> c !== ws, srv.clients)
-        end
-    end
+    foreach(c -> _send(c, text), clients)
     return
 end
 
@@ -193,6 +266,7 @@ function on_tracker_change(srv::ExplorerServer, added, changed, removed, command
     if command || !isempty(changed) || !isempty(removed)
         @lock srv.lock empty!(srv.tablecache)
     end
+    (command || !isempty(changed) || !isempty(removed)) && _prune_readrows!(srv)
     # The old values kept for undo must not outlive their variable.
     isempty(removed) || @lock srv.lock filter!(e -> !(e.name in removed), srv.undo)
     broadcast_message(srv, Dict{String,Any}(
@@ -222,24 +296,40 @@ function hello_message(srv::ExplorerServer)
 end
 
 function session(srv::ExplorerServer, ws)
-    @lock srv.lock push!(srv.clients, ws)
+    client = Client(ws)
+    @lock srv.lock push!(srv.clients, client)
+    spawn_aside(() -> _sendloop(client))
     try
         # The tracker skips work while no window is open, so catch up first. Edits made
         # meanwhile didn't clear the cache either.
         @lock srv.lock empty!(srv.tablecache)
         if wait_idle(srv.tracker, IDLE_TIMEOUT)
             sync!(srv, :full)
-            Base.invokelatest(scan!, srv.tracker; full = true)
+            r = Base.invokelatest(scan!, srv.tracker; full = true)
+            r.interrupted && request_scan(srv.tracker, :command)
         else
             request_scan(srv.tracker, :command)   # runs once the command ends
         end
-        _send(ws, hello_message(srv))
+        _send(client, hello_message(srv))
         for raw in ws
-            reply = handle_message(srv, raw)
-            reply === nothing || _send(ws, reply)
+            msg = _parse_message(raw)
+            if msg !== nothing && get(msg, "type", "") in EDITS
+                _send(client, handle_message(srv, msg))       # in the order they were made
+            else
+                # So that a value that takes long doesn't hold up the other tabs.
+                spawn_aside() do
+                    _send(client, handle_message(srv, msg))
+                    release_unwatched!(srv)
+                end
+            end
         end
+    catch
+        # Reading from it fails once it has been disconnected.
+        isopen(client.queue) && rethrow()
     finally
-        @lock srv.lock filter!(c -> c !== ws, srv.clients)
+        @lock srv.lock filter!(c -> c !== client, srv.clients)
+        release_unwatched!(srv)
+        disconnect!(client)
     end
     return
 end
@@ -249,14 +339,35 @@ struct VariableGone <: Exception
 end
 Base.showerror(io::IO, e::VariableGone) = print(io, "variable `", e.name, "` no longer exists")
 
-struct Busy <: Exception end
-Base.showerror(io::IO, ::Busy) = print(io, "Julia is running a command. Try again when it finishes.")
-
 # Most commands end within moments, so wait this long before refusing a request.
 const IDLE_TIMEOUT = 0.25
 
 # Reading or changing a value while a command uses it is unsafe.
 _require_idle(srv::ExplorerServer) = wait_idle(srv.tracker, IDLE_TIMEOUT) || throw(Busy())
+
+"How long a window waits for a reply, in seconds. The first picture can take long to compile."
+const REQUEST_TIMEOUT = PICTURE_TIMEOUT
+
+"Run `f`, which reads or changes values, on the first thread while no command is running (see mainthread.jl)."
+function with_values(f, srv::ExplorerServer; timeout::Real = REQUEST_TIMEOUT)
+    _on_main() && return f()
+    deadline = time() + IDLE_TIMEOUT
+    while true
+        _require_idle(srv)
+        try
+            return on_main_thread(f, timeout; isidle = srv.tracker.isidle)
+        catch err
+            err isa Busy || rethrow()
+            # No command that is known of will end, which would tell the window to ask again.
+            err.blocked && _request_rescan(srv)
+            # A command started just before. It may end soon too.
+            (err.blocked || time() > deadline) && rethrow()
+        end
+    end
+end
+
+"Ask for a scan as after a command, which makes the windows load their tabs again."
+_request_rescan(srv::ExplorerServer) = srv.session === nothing ? request_scan(srv.tracker, :command) : debugger_ran()
 
 "The server for the variables that `msg` is about: those of the module, or a debugger's."
 function _scoped(srv::ExplorerServer, msg)
@@ -270,34 +381,59 @@ end
 # Nor can a variable be set to a new value of what is only shown in its place (see `showas`).
 _editable(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && editable(srv.tracker.mod, name, path, x) &&
     !any(s -> haskey(s, "section"), path) && !_incopy(srv, name, path) &&
-    (viewkind(x) !== :text || (srv.session === nothing && _showsitself(srv, name)))
+    (_viewkind(x) !== :text || (srv.session === nothing && _showsitself(srv, name)))
 
 "Whether `path` leads through a column that its table made for us, so that an edit would be lost."
 function _incopy(srv::ExplorerServer, name, path)
     return any(eachindex(path)) do k
         col = get(path[k], "col", nothing)
         col isa AbstractString || return false
-        t = resolve_path(something(lookup(srv.tracker, name)), path[1:k-1])
+        t = _resolve(srv, something(lookup(srv.tracker, name)), path[1:k-1])
         return !_columnar(t) || _column(t, col) !== _column(t, col)
     end
 end
 
 function _showsitself(srv::ExplorerServer, name)
     found = lookup(srv.tracker, name)
-    return found !== nothing && showas(something(found)) === something(found)
+    return found !== nothing && _showas(something(found)) === something(found)
 end
 
-function handle_message(srv::ExplorerServer, raw)
+"The types of messages that change a value."
+const EDITS = ("set_cell", "set_value", "undo")
+"Those that read no value, so they are answered at any time."
+const VALUELESS = ("list", "log")
+
+"The message as a dictionary, or `nothing` if it isn't one."
+function _parse_message(raw)
     msg = try
         JSON.parse(raw isa AbstractString ? raw : String(raw))
     catch
-        return Dict{String,Any}("type" => "reply", "id" => nothing, "ok" => false, "error" => "invalid JSON")
+        nothing
     end
+    return msg isa AbstractDict ? msg : nothing
+end
+
+handle_message(srv::ExplorerServer, raw) = handle_message(srv, _parse_message(raw))
+handle_message(::ExplorerServer, ::Nothing) =
+    Dict{String,Any}("type" => "reply", "id" => nothing, "ok" => false, "error" => "invalid JSON")
+
+function handle_message(srv::ExplorerServer, msg::AbstractDict)
+    type = string(get(msg, "type", ""))
+    return _reply(msg) do
+        scoped = _scoped(srv, msg)
+        # A connection lives across REPL commands; only the latest world sees new globals.
+        answer() = _reply(() -> Dict{String,Any}("type" => "reply", "id" => get(msg, "id", nothing), "ok" => true,
+            "data" => Base.invokelatest(dispatch, scoped, type, msg)), msg)
+        # An error is handled where it happened, so that the log says where that was.
+        type in VALUELESS ? answer() : with_values(answer, scoped)
+    end
+end
+
+"The reply that `f` returns, or one that says why it failed."
+function _reply(f, msg)
     id = get(msg, "id", nothing)
     try
-        # A connection lives across REPL commands; only the latest world sees new globals.
-        data = Base.invokelatest(dispatch, _scoped(srv, msg), string(get(msg, "type", "")), msg)
-        return Dict{String,Any}("type" => "reply", "id" => id, "ok" => true, "data" => data)
+        return f()
     catch err
         _log_error("A request failed", err; type = get(msg, "type", nothing), name = get(msg, "name", nothing), path = get(msg, "path", nothing))
         gone = err isa Union{VariableGone,EntryGone}
@@ -316,7 +452,40 @@ function _target(srv::ExplorerServer, msg)
 end
 
 _resolve(srv::ExplorerServer, @nospecialize(root), path) =
-    resolve_path(root, path; pivot = (x, step) -> _pivot(srv, x, step), section = (x, name) -> _section(srv, x, name))
+    resolve_path(root, path; pivot = (x, step) -> _pivot(srv, x, step), section = (x, name) -> _section(srv, x, name), block = (x, step) -> _block(srv, x, step),
+        rows = x -> (r = _readrows(srv, x); r === nothing ? _notread(x) : r))
+
+"The rows that were read from the table `x`, or `nothing`."
+function _readrows(srv::ExplorerServer, @nospecialize(x))
+    return @lock srv.lock begin
+        i = findfirst(r -> r.source === x, srv.readrows)
+        i === nothing ? nothing : srv.readrows[i].rows
+    end
+end
+
+"""
+Read the rows of the table `x`, which may use them up, and keep them until the variable `name` has
+another value or the last window closes. Only when the user asks for it. Rows that were read before
+are not read again, as there may be none left.
+"""
+function read_rows!(srv::ExplorerServer, name, @nospecialize(x))
+    _readsonce(x) || throw(ArgumentError("this table doesn't have to be read first"))
+    _readrows(srv, x) === nothing || return
+    root = objectid(something(lookup(srv.tracker, name)))
+    cols = _readcolumns(x)
+    names = collect(Symbol, Tables.columnnames(cols))
+    rows = ColumnTable(names, AbstractVector[Tables.getcolumn(cols, n) for n in names])
+    @lock srv.lock push!(srv.readrows, ReadRows(name, root, x, rows))
+    return
+end
+
+function _prune_readrows!(srv::ExplorerServer)
+    @lock srv.lock filter!(srv.readrows) do r
+        now = lookup(srv.tracker, r.name)
+        now !== nothing && objectid(something(now)) == r.root
+    end
+    return
+end
 
 "The value that `make` returns, cached under `key` until the next command. `x`, whose `objectid` is in the key, is kept with it."
 function _cached(make, srv::ExplorerServer, key::String, @nospecialize(x))
@@ -330,17 +499,20 @@ end
 _sections(srv::ExplorerServer, @nospecialize(x)) = _cached(() -> section_list(x), srv, "sections|$(objectid(x))", x)
 _section(srv::ExplorerServer, @nospecialize(x), name) = _cached(() -> find_section(_sections(srv, x), name), srv, "section|$(objectid(x))|$name", x)
 
+# The rows of a block of a sorted table are found by sorting it, which is slow to do for each request.
+_block(srv::ExplorerServer, @nospecialize(x), step) =
+    _viewkind(x) === :table ? _cached(() -> block_step(x, step), srv, "block|$(objectid(x))|$(JSON.json(step))", x) : block_step(x, step)
+
 "Add to `d`, the description of `x` at `path`, the sections to switch between."
 function _add_sections!(d, srv::ExplorerServer, name, path, @nospecialize(x))
-    x isa Union{PivotOutput,DerivedTable} && section_parent(path) === nothing && return d
+    x isa Union{PivotOutput,DerivedTable,TableBlock} && section_parent(path) === nothing && return d
     k = section_parent(path)
     whole = k === nothing ? (x isa Picture ? x.value : x) : _resolve(srv, something(lookup(srv.tracker, name)), path[1:k])
     list = try
         _sections(srv, whole)
     catch err
         _log_error("Can't list the sections of a value", err; name)
-        d["note"] = _truncate("no sections: " * sprint(showerror, err), 200)
-        return d
+        return _add_note!(d, "no sections: " * _errortext(err))
     end
     merge!(d, section_info(whole, list))
     if k !== nothing && any(s -> first(s) == path[k+1]["section"], list)
@@ -394,6 +566,9 @@ function _view_rows(srv::ExplorerServer, name, path, x, cols, msg)
     return rows
 end
 
+"Called right before a value is changed, as a command may have started since the request did."
+_check_idle(srv::ExplorerServer) = srv.tracker.isidle() || throw(Busy())
+
 function _check_edit(srv::ExplorerServer, name, msg)
     srv.readonly && throw(EditError("the explorer is read-only"))
     v = get(msg, "version", nothing)
@@ -416,7 +591,8 @@ function _rescan(srv::ExplorerServer)
     # Sorted and filtered rows may have moved.
     @lock srv.lock empty!(srv.tablecache)
     # Update the list and other tabs now, rather than at the next timed scan.
-    Base.invokelatest(scan!, srv.tracker; full = true)
+    r = Base.invokelatest(scan!, srv.tracker; full = true)
+    r.interrupted && _request_rescan(srv)
     # A local variable and one of the module can be the same array.
     (srv.session === nothing && srv.locals === nothing) || debugger_ran()
     return
@@ -436,6 +612,7 @@ _undo_count(srv::ExplorerServer, name, tab) =
 "Undo the last edit made in a tab. An edit that can't be undone is dropped."
 function _undo!(srv::ExplorerServer, name::String, tab::String, from = nothing)
     srv.readonly && throw(EditError("the explorer is read-only"))
+    _check_idle(srv)
     e = @lock srv.lock begin
         i = findlast(e -> e.name == name && e.tab == tab, srv.undo)
         i === nothing ? nothing : popat!(srv.undo, i)
@@ -445,7 +622,7 @@ function _undo!(srv::ExplorerServer, name::String, tab::String, from = nothing)
     found === nothing && throw(VariableGone(name))
     root = something(found)
     objectid(root) == e.root || throw(EditError("can't undo: `$name` was replaced after the edit"))
-    x = resolve_path(root, e.path)
+    x = _resolve(srv, root, e.path)
     v = undo_cell!(x, e)
     reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, e.row, e.col)), v), from)
     # Where the edit was, so that the window can show it.
@@ -461,14 +638,24 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         @debug "In the window" exception = _truncate(string(get(msg, "text", "")), 5000)
         return nothing
     end
-    _require_idle(srv)
+    return with_values(() -> _dispatch(srv, type, msg), srv)
+end
+
+function _dispatch(srv::ExplorerServer, type::String, msg)
     if type == "describe"
-        name, path, x = _target(srv, msg)
-        d = describe(x; tablecache = v -> _columns(srv, name, path, v), from = Int(get(msg, "from", 0)))
+        ((name, path, x), d), failures = _with_failures() do
+            target = name, path, x = _target(srv, msg)
+            described = describe(x; tablecache = v -> _columns(srv, name, path, v), from = Int(get(msg, "from", 0)))
+            # To say so if it fails, which the list doesn't.
+            max(slowlevel(x), slowlevel(something(lookup(srv.tracker, name), x))) == 0 && _attempt(_preview, x, "")
+            target, described
+        end
+        _note_failures!(d, failures, x)
         _add_sections!(d, srv, name, path, x)
         d["version"] = version_of(srv.tracker, name)
         d["undo"] = _undo_count(srv, name, JSON.json(path))
-        d["editable"] = _editable(srv, name, path, x)
+        # Not if it is shown in another way than it should be.
+        d["editable"] = d["kind"] == string(_viewkind(x)) && _editable(srv, name, path, x)
         if d["editable"] && d["kind"] == "text"
             d["edittext"] = edit_text(x)
             d["example"] = x isa SCALAR_TYPES ? "Type a value, such as 2.5, :name or missing." : "Type a value, such as $(edit_text(x))."
@@ -479,11 +666,11 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         name, path, x = _target(srv, msg)
         r0, r1 = Int(msg["r0"]), Int(msg["r1"])
         c0, c1 = Int(msg["c0"]), Int(msg["c1"])
-        kind = viewkind(x)
+        kind = _viewkind(x)
         reply = Dict{String,Any}("version" => version_of(srv.tracker, name))
         if kind === :grid
             reply["rows"] = grid_slice(x, r0, r1, c0, c1)
-            merge!(reply, slice_labels(x, r0, r1, c0, c1))
+            merge!(reply, _extra(slice_labels, x, r0, r1, c0, c1))
             step = isempty(path) ? nothing : last(path)
             if step !== nothing && haskey(step, "s")
                 # The keys of the slice itself, which the slice no longer has.
@@ -508,7 +695,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         # Statistics and plots of column `col` (from 0), of the rows that pass the filters.
         name, path, x = _target(srv, msg)
         col = Int(msg["col"])
-        if viewkind(x) === :table
+        if _viewkind(x) === :table
             cols = _columns(srv, name, path, x)
             names = Tables.columnnames(cols)
             0 <= col < length(names) || throw(ArgumentError("no column $col"))
@@ -516,16 +703,16 @@ function dispatch(srv::ExplorerServer, type::String, msg)
             d = column_summary(Tables.getcolumn(cols, collect(names)[col+1]), rows)
             x isa StoredTable && (d["pattern"] = stored_pattern(x.array))
             return d
-        elseif viewkind(x) === :grid && ndims(x) <= 2
+        elseif _viewkind(x) === :grid && ndims(x) <= 2
             d = column_summary(ndims(x) == 2 ? view(x, :, _at(axes(x, 2), col + 1)) : vec(x))
-            d["pattern"] = stored_pattern(x)
+            d["pattern"] = matrix_pattern(x)
             return d
         end
         throw(ArgumentError("`$name` is not shown as a grid"))
     elseif type == "pivot_items"
         # The items of a `field` of a table, whose text contains `search`, to filter a pivot by.
         name, path, x = _target(srv, msg)
-        viewkind(x) === :table || throw(ArgumentError("`$name` is not shown as a table"))
+        _viewkind(x) === :table || throw(ArgumentError("`$name` is not shown as a table"))
         return pivot_items(_columns(srv, name, path, x), msg["field"], string(get(msg, "search", "")))
     elseif type == "export_info"
         name, path, x = _target(srv, msg)
@@ -534,6 +721,10 @@ function dispatch(srv::ExplorerServer, type::String, msg)
     elseif type == "children"
         name, path, x = _target(srv, msg)
         return children(x, Int(get(msg, "from", 0)))
+    elseif type == "read_rows"
+        name, path, x = _target(srv, msg)
+        read_rows!(srv, name, x)
+        return nothing
     elseif type == "set_cell"
         # name, path, row (counted from 1 in the original order), col (from 0), the typed
         # value, the version and cell value (`old`) the window saw, and the path of the tab.
@@ -544,6 +735,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         check_shown(x, row, col, get(msg, "old", nothing))
         root = objectid(something(lookup(srv.tracker, name)))
         old = cell_content(x, row, col)
+        _check_idle(srv)
         v = set_cell!(x, row, col, string(msg["value"]))
         tab = JSON.json(get(msg, "tab", path))
         _record_edit(srv, CellEdit(name, tab, root, path, row, col, old, v))
@@ -557,8 +749,9 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         # Rebinds a top-level scalar variable: name, the typed value and the version.
         name, path, x = _target(srv, msg)
         _check_edit(srv, name, msg)
-        _editable(srv, name, path, x) && isempty(path) && viewkind(x) === :text ||
+        _editable(srv, name, path, x) && isempty(path) && _viewkind(x) === :text ||
             throw(EditError("`$name` can't be edited here"))
+        _check_idle(srv)
         v = set_variable!(srv.tracker.mod, name, x, string(msg["value"]))
         return _after_edit(srv, name, cellvalue(v), get(msg, "from", nothing))
     end
@@ -575,53 +768,78 @@ end
 # copy is code that rebuilds the value, and an export is a CSV or text file download.
 
 function serve_data(srv::ExplorerServer, stream, query)
-    local name, path, x, msg
-    try
+    main = srv
+    mode = get(query, "mode", "copy")
+    mode in ("copy", "julia", "export") || return _respond(stream, 400, "unknown mode `$mode`")
+    reply = try
         msg = Dict{String,Any}("name" => query["name"])
         for k in ("path", "sort", "filter", "range")
             haskey(query, k) && (msg[k] = JSON.parse(query[k]))
         end
         haskey(query, "title") && (msg["title"] = query["title"])
         srv = _scoped(srv, Dict("name" => query["name"], "scope" => get(query, "scope", "")))
-        _require_idle(srv)
-        name, path, x = Base.invokelatest(_target, srv, msg)
+        # The value is only read here, and sent afterwards, so that a command doesn't have to wait
+        # for the window, nor change the value halfway.
+        with_values(srv; timeout = Inf) do
+            name, path, x = _target(srv, msg)
+            _data_reply(srv, name, path, x, msg, mode)
+        end
     catch err
         _log_error("Copying or exporting failed", err; name = get(query, "name", nothing))
         status = err isa Union{VariableGone,EntryGone} ? 404 : err isa Busy ? 503 : 400
-        return _respond(stream, status, _truncate(sprint(showerror, err), 2000))
+        DataReply(status, _truncate(sprint(showerror, err), 2000))
     end
-    mode = get(query, "mode", "copy")
-    mode in ("copy", "julia", "export") || return _respond(stream, 400, "unknown mode `$mode`")
-    return Base.invokelatest(_serve_value, srv, stream, name, path, x, msg, mode)
+    release_unwatched!(main)
+    return _send_data(stream, reply)
 end
 
-function _serve_value(srv::ExplorerServer, stream, name, path, x, msg, mode::String)
+"What to answer a request for data: `body`, or the file at the path `file`, as a download if it has a `filename`."
+Base.@kwdef struct DataReply
+    status::Int = 200
+    body::Union{String,Vector{UInt8}} = ""
+    contenttype::String = "text/plain; charset=utf-8"
+    filename::Union{Nothing,String} = nothing
+    file::Union{Nothing,String} = nothing
+end
+DataReply(status::Integer, body) = DataReply(; status, body)
+
+function _send_data(stream, r::DataReply)
+    r.filename === nothing && return _respond(stream, r.status, r.body; contenttype = r.contenttype)
+    try
+        _start_download(stream, r.filename, r.contenttype)
+        r.file === nothing ? write(stream, r.body) : open(io -> _copy(io, stream), r.file)
+    finally
+        r.file === nothing || _discard(r.file)
+    end
+    return
+end
+
+function _data_reply(srv::ExplorerServer, name, path, x, msg, mode::String)
     if x isa Picture
-        mode == "julia" || return _serve_picture(stream, name, x, msg, mode)
+        mode == "julia" || return _picture_reply(name, x, msg, mode)
         x = x.value
     end
-    download = mode == "export"
     tabular = istabular(x)
     cols = rows = nothing
     body = IOBuffer()
     try
-        if tabular && viewkind(x) === :table
+        if tabular && _viewkind(x) === :table
             cols = _columns(srv, name, path, x)
             rows = _view_rows(srv, name, path, x, cols, msg)
         end
         range = get(msg, "range", nothing)
         if range !== nothing
-            mode == "copy" && tabular || return _respond(stream, 400, "only cells can be copied as a range")
+            mode == "copy" && tabular || return DataReply(400, "only cells can be copied as a range")
             ncells = range_cells(x, range; rows, cols)
-            ncells > MAX_COPY_CELLS && return _respond(stream, 413, "The selection is too big to copy ($ncells cells).")
+            ncells > MAX_COPY_CELLS && return DataReply(413, "The selection is too big to copy ($ncells cells).")
             write_range(body, x, range; rows, cols)
-            body.size > MAX_COPY_BYTES && return _respond(stream, 413, "The selection is too big to copy ($(Base.format_bytes(body.size))).")
-            return _respond(stream, 200, take!(body))
+            body.size > MAX_COPY_BYTES && return DataReply(413, "The selection is too big to copy ($(Base.format_bytes(body.size))).")
+            return DataReply(200, take!(body))
         end
-        if !download
+        if mode != "export"
             # The clipboard holds the whole copy in memory, as does the page on its way.
             if tabular && copy_cells(x, cols, rows) > MAX_COPY_CELLS
-                return _respond(stream, 413, "`$name` is too big to copy ($(copy_cells(x, cols, rows)) cells). Export it to a file instead.")
+                return DataReply(413, "`$name` is too big to copy ($(copy_cells(x, cols, rows)) cells). Export it to a file instead.")
             end
             if mode == "julia"
                 write_julia(body, x; rows, cols)
@@ -629,46 +847,50 @@ function _serve_value(srv::ExplorerServer, stream, name, path, x, msg, mode::Str
                 tabular ? write_delimited(body, x, '\t'; rows, cols) : write_text(body, x)
             end
             if body.size > MAX_COPY_BYTES
-                return _respond(stream, 413, "`$name` is too big to copy ($(Base.format_bytes(body.size))). Export it to a file instead.")
+                return DataReply(413, "`$name` is too big to copy ($(Base.format_bytes(body.size))). Export it to a file instead.")
             end
             code = take!(body)
             if mode == "julia" && !parses_as_julia(String(copy(code)))
-                return _respond(stream, 422, "`$name` doesn't print as Julia code, so it can't be copied as code. Copy it as text instead.")
+                return DataReply(422, "`$name` doesn't print as Julia code, so it can't be copied as code. Copy it as text instead.")
             end
-            return _respond(stream, 200, code)
+            return DataReply(200, code)
         end
     catch err
         _log_error("Copying or exporting failed", err; name)
-        return _respond(stream, 500, _truncate(sprint(showerror, err), 2000))
+        return DataReply(500, _truncate(sprint(showerror, err), 2000))
     end
-    title = string(something(get(msg, "title", nothing), name))
-    filename = export_filename(title, x)
-    _start_download(stream, filename, tabular ? "text/csv; charset=utf-8" : "text/plain; charset=utf-8")
-    # Stream the file in pieces, so a big table never sits in memory as one string.
-    out = _ChunkedWriter(stream, body)
+    # A file, so that a big table never sits in memory as one string.
+    file = joinpath(mktempdir(; prefix = "VariableExplorer_"), "export")
     try
-        tabular ? write_delimited(out, x, ','; rows, cols) : write_text(out, x)
-    catch err
-        _log_error("Exporting failed", err; name)
-        # The headers are gone already, so the error can only go into the file.
-        write(out, "\n<error while exporting: ", sprint(showerror, err), ">\n")
+        open(file, "w") do io
+            out = _ChunkedWriter(io, body)
+            try
+                tabular ? write_delimited(out, x, ','; rows, cols) : write_text(out, x)
+            catch err
+                _log_error("Exporting failed", err; name)
+                # Keep what there is, and say in the file why there isn't more.
+                write(out, "\n<error while exporting: ", sprint(showerror, err), ">\n")
+            end
+            flush(out)
+        end
+    catch
+        _discard(file)
+        rethrow()
     end
-    flush(out)
-    return
+    return DataReply(; filename = _export_filename(name, x, msg), file, contenttype = tabular ? "text/csv; charset=utf-8" : "text/plain; charset=utf-8")
 end
 
-"Send all of a picture, to save it or for the clipboard."
-function _serve_picture(stream, name, p::Picture, msg, mode::String)
+_export_filename(name, @nospecialize(x), msg) = export_filename(string(something(get(msg, "title", nothing), name)), x)
+
+"All of a picture, to save it or for the clipboard."
+function _picture_reply(name, p::Picture, msg, mode::String)
     bytes, mime = try
         draw(p.value)
     catch err
         _log_error("Copying or exporting failed", err; name)
-        return _respond(stream, 500, _truncate(sprint(showerror, err), 2000))
+        return DataReply(500, _truncate(sprint(showerror, err), 2000))
     end
-    mode == "export" || return _respond(stream, 200, bytes; contenttype = string(mime))
-    _start_download(stream, export_filename(string(something(get(msg, "title", nothing), name)), p), string(mime))
-    write(stream, bytes)
-    return
+    return DataReply(; body = bytes, contenttype = string(mime), filename = mode == "export" ? _export_filename(name, p, msg) : nothing)
 end
 
 function _start_download(stream, filename, contenttype)
@@ -688,9 +910,9 @@ function _content_disposition(filename::AbstractString)
     return "attachment; filename=\"$ascii\"; filename*=UTF-8''$encoded"
 end
 
-"Collects writes and passes them on to an HTTP stream a megabyte at a time."
+"Collects writes and passes them on to a file a megabyte at a time."
 struct _ChunkedWriter <: IO
-    stream::Any
+    io::IO
     buf::IOBuffer
 end
 
@@ -700,4 +922,4 @@ function Base.unsafe_write(w::_ChunkedWriter, p::Ptr{UInt8}, n::UInt)
     return r
 end
 Base.write(w::_ChunkedWriter, b::UInt8) = (write(w.buf, b); w.buf.size >= 1 << 20 && flush(w); 1)
-Base.flush(w::_ChunkedWriter) = (w.buf.size > 0 && write(w.stream, take!(w.buf)); nothing)
+Base.flush(w::_ChunkedWriter) = (w.buf.size > 0 && write(w.io, take!(w.buf)); nothing)

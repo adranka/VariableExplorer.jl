@@ -16,7 +16,8 @@ import REPL
 import Tables
 import Dates
 using Dates: Date, DateTime, Time
-using LinearAlgebra: Adjoint, Transpose
+using LinearAlgebra: AbstractQ, Adjoint, BunchKaufman, Cholesky, CholeskyPivoted, Eigen, GeneralizedEigen, GeneralizedSchur, GeneralizedSVD,
+    Hessenberg, LDLt, LQ, LU, QR, QRCompactWY, QRPivoted, SVD, Schur, SymTridiagonal, Transpose, issuccess
 using Statistics: mean, median!, quantile, std
 
 export variable_explorer, close_variable_explorer
@@ -26,17 +27,23 @@ public viewkind, preview, sizestring, showvariable, showcode, showas, sections
 public plainvalue, choices, columnunit, axislabels, storedentries
 public isremote, isondisk, hostread, canstore, remotestore!
 
+include("mainthread.jl")
 include("indices.jl")
 include("remote.jl")
 include("viewers.jl")
+include("fallback.jl")
+include("slow.jl")
 include("elements.jl")
 include("tableview.jl")
 include("summary.jl")
 include("pivot.jl")
 include("labels.jl")
 include("pictures.jl")
+include("plots.jl")
 include("stored.jl")
 include("sections.jl")
+include("blocks.jl")
+include("factorizations.jl")
 include("export.jl")
 include("log.jl")
 include("edit.jl")
@@ -152,6 +159,7 @@ function _start_explorer(mod::Module, poll_interval::Real, readonly::Bool = fals
 end
 
 function _start_explorer(mod, poll_interval, readonly, log, tracker::Tracker; port::Integer = 0)
+    forget_slow!()
     server = start_server(tracker; port, readonly)
     tracker.onchange = (a, c, r, cmd) -> on_tracker_change(server, a, c, r, cmd)
     tracker.isactive = () -> hasclients(server)
@@ -244,7 +252,7 @@ function _open_window!(ex::Explorer)
             # Electron inherits Julia's stderr when it starts and writes font, GPU and
             # other warnings to it, which would land in the REPL. Give it devnull, or a log.
             start(stderr) = redirect_stderr(() -> Electron.Application(; additional_electron_args = _display_args()), stderr)
-            app = ex.app = log === nothing ? start(devnull) : open(start, electron_log(log), "a")
+            app = ex.app = log === nothing ? start(devnull) : _open_private(start, electron_log(log))
             run(app, replace(ELECTRON_WATCHDOG, "JULIA_PID" => string(getpid())))
             run(app, ELECTRON_DOWNLOADS)
             Sys.isapple() && run(app, ELECTRON_DOCK_ICON)
