@@ -199,7 +199,7 @@ function write_julia(io::IO, @nospecialize(x); rows = nothing, cols = nothing)
         code = rows === nothing ? _shortcode(x) : nothing
         code === nothing || return (write(io, code); nothing)
         cols === nothing && (cols = tablecolumns(x))
-    elseif !istable || (rows === nothing && !(x isa DerivedTable))
+    elseif !istable || (rows === nothing && !(x isa Union{DerivedTable,TableBlock}))
         code = sprint(showcode, x; context = io)
         if !istable || parses_as_julia(code)
             write(io, code)
@@ -211,8 +211,9 @@ function write_julia(io::IO, @nospecialize(x); rows = nothing, cols = nothing)
         show(io, rows === nothing ? x : x[firstindex(x) .- 1 .+ rows])
     else
         nt = _column_tuple(cols === nothing ? tablecolumns(x) : cols, rows)
+        x isa TableBlock && (x = _blocksource(x))
         T = typeof(x)
-        if x isa Union{NamedTuple,AbstractDict}
+        if x isa Union{NamedTuple,AbstractDict,AbstractVector}
             _show_columns(io, nt)
         elseif isdefined(Main, nameof(T)) && getglobal(Main, nameof(T)) === T.name.wrapper
             print(io, nameof(T), '(')

@@ -62,6 +62,7 @@ When right clicking on the _actual_ variable it depends on the type:
 - For most collections, right clicking elements will let you see the same options
 - For arrays and tables, you can also open the cell, its row or its column in a new tab, copy just
   that part, change how numbers are displayed, or see a summary with plots of the column
+- If you select several cells first (drag, or Shift+click), you can open just those in a new tab
 
 To edit, double click a cell (or just start typing on it) and press Enter. Ctrl+Z undoes it. For a
 variable with a single value, like a number or a string, click **Edit** in its tab instead.
@@ -71,6 +72,7 @@ A few things to know about editing:
 - What you type is read as a plain value (`2.5`, `missing`, `:name`), it's never run as code.
 - The type of the array stays the same, so you can't put `2.5` in a `Vector{Int}`.
 - Some things can't be edited, such as constants, ranges, and values inside structs and dictionaries.
+- Cells opened from a selection can be edited like the original, unless the table was sorted or filtered.
 
 Tables can also be sorted by clicking on a column header (Shift+click to sort by more than one), and
 filtered using the row below the headers. This only changes what you see, not the variable itself.

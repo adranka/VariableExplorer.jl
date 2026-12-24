@@ -1112,6 +1112,38 @@ class Tab {
     return { path: [...this.gridPath(), { [what]: pos }], title: `${this.title}[${at.join(', ')}]` };
   }
 
+  // The path and title of a tab with the rows `r0` to `r1`, counted from 0 as they are shown, and the
+  // columns `cols`, or all of them if that is `null`.
+  blockPath(r0, r1, cols, rowfirst, isTable) {
+    const d = this.desc;
+    const path = [...this.gridPath(), { rows: [r0 + 1, r1 + 1] }];
+    const step = path[path.length - 1];
+    const span = (a, b) => `${a}:${b}`;
+    if (cols && cols.length === d.ncols && cols.every((j, k) => j === k)) cols = null;
+    const inRow = cols && cols.every((j, k) => j === cols[0] + k);
+    if (!isTable) {
+      if (d.ndims === 1) return { path, title: `${this.title}[${span(rowfirst + r0, rowfirst + r1)}]` };
+      if (cols) step.cols = cols.map((j) => j + 1);
+      const { r, c } = this.slice || { r: 0, c: 1 };
+      const at = (this.slice ? this.slice.pos : [0, 0]).map((p, k) => p + d.firsts[k] - 1);
+      at[r] = span(rowfirst + r0, rowfirst + r1);
+      at[c] = !cols ? ':' : inRow ? span(d.colfirst + cols[0], d.colfirst + cols[cols.length - 1]) : `[${cols.map((j) => d.colfirst + j).join(', ')}]`;
+      const title = `${this.title}[${at.join(', ')}]`;
+      return { path, title: r > c ? `permutedims(${title})` : title };
+    }
+    // Names, so that it still has the same columns after the table gains one.
+    const names = (cols || []).map((j) => d.columns[j].name);
+    if (cols) step.cols = names;
+    if (this.view) {
+      step.sort = this.view.sort.map((s) => ({ ...s, col: d.columns[s.col].name }));
+      step.filter = this.view.filter.map((f) => ({ ...f, col: d.columns[f.col].name }));
+    }
+    // Not all tables can be indexed, and rows that are sorted or filtered have other numbers.
+    const how = this.view ? [this.view.sort.length && 'sorted', this.view.filter.length && 'filtered'].filter(Boolean).join(', ') : '';
+    const rows = r0 === r1 ? `row ${r0 + 1}` : `rows ${r0 + 1}–${r1 + 1}`;
+    return { path, title: `${this.title} ${rows}${how && ` (${how})`}${cols ? ` of ${names.join(', ')}` : ''}` };
+  }
+
   // A grid cell was edited. Julia sets it in place and sends back the stored value.
   async editCell(e, colIndex, rowfirst, isTable) {
     const col = colIndex.get(e.column.getColId());
@@ -1314,13 +1346,13 @@ class Tab {
     const host = el('div', { class: 'grid' });
     const selection = this.selection = new CellSelection(host, () => copySelection());
     for (const def of columnDefs) def.cellClassRules = { selected: (p) => selection.isBlock() && selection.has(p.rowIndex, def.colId) };
+    // The columns of the selected block as they are ordered here, or `null` for all: whole rows of a
+    // wide matrix have more columns than this page of them.
+    const selectedColumns = () => (!selection.range.whole || ncols <= pageSize ? [...selection.box.cols].map((id) => colIndex.get(id)) : null);
     // The selected block, for Julia to copy: it may hold rows that aren't loaded here.
     const copySelection = () => {
-      const { r0, r1, cols } = selection.box;
-      const range = { r0, r1: r1 + 1 };
-      // Whole rows of a wide matrix have more columns than this page of them.
-      if (!selection.range.whole || ncols <= pageSize) range.cols = [...cols].map((id) => colIndex.get(id));
-      copyValue({ ...this.target(), range });
+      const { r0, r1 } = selection.box, cols = selectedColumns();
+      copyValue({ ...this.target(), range: { r0, r1: r1 + 1, ...(cols && { cols }) } });
     };
     const selectionSize = () => {
       const { r0, r1, cols } = selection.box;
@@ -1387,6 +1419,7 @@ class Tab {
         const open = inColumn ? this.cellPath(e, colIndex, rowfirst, isTable) : null;
         showMenu(e.event, [
           ...(pivot ? [{ label: 'Show the rows behind it', hint: 'Double-click', action: () => showRows(e) }] : []),
+          ...(selection.isBlock() && !pivot ? openItem(`Open ${selectionSize()} selection in new tab`, this.blockPath(selection.box.r0, selection.box.r1, selectedColumns(), rowfirst, isTable)) : []),
           ...openItem('Open cell in new tab', open),
           ...openItem('Open row in new tab', this.linePath('row', e, colIndex, rowfirst, isTable)),
           ...openItem('Open column in new tab', this.linePath('col', e, colIndex, rowfirst, isTable)),

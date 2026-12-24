@@ -36,6 +36,9 @@ end
 # an array with keys, or of its stored values, is read-only too: its grid can be edited.
 _columnar(@nospecialize(x)) = !(x isa Union{AbstractVector,PivotOutput,DerivedTable}) && (x isa NamedTuple || Tables.columnaccess(x))
 
+# The rows of a sorted or filtered block can be others after an edit.
+_columnar(b::TableBlock) = b.rows isa AbstractUnitRange && _columnar(b.table)
+
 # The window can't show bytes that aren't valid text, so saving would replace them.
 _lossytext(@nospecialize(x)) = x isa AbstractString && !isvalid(x)
 

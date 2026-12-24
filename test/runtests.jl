@@ -957,6 +957,53 @@ end
     @test big["shares"] == fill(fill(1, 100), 3)
 end
 
+@testset "opening a block of cells" begin
+    block(x, rows, cols = nothing; more...) = VE.block_step(x, merge(Dict{String,Any}("rows" => rows, "cols" => cols), Dict{String,Any}(string(k) => v for (k, v) in more)))
+    M = [10i + j for i in 1:4, j in 1:5]
+    @test block(M, [2, 3], [2, 3]) == M[2:3, 2:3] && block(M, [2, 3], [4, 1]) == M[2:3, [4, 1]] && block(M, [4, 9]) == M[4:4, :]
+    @test block([1, 2, 3], [2, 3]) == [2, 3] && collect(block(OffsetArray(M, -3, 7), [2, 3], [1, 2])) == M[2:3, 1:2]
+    @test VE.grid_slice(block(JLArray(M), [2, 3], [2, 3]), 0, 9, 0, 9) == [[22, 23], [32, 33]]
+    @test_throws VE.EntryGone block(M, [5, 6])
+    @test_throws VE.EntryGone block(M, [1, 2], [6])
+    @test_throws VE.EntryGone block((1, 2), [1, 1])
+
+    t = (a = [3, 1, 2, 5], b = ["x", "y", "z", "w"], c = JLArray([1, 2, 3, 4]))
+    cells(b) = VE.table_slice(VE.tablecolumns(b), 0, 9, 0, 9)
+    asc = [Dict("col" => "a", "desc" => false)]
+    under_5 = [Dict("col" => "a", "model" => Dict("filterType" => "number", "type" => "lessThan", "filter" => 5))]
+    @test cells(block(t, [2, 3], ["c", "a"])) == [[2, 1], [3, 2]] && cells(block(ColTable(t), [4, 4])) == [[5, "w", 4]]
+    @test cells(block(t, [2, 9]; sort = asc, filter = under_5)) == [[2, "z", 3], [3, "x", 1]]
+    @test_throws VE.EntryGone block(t, [1, 2], ["gone"])
+    @test_throws VE.EntryGone block(t, [1, 2]; sort = [Dict("col" => "gone")])
+    rows = [(a = 1, b = "x"), (a = 2, b = "y")]
+    @test cells(block(rows, [2, 2])) == [[2, "y"]]
+    b = block(ColTable(t), [1, 2], ["a"])
+    @test VE.describe(b)["kind"] == "table" && VE.typestring(b) == VE.typestring(ColTable(t)) && VE.sizestring(b) == "2×1"
+    @test eval(Meta.parse(juliacode(block(t, [1, 2], ["a", "b"])))) == (a = [3, 1], b = ["x", "y"]) && juliacode(block(rows, [2, 2])) == "(a = [2], b = [\"y\"])"
+
+    m = Module(:BlockTest)
+    Core.eval(m, :(M = $M; t = $t; rows = $rows; A = $(sparse([1, 3], [2, 2], [1.5, 2.5]))))
+    srv, ask, edit = asker(m)
+    path(steps...) = "path" => Any[steps...]
+    here = path(Dict("rows" => [2, 3], "cols" => ["a"]))
+    version(name) = "version" => VE.version_of(srv.tracker, name)
+    @test ask("describe", "t", here)["editable"] && ask("slice", "t", here)["rows"] == [[1], [2]]
+    ask("set_cell", "t", here, "row" => 2, "col" => 0, "old" => 2, "value" => "7", version("t"))
+    @test t.a == [3, 1, 7, 5]                               # shares memory with the table
+    @test ask("undo", "t", here)["undo"] == 0 && t.a == [3, 1, 2, 5]
+    ask("set_cell", "M", path(Dict("rows" => [2, 3], "cols" => [2, 3])), "row" => 1, "col" => 1, "old" => 23, "value" => "0", version("M"))
+    @test M[2, 3] == 0
+    # Rows of a sorted table can move after an edit, and those of a vector of rows are copies.
+    sorted = Dict("rows" => [1, 2], "sort" => asc)
+    @test !ask("describe", "t", path(sorted))["editable"] && !ask("describe", "rows", path(Dict("rows" => [1, 1])))["editable"]
+    @test !ask("describe", "t", path(sorted, Dict("col" => "a")))["editable"] && ask("describe", "t", here[1] => [here[2]; Dict("col" => "a")])["editable"]
+    @test ask("slice", "t", path(sorted), "sort" => [Dict("col" => 0, "desc" => true)])["index"] == [2, 1]
+    # A block of a block, of a slice, and of stored values.
+    @test ask("slice", "t", path(sorted, Dict("rows" => [2, 2], "cols" => ["b"])))["rows"] == [["z"]]
+    stored = ask("describe", "A", path(Dict("v" => "table"), Dict("rows" => [2, 2])))
+    @test stored["nrows"] == 1 && startswith(stored["type"], "SparseMatrixCSC") && !stored["editable"] && !haskey(stored, "tableview")
+end
+
 @testset "sections" begin
     m = Module(:SectionTest)
     A = sparse([1, 3], [2, 2], [1.5, 2.5], 100, 200)

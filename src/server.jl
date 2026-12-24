@@ -316,7 +316,7 @@ function _target(srv::ExplorerServer, msg)
 end
 
 _resolve(srv::ExplorerServer, @nospecialize(root), path) =
-    resolve_path(root, path; pivot = (x, step) -> _pivot(srv, x, step), section = (x, name) -> _section(srv, x, name))
+    resolve_path(root, path; pivot = (x, step) -> _pivot(srv, x, step), section = (x, name) -> _section(srv, x, name), block = (x, step) -> _block(srv, x, step))
 
 "The value that `make` returns, cached under `key` until the next command. `x`, whose `objectid` is in the key, is kept with it."
 function _cached(make, srv::ExplorerServer, key::String, @nospecialize(x))
@@ -330,9 +330,13 @@ end
 _sections(srv::ExplorerServer, @nospecialize(x)) = _cached(() -> section_list(x), srv, "sections|$(objectid(x))", x)
 _section(srv::ExplorerServer, @nospecialize(x), name) = _cached(() -> find_section(_sections(srv, x), name), srv, "section|$(objectid(x))|$name", x)
 
+# The rows of a block of a sorted table are found by sorting it, which is slow to do for each request.
+_block(srv::ExplorerServer, @nospecialize(x), step) =
+    viewkind(x) === :table ? _cached(() -> block_step(x, step), srv, "block|$(objectid(x))|$(JSON.json(step))", x) : block_step(x, step)
+
 "Add to `d`, the description of `x` at `path`, the sections to switch between."
 function _add_sections!(d, srv::ExplorerServer, name, path, @nospecialize(x))
-    x isa Union{PivotOutput,DerivedTable} && section_parent(path) === nothing && return d
+    x isa Union{PivotOutput,DerivedTable,TableBlock} && section_parent(path) === nothing && return d
     k = section_parent(path)
     whole = k === nothing ? (x isa Picture ? x.value : x) : _resolve(srv, something(lookup(srv.tracker, name)), path[1:k])
     list = try

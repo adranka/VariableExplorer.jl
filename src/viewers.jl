@@ -439,7 +439,7 @@ end
 # matrix cut from an array with more dimensions, see `array_slice`) or
 # `{"t": [i, j]}` (the cell of a table at row i, in its original order, and column j),
 # all counted from 1. `{"row": i}` and `{"col": j}` are a row and a column of a matrix, or of a table,
-# where `j` is the name of the column. `{"p": layout}` is a pivot table of a table, and `{"d": …}` the rows
+# where `j` is the name of the column. `{"rows": [i, j], "cols": …}` is a block of cells of either (see `block_step`). `{"p": layout}` is a pivot table of a table, and `{"d": …}` the rows
 # behind one of its cells (see `pivot_step`). `{"v": "table"}` is an array with names or keys
 # as a table (see `ArrayTable`), or the picture of a plot or image (see `Picture`). `{"section": name}` is a
 # section of a value (see `sections`). Positions, not indices, so offset arrays work too.
@@ -535,10 +535,10 @@ end
 _matrix(@nospecialize(x)) = x isa AbstractMatrix ? x : throw(EntryGone())
 
 """
-Follow `path` from `x` to the value it names. `pivot` makes pivot tables and `section`
-the sections of a value, or they find them in a cache.
+Follow `path` from `x` to the value it names. `pivot` makes pivot tables, `section` the
+sections of a value and `block` blocks of cells, or they find them in a cache.
 """
-function resolve_path(@nospecialize(x), path; pivot = pivot_step, section = (x, name) -> find_section(section_list(x), name))
+function resolve_path(@nospecialize(x), path; pivot = pivot_step, section = (x, name) -> find_section(section_list(x), name), block = block_step)
     for (k, step) in enumerate(path)
         x = finitepart(showas(x))
         if haskey(step, "f")
@@ -566,6 +566,8 @@ function resolve_path(@nospecialize(x), path; pivot = pivot_step, section = (x, 
                 col = Tables.getcolumn(cols, collect(Tables.columnnames(cols))[j])
                 x = _element_at(col, firstindex(col) + i - 1)
             end
+        elseif haskey(step, "rows")
+            x = block(x, step)
         elseif haskey(step, "row")
             x = _row(x, Int(step["row"]))
         elseif haskey(step, "col")
