@@ -129,18 +129,45 @@ end
 """
 The type, size, preview and viewer of a value, as the variable list and trees show them.
 If a method for its type throws, the usual one is called, and if that does too it gets a placeholder,
-so that it can't take the others down.
+so that it can't take the others down. What was slow before is left out (see slow.jl).
+
+`partial` gets what is known before the preview, in case that never ends.
 """
-function listinfo(@nospecialize(x))
+function listinfo(@nospecialize(x); partial::Ref{Any} = Ref{Any}(nothing))
+    level = slowlevel(x)
+    level >= 2 && return _typeinfo(x)
+    basic = @timed _basicinfo(x)
+    shown, info = basic.value
+    partial[] = info
+    if level == 1
+        _owntime(basic) > SLOW_PREVIEW && mark_slow!(x, 2)
+        return copy(info)
+    end
+    text = @timed _attempt(_preview, shown, "<error showing value>")
+    slowest = max(_owntime(basic), _owntime(text))
+    if slowest > SLOW_PREVIEW
+        mark_slow!(x, _owntime(basic) > SLOW_PREVIEW ? 2 : 1, slowest > VERY_SLOW_PREVIEW)
+    else
+        _mark_fast!(x)
+    end
+    return merge(info, Dict{String,Any}("preview" => text.value))
+end
+
+"What the list shows of a value of which even the size takes long to find out."
+_typeinfo(@nospecialize(x)) = Dict{String,Any}("type" => _attempt(typestring, x, "?"), "size" => "",
+    "preview" => SLOW_TEXT, "kind" => "text", "tabular" => false)
+
+"The value that is shown for `x`, and what the list shows of it, except for the preview."
+function _basicinfo(@nospecialize(x))
     x = try
         _showas(x)
     catch
         x
     end
-    return Dict{String,Any}(
+    return x, Dict{String,Any}(
         "type" => _attempt(typestring, x, "?"),
         "size" => _attempt(_sizestring, x, ""),
-        "preview" => _attempt(_preview, x, "<error showing value>"),
+        "preview" => SLOW_TEXT,
         "kind" => _attempt(v -> string(_viewkind(v)), x, "text"),
         "tabular" => _attempt(v -> string(istabular(v)), x, "false") == "true",
     )

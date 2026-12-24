@@ -23,6 +23,7 @@ using Unitful: Unitful, @u_str
 using InfiniteArrays: InfiniteArrays, ∞
 using OffsetArrays: OffsetArray
 import REPL
+import Sockets
 using AxisKeys: KeyedArray, NamedDimsArray, axiskeys, dimnames
 import BenchmarkTools
 import Distributions
@@ -542,7 +543,7 @@ end
     # The columns of a vector of rows are copies, so an edit of one would be lost.
     m = Module(:LineTest)
     Core.eval(m, :(rows = $rows; t = $t; M = $M))
-    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
     VE.scan!(srv.tracker; full = true)
     ask(type, name, path; more...) = VE.handle_message(srv, JSON.json(Dict("type" => type, "name" => name, "path" => path, (string(k) => v for (k, v) in more)...)))
     iseditable(name, step) = ask("describe", name, [step])["data"]["editable"]
@@ -915,7 +916,7 @@ end
     # What the window asks for.
     m = Module(:KeysTest)
     Core.eval(m, :(A = $both))
-    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
     VE.scan!(srv.tracker)
     ask(type, path, more...) = VE.dispatch(srv, type, Dict{String,Any}("name" => "A", "path" => path, more...))
     page = ("r0" => 0, "r1" => 100, "c0" => 0, "c1" => 100)
@@ -931,7 +932,7 @@ end
 
 # Send messages about the variables of `m`, as the window does.
 function asker(m)
-    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
     VE.scan!(srv.tracker)
     page = ("r0" => 0, "r1" => 100, "c0" => 0, "c1" => 100)
     ask(type, name, more...) = VE.dispatch(srv, type, Dict{String,Any}("name" => name, (type == "slice" ? page : ())..., more...))
@@ -2511,7 +2512,7 @@ end
     busy = Ref(false)
     current = Ref{Any}(nothing)
     stop() = current[] = VE.DebugSession("f at a.jl:1", inner, (n, v) -> n !== :inherited, () -> !busy[])
-    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(main; isidle = () -> !busy[]), VE.HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(main; isidle = () -> !busy[]), VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
     VE.scan!(srv.tracker)
     ask(type, name, more...) = VE.handle_message(srv, JSON.json(Dict{String,Any}("type" => type, "name" => name, more...)))
     here = "scope" => "locals"
@@ -2615,7 +2616,7 @@ end
         # The task that handles a message has the session among what it captured.
         wait(@async (dispatcher; VE.attach_vscode!()))
         @test VE.VSCODE[].session === session
-        srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(main), VE.HTTP.WebSockets.WebSocket[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+        srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(main), VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
         previews() = Dict(v["name"] => v["preview"] for v in VE.snapshot(srv.locals.tracker))
         @test !VE.julia_idle() && !VE.sync_locals!(srv) && srv.locals === nothing     # it runs
         waiting()
@@ -3192,6 +3193,143 @@ end
             @test (file, filter(n -> !startswith(n, "Tables.") && !(last(split(n, '.')) in listed), names)) == (file, Set{String}())
         end
     end
+end
+
+# Calls a function each time it is shown.
+struct Shown
+    f::Any
+end
+Base.show(io::IO, x::Shown) = (x.f(); print(io, "shown"))
+# The same, for other types, as what is slow is remembered for a type.
+struct Sleepy
+    f::Any
+end
+Base.show(io::IO, x::Sleepy) = (x.f(); print(io, "awake"))
+struct Stuck
+    until::Base.Event
+end
+Base.show(io::IO, x::Stuck) = wait(x.until)
+
+@testset "values are read on the first thread, between commands" begin
+    m = Module(:MainThreadTest)
+    threads, idle = Int[], Ref(true)
+    Core.eval(m, :(a = $(Shown(() -> push!(threads, Threads.threadid()))); b = 1; v = [1, 2]))
+    t = VE.Tracker(m; isidle = () -> idle[])
+    srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    ask(type, name, more...) = VE.handle_message(srv, JSON.json(Dict("type" => type, "name" => name, more...)))
+    @test !fetch(Threads.@spawn VE.scan!(t)).interrupted
+    @test fetch(Threads.@spawn ask("describe", "a"))["ok"] && !isempty(threads) && all(==(1), threads)
+
+    # A command that starts during a scan ends it. What was read before is reported.
+    Core.eval(m, :(a = $(Shown(() -> idle[] = false)); b = 2))
+    changes = []
+    t.onchange = (args...) -> push!(changes, args)
+    r = VE.scan!(t; full = true, command = true)
+    @test r.interrupted && [c["name"] for c in r.changed] == ["a"] && t.commands == 0 && !last(only(changes))
+    @test VE.scan!(t; full = true).interrupted && t.vars[:b].info["preview"] == "1"
+    Core.eval(m, :(a = 1))
+    idle[] = true
+    r = VE.scan!(t; full = true, command = true)
+    @test !r.interrupted && t.vars[:b].info["preview"] == "2" && t.commands == 1
+
+    # Nor is a value changed if one starts between the request and the edit.
+    calls = Ref(0)
+    t.isidle = () -> (calls[] += 1) < 3             # when it arrives, and when its job starts
+    r = ask("set_cell", "v", "row" => 1, "col" => 0, "old" => 1, "value" => "5", "version" => VE.version_of(t, "v"))
+    @test !r["ok"] && r["busy"] && m.v == [1, 2] && isempty(srv.undo)
+
+    # A job that couldn't start doesn't run later.
+    ran = Ref(false)
+    @test_throws VE.Busy VE.on_main_thread(() -> ran[] = true; isidle = () -> false)
+    @test !ran[]
+    @test VE.on_main_thread(() -> VE.on_main_thread(() -> 1, 0.01)) == 1
+    @test_throws DivideError VE.on_main_thread(() -> div(1, 0))
+end
+
+@testset "slow previews" begin
+    VE.forget_slow!()
+    m = Module(:SlowTest)
+    never = Base.Event()
+    calls = Ref(0)
+    slow = Sleepy(() -> (calls[] += 1; sleep(1.2)))
+    Core.eval(m, :(a = $slow; any = Any[$slow]; other = Any[1]; stuck = $(Stuck(never)); z = 1))
+    t = VE.Tracker(m; isidle = () -> true)
+    srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    preview(name) = t.vars[name].info["preview"]
+    try
+        # One that never ends doesn't keep the others from the list.
+        VE.scan!(t; full = true)
+        @test preview(:stuck) == VE.SLOW_TEXT && preview(:z) == "1" && preview(:a) == "awake"
+        calls[] = 0
+        @test (@elapsed VE.scan!(t; full = true)) < 1 && calls[] == 0
+        @test preview(:a) == VE.SLOW_TEXT && occursin("Sleepy", t.vars[:a].info["type"])
+        # A slow element says nothing of another collection of the same type.
+        @test preview(:any) == VE.SLOW_TEXT && preview(:other) == "Any[1]"
+        # The value loads when it is opened.
+        r = VE.handle_message(srv, JSON.json(Dict("type" => "describe", "name" => "a")))
+        @test r["ok"] && occursin("awake", r["data"]["text"]) && calls[] > 0
+        # A new method gets another chance.
+        @eval Base.show(io::IO, ::Sleepy) = print(io, "quick")
+        VE.scan!(t; full = true)
+        @test preview(:a) == "quick"
+    finally
+        notify(never)
+        VE.forget_slow!()
+    end
+
+    # Only a long time counts at once.
+    VE.mark_slow!(slow, 1, false)
+    @test VE.slowlevel(slow) == 0
+    VE.mark_slow!(slow, 1, false)
+    @test VE.slowlevel(slow) == 1
+    VE._mark_fast!(slow)
+    @test VE.slowlevel(slow) == 0
+end
+
+@testset "a window that stops reading" begin
+    m = Module(:StalledTest)
+    Core.eval(m, :(v = 1))
+    srv = VE.start_server(VE.Tracker(m; isidle = () -> true))
+    address = "127.0.0.1:$(srv.port)"
+    until(f) = timedwait(f, 30; pollint = 0.01) === :ok
+    # It connects, and never reads.
+    function stall()
+        n = length(srv.clients)
+        socket = Sockets.connect("127.0.0.1", srv.port)
+        write(socket, "GET /ws?token=$(srv.token) HTTP/1.1\r\nHost: $address\r\nOrigin: http://$address\r\nUpgrade: websocket\r\n",
+            "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+        @test until(() -> length(srv.clients) == n + 1)
+        return socket
+    end
+    socket = stall()
+    stopped = false
+    try
+        HTTP.WebSockets.open("ws://$address/ws?token=$(srv.token)"; headers = ["Origin" => "http://$address"]) do ws
+            HTTP.WebSockets.receive(ws)
+            # More than the system keeps for a connection, so that sending has to wait.
+            text = "x"^10_000_000
+            took = @elapsed for i in 1:20
+                VE.broadcast_message(srv, Dict("type" => "test", "text" => text))
+                @test sizeof(HTTP.WebSockets.receive(ws)) > sizeof(text)
+            end
+            @test took < 20
+            # The stalled one fell behind, and only that is disconnected.
+            @test until(() -> length(srv.clients) == 1)
+            close(socket)
+            socket = stall()
+            VE.broadcast_message(srv, Dict("type" => "test", "text" => text))
+            HTTP.WebSockets.receive(ws)
+            # Stopping waits neither for that one, nor for an answer from the other.
+            @test (@elapsed VE.stop_server(srv)) < 3
+            stopped = true
+        end
+    catch err
+        stopped && err isa HTTP.WebSockets.WebSocketError || rethrow()
+    finally
+        close(socket)
+        VE.stop_server(srv)
+    end
+    @test until(() -> isempty(srv.clients))
 end
 
 @testset "server" begin

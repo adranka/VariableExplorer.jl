@@ -170,6 +170,8 @@ One should be able to run the variable explorer when debugging - either through 
 - Also when opened in Pluto, variables are read-only as Pluto won't be able to track those variables.
 - Makie figures don't remember their backend. If you load one from a file, you may need to load a backend yourself, such as `using CairoMakie`.
 - Values aren't read while a command is running, even with two interactive threads. Anything that isn't loaded yet will show up once it's done.
+- If a type takes long to show, its preview is left out of the list. The value still loads when you open it.
+- With two interactive threads, the REPL still waits while a value is being read (e.g. when exporting a large table).
 - If a background task changes something _inside_ a variable (e.g. `v[1] = 99`), it will only show up after the next REPL command.
 - Changing `poll_interval` while the explorer is running does nothing. Call `close_variable_explorer()` first.
 - For very large data, summaries of more than 10 million rows are estimated, and more than 5 million cells can't be copied (export them instead).

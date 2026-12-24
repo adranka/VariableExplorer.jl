@@ -41,8 +41,14 @@ Some rules the code has to follow:
 - **Don't read values while a command is running.** The command could be changing them at the same
   time. A request waits for up to 0.25 seconds, and is then refused as `busy`. The window asks again
   when the command is done.
-- **Plots are drawn on Julia's first thread.** GR and OpenGL aren't thread-safe. The REPL runs its
-  commands there too, so the two never overlap (see `src/pictures.jl`).
+- **Only touch values on Julia's first thread.** The REPL runs its commands there too, so the two
+  don't overlap, and code that isn't thread-safe (GR, OpenGL, Python...) works. `on_main_thread` in
+  `src/mainthread.jl` does this, and checks that no command is running right before it starts. A scan
+  reads each variable separately, and stops if a command has started in between.
+- **Don't let a slow value hold up the REPL.** It has to wait while the first thread reads something.
+  So if a type's preview is slow, the list leaves it out from then on (see `src/slow.jl`). One that
+  takes over 2 seconds is left behind. Julia can't stop a `show` method that never yields though, so
+  that still blocks the REPL.
 - **Don't start tasks from the hook.** It runs in the REPL's task, and starting one there changes the
   random numbers of the tasks that the user starts.
 - **Keep the tracker's tasks off Julia's first thread.** Ctrl+C interrupts what that thread ran last,
@@ -59,6 +65,9 @@ it in two ways:
   gets a reply with the same `id`. Julia also uses it to send updates.
 - **Regular HTTP requests** - For copying, exporting, saving and loading. These can be large, so they're
   streamed instead of being put in a single message.
+
+Every window has its own queue of messages and a task that sends them, so that one that stops reading
+doesn't hold up the others. If too much is waiting for it, it gets disconnected.
 
 Results that are slow to compute, such as a sorted table or a pivot table, are cached until something
 changes.

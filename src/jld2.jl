@@ -298,8 +298,7 @@ function serve_save(srv::ExplorerServer, stream, query)
     local reply
     try
         scoped = _scoped(srv, query)
-        _require_idle(scoped)
-        reply = save_variables(srv, scoped, get(query, "name", nothing))
+        reply = with_values(() -> save_variables(srv, scoped, get(query, "name", nothing)), scoped; timeout = Inf)
     catch err
         return _respond_error(stream, err)
     end
@@ -376,8 +375,8 @@ function serve_load(srv::ExplorerServer, stream, query)
         reply = mktempdir(; prefix = "VariableExplorer_") do dir
             file = joinpath(dir, "upload.jld2")
             open(io -> _copy(stream, io), file, "w")
-            _require_idle(srv)
-            load_variables!(srv, file; replace = get(query, "replace", "") == "1", keep = true)
+            # Also as packages that this loads may set themselves up for the thread they load on.
+            with_values(() -> load_variables!(srv, file; replace = get(query, "replace", "") == "1", keep = true), srv; timeout = Inf)
         end
         haskey(reply, "existing") && (status = 409)
     catch err
@@ -451,8 +450,7 @@ function serve_fix(srv::ExplorerServer, stream, query)
     local reply
     try
         srv.readonly && throw(EditError("the explorer is read-only"))
-        _require_idle(srv)
-        reply = fix_variables!(srv)
+        reply = with_values(() -> fix_variables!(srv), srv; timeout = Inf)
     catch err
         return _respond_error(stream, err)
     end

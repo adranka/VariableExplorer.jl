@@ -27,10 +27,12 @@ public viewkind, preview, sizestring, showvariable, showcode, showas, sections
 public plainvalue, choices, columnunit, axislabels, storedentries
 public isremote, isondisk, hostread, canstore, remotestore!
 
+include("mainthread.jl")
 include("indices.jl")
 include("remote.jl")
 include("viewers.jl")
 include("fallback.jl")
+include("slow.jl")
 include("elements.jl")
 include("tableview.jl")
 include("summary.jl")
@@ -157,6 +159,7 @@ function _start_explorer(mod::Module, poll_interval::Real, readonly::Bool = fals
 end
 
 function _start_explorer(mod, poll_interval, readonly, log, tracker::Tracker; port::Integer = 0)
+    forget_slow!()
     server = start_server(tracker; port, readonly)
     tracker.onchange = (a, c, r, cmd) -> on_tracker_change(server, a, c, r, cmd)
     tracker.isactive = () -> hasclients(server)

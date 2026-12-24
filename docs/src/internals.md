@@ -45,8 +45,8 @@ The tests run a real `LineEditREPL` that reads from a stream, on the versions of
 
 | Where | Relies on | If it changes | Tested |
 |:--|:--|:--|:--|
-| `on_main_thread` in `src/pictures.jl` | The C function `jl_set_task_tid` and the field `sticky` of a `Task`, to run a task on the first thread | Plots show an error, or are drawn on another thread, which can crash GR and OpenGL | yes |
-| `_spawn_loop` in `src/tracker.jl` | The same, and `Threads.threadpooltids`, to keep a task on another interactive thread than the first, if there is one | The explorer doesn't start, or Ctrl+C can stop its tasks instead of a command | in part |
+| `on_main_thread` in `src/mainthread.jl` | The C function `jl_set_task_tid` and the field `sticky` of a `Task`, to run a task on the first thread | No value can be shown, or values are read on another thread than the REPL's, which can crash GR, OpenGL and other code that isn't thread-safe | yes |
+| `spawn_aside` in `src/tracker.jl` | The same, and `Threads.threadpooltids`, to keep a task on another interactive thread than the first, if there is one | The explorer doesn't start, or Ctrl+C can stop its tasks instead of a command | in part |
 | `attach_vscode!` in `src/vscode.jl` | The field `code` of a `Task`: its function | VS Code's debugger isn't found | yes |
 | `_waiting`, `current_session` in `ext/InfiltratorExt.jl` | The fields `queue` of a `Task` and `locked_by` of a `ReentrantLock` | Infiltrator's locals aren't shown | yes |
 
@@ -71,13 +71,13 @@ The tests run a real `LineEditREPL` that reads from a stream, on the versions of
 
 | Where | Relies on | If it changes | Tested |
 |:--|:--|:--|:--|
-| `_serve_value`, `_ChunkedWriter` in `src/server.jl` | The field `size` of an `IOBuffer`: the bytes written | Copying and exporting fail | yes |
+| `_data_reply`, `_ChunkedWriter` in `src/server.jl` | The field `size` of an `IOBuffer`: the bytes written | Copying and exporting fail | yes |
 | `_isloaded`, `_load_package` in `src/jld2.jl` | `Base.loaded_modules_array` and `Base.require` with a `PkgId` | Loading a JLD2 file fails, or doesn't load the packages it needs | yes |
 | `_indirect_package` in `src/jld2.jl` | `Base.project_file_manifest_path` and `Base.parsed_toml`, `Base.PkgId`, and the table `deps` of a manifest | The error is caught, and packages that are only dependencies of others aren't loaded with a JLD2 file | yes |
 | `src/log.jl` | `Base.CoreLogging`, which the standard library Logging exports the same names from: a logger's `handle_message`, `shouldlog` and `min_enabled_level`, and the levels `Debug`, `Info` and `Warn`. Tasks inherit the logger they are started with | Saving and loading JLD2 files fail, or the log of `debug = true` stays empty | yes |
 | `UNSAVEABLE` in `src/jld2.jl` | `Base.LibuvStream` (has a docstring) | The package doesn't load | yes |
 | `_current_variables` in `src/tracker.jl` | `Base.binding_module` | The list of a Pluto notebook fails to update | yes |
-| `check_disk` in `src/remote.jl`, `picture_info` in `src/pictures.jl`, `_serve_value` in `src/server.jl` | `Base.format_bytes` (has a docstring) | Messages that something is too big become other errors | in part |
+| `check_disk` in `src/remote.jl`, `picture_info` in `src/pictures.jl`, `_data_reply` in `src/server.jl` | `Base.format_bytes` (has a docstring) | Messages that something is too big become other errors | in part |
 
 ## Packages
 
@@ -149,6 +149,7 @@ shown.
 |:--|:--|:--|:--|
 | `handle_stream` in `src/server.jl` | The field `message` of a stream, as HTTP.jl's own examples use it | The page doesn't load | yes |
 | `handle_stream` in `src/server.jl` | `HTTP.URI` and `HTTP.queryparams` (have docstrings) | The page doesn't load | yes |
+| `disconnect!` in `src/server.jl` | That closing a WebSocket with the code 1006 neither sends anything nor waits for an answer | `close_variable_explorer()` takes 5 seconds for each window, or hangs if one has stopped reading | yes |
 
 ### Arrays
 

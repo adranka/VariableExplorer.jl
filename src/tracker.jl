@@ -51,11 +51,28 @@ function fingerprint(@nospecialize(x))
     return (objectid(x), typeof(x), shape)
 end
 
-function _varinfo(name::Symbol, @nospecialize(x), version::Int)
-    info = listinfo(x)
-    info["name"] = String(name)
-    info["version"] = version
-    return info
+"""
+What the list shows of `x`, or `nothing` if a command has started. If working it out takes too
+long, the list goes on without the preview.
+"""
+function _scaninfo(t::Tracker, @nospecialize(x))
+    partial = Ref{Any}(nothing)
+    late = Threads.Atomic{Bool}(false)
+    try
+        return on_main_thread(PREVIEW_TIMEOUT; isidle = t.isidle) do
+            info = listinfo(x; partial)
+            # It wasn't slow after all, as when most of the time went into compiling.
+            late[] && slowlevel(x) == 0 && request_scan(t, :full)
+            info
+        end
+    catch err
+        err isa Busy && return nothing
+        err isa TookTooLong || rethrow()
+        info = partial[]
+        mark_slow!(x, info === nothing ? 2 : 1)
+        late[] = true
+        return info === nothing ? _typeinfo(x) : copy(info)
+    end
 end
 
 _sameinfo(a, b) = a["type"] == b["type"] && a["size"] == b["size"] && a["preview"] == b["preview"] && a["kind"] == b["kind"]
@@ -94,31 +111,51 @@ catch
     true
 end
 
+"How long to wait, in seconds, for the names, identities and sizes of all variables."
+const LISTING_TIMEOUT = 10.0
+
 """
     scan!(t::Tracker; full=false)
 
 Compare `t.mod` with what was seen last time and report the differences to
 `t.onchange`. A full scan also recomputes every preview, which catches in-place edits.
+
+Each variable is read in a job of its own on the first thread, so that a command doesn't have to wait
+for all of them. If one starts meanwhile, the scan ends there and `interrupted` is `true` in what
+this returns: the caller must then ask for another one.
 """
 function scan!(t::Tracker; full::Bool = false, command::Bool = false)
     @lock t.scanlock begin
-        current = current_variables(t.mod, t.shown)
         added = Dict{String,Any}[]
         changed = Dict{String,Any}[]
         removed = String[]
-        @lock t.lock begin
-            seen = Set{Symbol}()
-            for (n, v) in current
-                push!(seen, n)
-                fp = fingerprint(v)
-                entry = get(t.vars, n, nothing)
+        current = try
+            on_main_thread(LISTING_TIMEOUT; isidle = t.isidle) do
+                Any[(n, v, fingerprint(v)) for (n, v) in current_variables(t.mod, t.shown)]
+            end
+        catch err
+            err isa Union{Busy,TookTooLong} || rethrow()
+            err isa Busy || @debug "VariableExplorer: can't list the variables" exception = err
+            return (; added, changed, removed, interrupted = err isa Busy)
+        end
+        interrupted = false
+        for (n, v, fp) in current
+            entry = @lock t.lock get(t.vars, n, nothing)
+            entry === nothing || full || entry.fingerprint != fp || continue
+            info = _scaninfo(t, v)
+            if info === nothing
+                interrupted = true
+                break
+            end
+            info["name"] = String(n)
+            # `t.lock` isn't held while a value is read, as requests need it too.
+            @lock t.lock begin
                 if entry === nothing
-                    info = _varinfo(n, v, t.nextversion)
+                    info["version"] = t.nextversion
                     t.nextversion += 1
                     t.vars[n] = VarEntry(fp, info)
                     push!(added, info)
-                elseif full || entry.fingerprint != fp
-                    info = _varinfo(n, v, entry.info["version"])
+                else
                     if entry.fingerprint != fp || !_sameinfo(info, entry.info)
                         info["version"] = t.nextversion
                         t.nextversion += 1
@@ -128,6 +165,11 @@ function scan!(t::Tracker; full::Bool = false, command::Bool = false)
                     entry.fingerprint = fp
                 end
             end
+        end
+        # The scan that follows an interrupted one reports the command.
+        command &= !interrupted
+        seen = Set{Symbol}(n for (n, _, _) in current)
+        @lock t.lock begin
             for n in collect(keys(t.vars))
                 if !(n in seen)
                     delete!(t.vars, n)
@@ -143,7 +185,7 @@ function scan!(t::Tracker; full::Bool = false, command::Bool = false)
                 @debug "VariableExplorer: failed to send an update" exception = (err, catch_backtrace())
             end
         end
-        return (; added, changed, removed)
+        return (; added, changed, removed, interrupted)
     end
 end
 
@@ -287,6 +329,17 @@ function start!(t::Tracker; poll_interval::Real = 0.5)
     return t
 end
 
+"Run `f` in a task on another interactive thread than the first, if there is one (see `_spawn_loop`)."
+function spawn_aside(f)
+    others = filter(!=(1), Threads.threadpooltids(:interactive))
+    isempty(others) && return Threads.@spawn :interactive f()
+    task = Task(f)
+    task.sticky = true
+    ccall(:jl_set_task_tid, Cint, (Any, Cint), task, first(others) - 1)
+    schedule(task)
+    return task
+end
+
 """
 Run `loop(t)` in a task until the tracker stops. If it throws, another task takes over.
 
@@ -308,15 +361,7 @@ function _spawn_loop(loop, t::Tracker; delay::Real = 0)
             err isa InterruptException && rethrow()
         end
     end
-    others = filter(!=(1), Threads.threadpooltids(:interactive))
-    if isempty(others)
-        task = Threads.@spawn :interactive run()
-    else
-        task = Task(run)
-        task.sticky = true
-        ccall(:jl_set_task_tid, Cint, (Any, Cint), task, first(others) - 1)
-        schedule(task)
-    end
+    task = spawn_aside(run)
     @lock t.lock push!(filter!(!istaskdone, t.tasks), task)
     return task
 end
@@ -352,7 +397,8 @@ function _scanloop(t::Tracker)
         try
             # This loop runs in the world it started in, which can't see globals defined
             # later, so each scan runs in the latest world.
-            Base.invokelatest(scan!, t; full = kind !== :poll, command = kind === :command)
+            r = Base.invokelatest(scan!, t; full = kind !== :poll, command = kind === :command)
+            r.interrupted && kind !== :poll && request_scan(t, kind)
         catch err
             @debug "VariableExplorer: scan failed" exception = (err, catch_backtrace())
         end

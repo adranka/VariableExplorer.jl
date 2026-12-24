@@ -81,7 +81,8 @@ function sync_locals!(srv, kind::Symbol = :poll)
         if old !== nothing && old.session === s
             moved = s.revision != s.seen
             s.seen = s.revision
-            Base.invokelatest(scan!, old.tracker; full = kind !== :poll || moved || s.polled, command = kind === :command)
+            r = Base.invokelatest(scan!, old.tracker; full = kind !== :poll || moved || s.polled, command = kind === :command)
+            r.interrupted && request_scan(srv.tracker, :command)
             moved && broadcast_message(srv, locals_message(old))
             return moved
         end
@@ -91,7 +92,8 @@ function sync_locals!(srv, kind::Symbol = :poll)
         child = ExplorerServer(srv.http, srv.port, srv.token, tracker, srv.clients, srv.lock, Dict{String,Any}(), srv.readonly, CellEdit[])
         child.session = s
         s.seen = s.revision
-        Base.invokelatest(scan!, tracker; full = true)
+        r = Base.invokelatest(scan!, tracker; full = true)
+        r.interrupted && request_scan(srv.tracker, :command)
         tracker.onchange = (a, c, r, cmd) -> on_tracker_change(child, a, c, r, cmd)
         srv.locals = child
         broadcast_message(srv, locals_message(child))

@@ -55,6 +55,7 @@ function draw(@nospecialize(x); maxside::Real = Inf)
         step = max(1, ceil(Int, maximum(size(x)) / maxside))
         return encode_png(pixelbytes(hostcopy(x), step)), mime, step
     end
+    # GR, which draws for Plots.jl, and OpenGL, which draws for GLMakie.jl, aren't thread-safe.
     return on_main_thread(() -> _show_bytes(mime, x), PICTURE_TIMEOUT), mime, 1
 end
 
@@ -65,22 +66,6 @@ function _show_bytes(mime, @nospecialize(x))
     io = IOBuffer()
     DRAW_HOOK[](() -> show(io, mime, x))
     return take!(io)
-end
-
-"""
-Run `f` on Julia's first thread and return its result. GR, which draws for Plots.jl, and OpenGL,
-which draws for GLMakie.jl, aren't thread-safe. The REPL runs its commands on that thread, so
-`f` doesn't run at the same time as one.
-"""
-function on_main_thread(f, timeout::Real)
-    task = Task(() -> Base.invokelatest(f))
-    task.sticky = true
-    ccall(:jl_set_task_tid, Cint, (Any, Cint), task, 0)
-    schedule(task)
-    timedwait(() -> istaskdone(task), timeout; pollint = 0.005) === :ok ||
-        error("drawing took longer than $(round(Int, timeout)) seconds")
-    istaskfailed(task) && throw(task.exception)
-    return task.result
 end
 
 # ---------------------------------------------------------------------------
