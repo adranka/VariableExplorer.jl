@@ -129,7 +129,7 @@ A few things to be aware of:
 | Regressions (GLM.jl, MixedModels.jl, FixedEffectModels.jl and others that use StatsAPI.jl) | Tables of the coefficients, the fit and the residuals |
 | Graphs (Graphs.jl) | Tables of the edges and vertices, or the adjacency matrix |
 | Distributions (Distributions.jl) | A plot of the density, or tables of statistics and quantiles |
-| Benchmarks (BenchmarkTools.jl) | Tables of the statistics and samples |
+| Benchmarks (BenchmarkTools.jl) | Tables of the statistics and samples, and a plot of the distribution of the times |
 | Optimization models (JuMP.jl) | Tables of the solution, variables and constraints |
 | Queues, stacks, linked lists and heaps (DataStructures.jl) | A list of what is inside, in the order it would be taken out |
 | Counters and sorted multi-dictionaries (DataStructures.jl) | A table of the keys and their counts or values |

@@ -1357,11 +1357,16 @@ end
 @testset "benchmarks" begin
     trial(times) = BenchmarkTools.Trial(BenchmarkTools.Parameters(; evals = 3), times, zero(times), 2048, 4)
     t = trial([2000.0, 1000.0, 3000.0])
-    @test sectionnames(t) == ["Statistics", "Samples"] && VE.sizestring(t) == "3 samples"
+    @test sectionnames(t) == ["Statistics", "Distribution", "Samples"] && VE.sizestring(t) == "3 samples"
     s = Dict(sectionrows(t, "Statistics"))
     @test s["Minimum time"] == "1.000 μs" && s["Memory"] == "2.00 KiB" && s["Allocations"] == "4" && s["Evaluations per sample"] == "3"
     @test sectionrows(t, "Samples") == [[2000, 0], [1000, 0], [3000, 0]]
     @test isempty(sectionnames(trial(Float64[]))) && Dict(sectionrows(trial([5.0]), "Statistics"))["Standard deviation"] == ""
+    # The histogram has a bar for each bin with samples, and leaves out the slowest if they are far off.
+    svg(t) = String(first(VE.draw(sectionvalue(t, "Distribution").value)))
+    @test count("Z", svg(t)) == 3 && occursin(">Time (μs)<", svg(t)) && occursin("Median 2.000 μs", svg(t))
+    @test occursin("Time (ms), without a sample of 1.000 s", svg(trial([1e6 .+ (1:99) .* 1e3; 1e9])))
+    @test all(times -> !occursin(r"NaN|Inf", svg(trial(times))), ([5.0], [5.0, 5.0], [1.0, 2e9]))
     g = BenchmarkTools.BenchmarkGroup()
     @test isempty(sectionnames(g))
     g["sum"]["b"], g["sum"]["a"], g["c"] = t, trial([5.0]), BenchmarkTools.@benchmarkable(1 + 1)
