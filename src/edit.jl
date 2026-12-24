@@ -26,7 +26,7 @@ function editable(mod::Module, name::AbstractString, path, @nospecialize(x))
     kind === :grid && return !((x isa FinitePart ? x.array : x) isa AbstractRange) && (!isremote(x) || canstore(x))
     kind === :table && return _columnar(x)
     if kind === :text
-        return isempty(path) && (x isa SCALAR_TYPES || _istextual(x)) && !_lossytext(x) && !isconst(mod, Symbol(name))
+        return isempty(path) && (x isa SCALAR_TYPES || _istextual(x)) && !_lossytext(x) && !_toolong(x, MAX_TEXT_DIGITS) && !isconst(mod, Symbol(name))
     end
     return false
 end

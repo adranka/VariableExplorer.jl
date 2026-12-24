@@ -8,6 +8,8 @@ const MAX_PREVIEW_CHARS = 120
 const MAX_TEXT_CHARS = 5_000_000
 const MAX_CELL_CHARS = 500
 const MAX_TREE_CHILDREN = 1000   # entries on one page of a tree
+const MAX_DIGITS = 10_000         # of a `BigInt` or `BigFloat` in the list, a cell or inside another value
+const MAX_TEXT_DIGITS = 100_000   # of one in its own tab
 const MAX_INLINE_ARRAY = 12
 const MAX_INLINE_TUPLE = 32
 
@@ -210,6 +212,43 @@ function Base.unsafe_write(io::_LimitedIO, p::Ptr{UInt8}, n::UInt)
 end
 Base.write(io::_LimitedIO, b::UInt8) = write(io, Ref(b))
 
+# Converting a number with millions of digits to text takes seconds, so say only how long it is.
+Base.show(io::IOContext{_LimitedIO}, x::BigInt) = print(io, _numbertext(x, get(io, :maxdigits, MAX_DIGITS)))
+# The compact form is rounded to a few digits, so it is fast.
+Base.show(io::IOContext{_LimitedIO}, x::BigFloat) = get(io, :compact, false)::Bool ?
+    invoke(show, Tuple{IO,BigFloat}, io, x) : print(io, _numbertext(x, get(io, :maxdigits, MAX_DIGITS)))
+
+_numbertext(x::Integer, limit::Integer = MAX_DIGITS) = string(x)
+_numbertext(x::BigInt, limit::Integer = MAX_DIGITS) = _toolong(x, limit) ? "<BigInt, about $(_roughcount(_roughdigits(x))) digits>" : string(x)
+_numbertext(x::BigFloat, limit::Integer = MAX_DIGITS) = _toolong(x, limit) ?
+    "<BigFloat $(sprint(show, x; context = :compact => true)), about $(_roughcount(_roughdigits(x))) digits>" : string(x)
+
+# Counting them exactly is slow too, but not in base 2.
+_roughdigits(x::BigInt) = ndigits(x; base = 2) * log10(2)
+_roughdigits(x::BigFloat) = precision(x) * log10(2)
+
+"Whether `x` is or has a `BigInt` or `BigFloat` with more than `limit` digits, which are then not shown."
+_toolong(x::BigInt, limit::Integer) = _roughdigits(x) > limit
+_toolong(x::BigFloat, limit::Integer) = isfinite(x) && !iszero(x) && _roughdigits(x) > limit
+_toolong(x::Rational, limit::Integer) = _toolong(numerator(x), limit) || _toolong(denominator(x), limit)
+_toolong(x::Complex, limit::Integer) = _toolong(real(x), limit) || _toolong(imag(x), limit)
+_toolong(@nospecialize(x), limit::Integer) = false
+
+"A big number in words, such as `9.5 million`."
+function _roughcount(n::Real)
+    n = round(n; sigdigits = 2)
+    size, word = n >= 1e9 ? (1e9, "billion") : n >= 1e6 ? (1e6, "million") : (1e3, "thousand")
+    q = n / size
+    return string(isinteger(q) ? Int(q) : q, ' ', word)
+end
+
+"What `show` prints for `x`, all of it except for the digits of very long numbers."
+function _show_all(@nospecialize(x), mime...; context...)
+    io = _LimitedIO(IOBuffer(), typemax(Int), false)
+    show(IOContext(io, context...), mime..., x)
+    return String(take!(io.buf))
+end
+
 """
 What `show` prints for `x`, up to about `limit` bytes and then `…`. Printing stops there,
 so a huge string costs no more than a short one, also inside a struct or tuple.
@@ -262,7 +301,7 @@ function text_content(@nospecialize(x))
         String(x)
     else
         try
-            sprint(show, MIME"text/plain"(), x; context = (:limit => true, :displaysize => (2000, 250)))
+            _show_all(x, MIME"text/plain"(); limit = true, displaysize = (2000, 250), maxdigits = MAX_TEXT_DIGITS)
         catch err
             "<error showing value: $(sprint(showerror, err))>"
         end
@@ -285,13 +324,13 @@ function cellvalue(@nospecialize(v))
         return Int64(v)
     elseif v isa Union{Int64,UInt64,Int128,UInt128,BigInt}
         # JavaScript numbers are exact only up to 2^53.
-        return -2^53 <= v <= 2^53 ? Int64(v) : string(v)
+        return -2^53 <= v <= 2^53 ? Int64(v) : _numbertext(v)
     elseif v isa Union{Float16,Float32,Float64}
         return isfinite(v) ? Float64(v) : string(v)
     elseif v isa BigFloat
         # As text unless a Float64 holds it exactly.
         f = Float64(v)
-        return isfinite(f) && f == v ? f : string(v)
+        return isfinite(f) && f == v ? f : _numbertext(v)
     elseif v isa AbstractString
         return _truncate(v, MAX_CELL_CHARS)
     elseif v === missing
@@ -305,7 +344,7 @@ function cellvalue(@nospecialize(v))
         if _hastryparse(typeof(v))
             string(v)       # 2024-01-31 rather than Date("2024-01-31"), and easier to edit
         else
-            sprint(show, v; context = (:compact => true, :limit => true))
+            _show_all(v; compact = true, limit = true)
         end
     catch
         "<error>"
@@ -545,7 +584,7 @@ function _fieldchild(@nospecialize(x), i::Int)
         "preview" => "#undef", "kind" => "text", "expandable" => false, "step" => nothing)
 end
 
-cellvalue_string(@nospecialize(k)) = k isa AbstractString ? repr(k) : sprint(show, k; context = :compact => true)
+cellvalue_string(@nospecialize(k)) = k isa AbstractString ? repr(k) : _show_all(k; compact = true)
 
 function _child(label, @nospecialize(v), step)
     info = listinfo(v)

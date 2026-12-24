@@ -269,6 +269,47 @@ end
     @test VE._truncate("é"^5, 5) == "é"^5 && VE._truncate("é"^6, 5) == "é"^4 * "…"
 end
 
+@testset "very long integers" begin
+    huge, short = "<BigInt, about 9.5 million digits>", big(10)^9_999
+    x = big(10)^9_500_000
+    @test VE.preview(x) == VE.preview(-x) == VE.cellvalue(x) == first(VE.text_content(x)) == huge
+    @test VE.preview((1, x)) == "(1, $huge)" && VE.preview([x]) == "BigInt[$huge]"
+    @test VE.cellvalue(x // 3) == "$huge//3" && VE.cellvalue_string(x) == huge
+    @test occursin(huge, VE.describe((a = 1, b = Ref(x)))["text"])
+    VE.listinfo(x), VE.describe(x)
+    @test @allocated(VE.listinfo(x)) < 1_000_000 && @allocated(VE.describe(x)) < 1_000_000    # the text alone is 9.5 MB
+    @test VE.slowlevel(x) == 0
+    # Shorter ones are shown as before, and in full in their own tab.
+    @test VE.preview(short) == VE._truncate(string(short), VE.MAX_PREVIEW_CHARS)
+    @test VE.cellvalue(short) == string(short) && VE.cellvalue(big(2)^70) == string(big(2)^70)
+    long = big(10)^50_000
+    @test VE.preview(long) == "<BigInt, about 50 thousand digits>" && first(VE.text_content(long)) == string(long)
+    @test [VE._roughcount(n) for n in (12_345, 999_999, 2.04e9)] == ["12 thousand", "1 million", "2 billion"]
+    # What isn't shown can't be edited, but it can be copied.
+    m = Module(:LongTest)
+    Core.eval(m, :(x = $x; q = $(x // 3); long = $long))
+    @test !VE.editable(m, "x", [], m.x) && !VE.editable(m, "q", [], m.q) && VE.editable(m, "long", [], long)
+    @test length(sprint(VE.write_text, big(10)^200_000)) == 200_002
+end
+
+@testset "very precise floats" begin
+    third(digits) = setprecision(() -> big(1.0) / 3, BigFloat, ceil(Int, digits / log10(2)))
+    x, long = third(9_500_000), third(50_000)
+    text = "<BigFloat 0.333333, about 9.5 million digits>"
+    @test VE.preview(x) == "0.333333" && VE.preview((1, x)) == "(1, 0.333333)"       # as for any other
+    @test VE.cellvalue(x) == first(VE.text_content(x)) == text
+    @test VE._show_all(Ref(x)) == "Base.RefValue{BigFloat}($text)"
+    VE.listinfo(x), VE.describe(x)
+    # The number itself is 4 MB. As text it is 9.5 MB.
+    @test @elapsed(VE.listinfo(x)) < 0.2 && @elapsed(VE.describe(x)) < 0.2 && @elapsed(VE.cellvalue(x)) < 0.2
+    @test VE.cellvalue(long) == "<BigFloat 0.333333, about 50 thousand digits>" && first(VE.text_content(long)) == string(long)
+    @test VE.cellvalue(third(100)) == string(third(100))
+    @test [VE.cellvalue(BigFloat(v; precision = precision(x))) for v in (Inf, 0.0, 1.5)] == ["Inf", 0.0, 1.5]
+    m = Module(:PreciseTest)
+    Core.eval(m, :(x = $x; c = $(complex(x, x)); long = $long))
+    @test !VE.editable(m, "x", [], m.x) && !VE.editable(m, "c", [], m.c) && VE.editable(m, "long", [], long)
+end
+
 @testset "cell values" begin
     @test VE.cellvalue(1) === 1
     @test VE.cellvalue(Int32(3)) === 3
@@ -3080,7 +3121,11 @@ end
         log = VE.open_log(VE._logdir("a/b"))
         VE.close_log(log)
         @test isfile(log.path) && VE._logdir(log) == VE._logdir("a/b")
-        Sys.isunix() && @test filemode(log.path) & 0o077 == 0
+        # That of Electron too, also if the file is there already.
+        write(VE.electron_log(log), "old\n")
+        VE._open_private(io -> println(io, "new"), VE.electron_log(log))
+        @test readlines(VE.electron_log(log)) == ["old", "new"]
+        Sys.isunix() && @test all(f -> filemode(f) & 0o077 == 0, (log.path, VE.electron_log(log)))
     end
     if Sys.iswindows()
         # Either slash works, with or without one at the end.

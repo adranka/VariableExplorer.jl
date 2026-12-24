@@ -252,7 +252,7 @@ function _open_window!(ex::Explorer)
             # Electron inherits Julia's stderr when it starts and writes font, GPU and
             # other warnings to it, which would land in the REPL. Give it devnull, or a log.
             start(stderr) = redirect_stderr(() -> Electron.Application(; additional_electron_args = _display_args()), stderr)
-            app = ex.app = log === nothing ? start(devnull) : open(start, electron_log(log), "a")
+            app = ex.app = log === nothing ? start(devnull) : _open_private(start, electron_log(log))
             run(app, replace(ELECTRON_WATCHDOG, "JULIA_PID" => string(getpid())))
             run(app, ELECTRON_DOWNLOADS)
             Sys.isapple() && run(app, ELECTRON_DOCK_ICON)
