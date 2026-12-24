@@ -1,7 +1,7 @@
 # Finds variables that were added, changed or removed in a module.
 #
 # Two things trigger a scan:
-#   * A REPL hook. Each command gets a call prepended that starts a watcher; when the
+#   * A REPL hook. Each command gets a call prepended that signals a watcher task; when the
 #     REPL is idle again the watcher asks for a full scan, which also recomputes every
 #     preview so that in-place edits such as `v[1] = 99` show up.
 #   * A timer, every `poll_interval` seconds, that catches what the hook can't see:
@@ -25,9 +25,9 @@ mutable struct Tracker
     isactive::Any                # () -> Bool: skip work when nobody is watching
     isidle::Any                  # () -> Bool: whether values can be read safely
     timer::Union{Nothing,Timer}
-    task::Union{Nothing,Task}
+    tasks::Vector{Task}
     hook::Any
-    watching::Threads.Atomic{Bool}
+    started::Channel{Nothing}    # the hook puts a value in when a command starts
     shown::Any                   # (name, value) -> Bool: which variables to track
     sync::Any                    # (kind) -> Bool: called before each scan (see `sync!`)
     plutorun::Any                # the last run of a Pluto notebook that was seen
@@ -35,7 +35,7 @@ end
 
 function Tracker(mod::Module; onchange = (args...) -> nothing, isactive = () -> true, isidle = julia_idle, shown = (name, value) -> true)
     return Tracker(mod, ReentrantLock(), ReentrantLock(), Dict{Symbol,VarEntry}(), 1, 0,
-        Channel{Symbol}(64), onchange, isactive, isidle, nothing, nothing, nothing, Threads.Atomic{Bool}(false), shown, kind -> false, nothing)
+        Channel{Symbol}(64), onchange, isactive, isidle, nothing, Task[], nothing, Channel{Nothing}(1), shown, kind -> false, nothing)
 end
 
 function fingerprint(@nospecialize(x))
@@ -207,22 +207,39 @@ function request_scan(t::Tracker, kind::Symbol)
     return
 end
 
-# Called at the start of every REPL command (the hook prepends a call to it).
+# Called at the start of every REPL command (the hook prepends a call to it), in the REPL's own
+# task. So it must not start a task: that changes the random numbers of the tasks that the user
+# starts, also after `Random.seed!`. Nor may it throw, as the command then wouldn't run.
 function _command_started(t::Tracker)
-    Threads.atomic_cas!(t.watching, false, true) && return nothing  # a watcher is already running
-    backend = _repl_backend()
-    Threads.@spawn :interactive begin
-        try
-            sleep(0.002)
-            while !repl_idle(backend)
-                sleep(0.005)
-            end
-        finally
-            t.watching[] = false
-        end
-        request_scan(t, :command)
+    try
+        # If a signal is waiting already, the scan that follows it covers this command too.
+        isready(t.started) || put!(t.started, nothing)
+    catch
+        # The explorer has just been closed.
     end
     return nothing
+end
+
+"Ask for a scan after each command. Runs until the tracker stops."
+function _watchloop(t::Tracker)
+    for _ in t.started
+        sleep(0.002)
+        _wait_while(() -> isopen(t.started) && !repl_idle())
+        request_scan(t, :command)
+    end
+end
+
+# Waiting allocates, which `@time` and `@allocated` in the user's command count too. So look
+# often only at first, for commands that end within moments.
+const MAX_POLL_INTERVAL = 0.1
+
+"Wait until `busy()` is `false`."
+function _wait_while(busy)
+    interval = 0.005
+    while busy()
+        sleep(interval)
+        interval = min(1.5 * interval, MAX_POLL_INTERVAL)
+    end
 end
 
 function _make_hook(t::Tracker)
@@ -258,15 +275,63 @@ end
 # Running
 
 function start!(t::Tracker; poll_interval::Real = 0.5)
-    t.task === nothing || return t
-    t.task = Base.errormonitor(Threads.@spawn :interactive _scanloop(t))
+    isempty(t.tasks) || return t
+    _spawn_loop(_scanloop, t)
+    _spawn_loop(_watchloop, t)
     if poll_interval > 0
-        t.timer = Timer(poll_interval; interval = poll_interval) do _
-            request_scan(t, :poll)
-        end
+        timer = t.timer = Timer(poll_interval; interval = poll_interval)
+        _spawn_loop(t -> _pollloop(t, timer), t)
     end
+    # Last, so that the watcher is there when the first command signals it.
     install_hook!(t)
     return t
+end
+
+"""
+Run `loop(t)` in a task until the tracker stops. If it throws, another task takes over.
+
+Ctrl+C interrupts whichever task Julia's first thread ran last, and that must be the user's command. So
+the task stays on another interactive thread if there is one. If not, it can be interrupted instead.
+It must then end with that error, because Julia passes it on to the REPL's command only if it does.
+"""
+function _spawn_loop(loop, t::Tracker; delay::Real = 0)
+    function run()
+        try
+            delay > 0 && sleep(delay)
+            loop(t)
+        catch err
+            isopen(t.requests) || return
+            @debug "VariableExplorer: a task ended and starts again" loop exception = (err, catch_backtrace())
+            # Not at once, in case it fails each time.
+            _spawn_loop(loop, t; delay = 0.1)
+            _command_started(t)        # what it was about to do may be lost, so scan again
+            err isa InterruptException && rethrow()
+        end
+    end
+    others = filter(!=(1), Threads.threadpooltids(:interactive))
+    if isempty(others)
+        task = Threads.@spawn :interactive run()
+    else
+        task = Task(run)
+        task.sticky = true
+        ccall(:jl_set_task_tid, Cint, (Any, Cint), task, first(others) - 1)
+        schedule(task)
+    end
+    @lock t.lock push!(filter!(!istaskdone, t.tasks), task)
+    return task
+end
+
+# Not a `Timer` with a callback, which would run on the thread of the REPL.
+function _pollloop(t::Tracker, timer::Timer)
+    while isopen(timer)
+        try
+            wait(timer)
+        catch err
+            err isa EOFError && return        # it was closed
+            rethrow()
+        end
+        request_scan(t, :poll)
+    end
 end
 
 function _scanloop(t::Tracker)
@@ -282,9 +347,7 @@ function _scanloop(t::Tracker)
         # Reading values while a command changes them is unsafe. A timed scan is skipped,
         # as the command's own scan follows; any other scan waits for the REPL.
         kind === :poll && !t.isidle() && continue
-        while isopen(t.requests) && !t.isidle()
-            sleep(0.005)
-        end
+        _wait_while(() -> isopen(t.requests) && !t.isidle())
         isopen(t.requests) || break
         try
             # This loop runs in the world it started in, which can't see globals defined
@@ -298,10 +361,11 @@ end
 
 function stop!(t::Tracker)
     remove_hook!(t)
+    close(t.requests)       # first, as the tasks run until then
+    close(t.started)
     timer = t.timer
     timer === nothing || close(timer)
     t.timer = nothing
-    close(t.requests)
-    t.task = nothing
+    @lock t.lock empty!(t.tasks)
     return
 end

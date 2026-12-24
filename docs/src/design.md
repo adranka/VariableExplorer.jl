@@ -22,7 +22,7 @@ So Julia only sends what changed, and the window asks for the rest when it needs
 ## Finding changes: the tracker
 
 This is in `src/tracker.jl`. There are two ways it finds changes:
-- **After each command** - A hook in the REPL adds a call at the start of every command. This starts a
+- **After each command** - A hook in the REPL adds a call at the start of every command. This signals a
   task that waits for the REPL to be idle again, and then asks for a full scan. A full scan
   recomputes all the previews, so it can see changes _inside_ a variable.
 - **Every `poll_interval` seconds** - This is for changes that didn't come from the REPL. It's a much
@@ -43,6 +43,10 @@ Some rules the code has to follow:
   when the command is done.
 - **Plots are drawn on Julia's first thread.** GR and OpenGL aren't thread-safe. The REPL runs its
   commands there too, so the two never overlap (see `src/pictures.jl`).
+- **Don't start tasks from the hook.** It runs in the REPL's task, and starting one there changes the
+  random numbers of the tasks that the user starts.
+- **Keep the tracker's tasks off Julia's first thread.** Ctrl+C interrupts what that thread ran last,
+  which should be the user's command. This needs a second interactive thread.
 - **Long running tasks need `Base.invokelatest`.** A task can't see methods or variables that were
   defined after it started (its "world age"). Without this, the explorer couldn't show a type that
   you've just defined, or use a package that was just loaded.

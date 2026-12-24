@@ -2461,7 +2461,7 @@ end
     t.onchange = (a, c, r, cmd) -> VE.on_tracker_change(srv, a, c, r, cmd)
     describe = JSON.json(Dict("type" => "describe", "name" => "v"))
     base = "127.0.0.1:$(srv.port)"
-    t.task = Threads.@spawn VE._scanloop(t)
+    Threads.@spawn VE._scanloop(t)
     try
         @test VE.handle_message(srv, describe)["ok"]
         idle[] = false
@@ -3047,6 +3047,19 @@ end
     @test isdefined(m, :HookStruct)
     @test Core.eval(m, hook(:(using Test))) === nothing
     @test VE.repl_idle(nothing)
+    # It starts no task, which would change the random numbers of the user's own.
+    state = current_task().rngState4
+    VE._command_started(t)
+    @test current_task().rngState4 == state
+    VE.stop!(t)
+    @test VE._command_started(t) === nothing
+end
+
+@testset "waiting for a long command polls less and less" begin
+    calls = Ref(0)
+    stop = time() + 1
+    VE._wait_while(() -> (calls[] += 1; time() < stop))
+    @test 5 < calls[] < 30
 end
 
 # In a real REPL whose keyboard is a stream, as it relies on some of the REPL's internals.
@@ -3089,11 +3102,32 @@ end
         @test !VE.repl_idle() && commands() == 1 && preview(:repltest_v) == "[1, 2]"
         notify(gate)
         @test until(() -> commands() == 2) && preview(:repltest_v) == "[5, 6]"
+        # The explorer doesn't change the random numbers of tasks that a command starts.
+        write(keyboard, "repltest_seeded() = (Random.seed!(1); nothing); import Random\n")
+        @test until(() -> commands() == 3)
+        write(keyboard, "repltest_seeded()\n")
+        @test until(() -> commands() == 4)
+        write(keyboard, "repltest_random = fetch(Threads.@spawn rand(UInt64))\n")
+        @test until(() -> commands() == 5)
+        # A new task has the same generator, but no hook.
+        expected = fetch(Threads.@spawn (Random.seed!(1); fetch(Threads.@spawn rand(UInt64))))
+        @test Base.invokelatest(getglobal, Main, :repltest_random) == expected
+        # If an interrupt hits one of the explorer's tasks, another takes over. The task itself must fail,
+        # as Julia then passes the interrupt on to the command.
+        interrupted = copy(t.tasks)
+        for task in interrupted
+            schedule(task, InterruptException(); error = true)
+        end
+        @test until(() -> all(istaskfailed, interrupted) && count(!istaskdone, t.tasks) == 2)
+        sleep(0.5)                               # they scan again
+        ncommands = commands()
         # A command that throws ends too.
         write(keyboard, "(repltest_v[1] = 7; error())\n")
-        @test until(() -> commands() == 3) && preview(:repltest_v) == "[7, 6]" && VE.repl_idle()
+        @test until(() -> commands() == ncommands + 1) && preview(:repltest_v) == "[7, 6]" && VE.repl_idle()
 
+        loops = copy(t.tasks)
         VE.stop!(t)
+        @test until(() -> all(istaskdone, loops))
         @test isempty(filter(h -> nameof(h) === :variable_explorer_hook, backend.ast_transforms))
     finally
         VE.stop!(t)

@@ -46,6 +46,7 @@ The tests run a real `LineEditREPL` that reads from a stream, on the versions of
 | Where | Relies on | If it changes | Tested |
 |:--|:--|:--|:--|
 | `on_main_thread` in `src/pictures.jl` | The C function `jl_set_task_tid` and the field `sticky` of a `Task`, to run a task on the first thread | Plots show an error, or are drawn on another thread, which can crash GR and OpenGL | yes |
+| `_spawn_loop` in `src/tracker.jl` | The same, and `Threads.threadpooltids`, to keep a task on another interactive thread than the first, if there is one | The explorer doesn't start, or Ctrl+C can stop its tasks instead of a command | in part |
 | `attach_vscode!` in `src/vscode.jl` | The field `code` of a `Task`: its function | VS Code's debugger isn't found | yes |
 | `_waiting`, `current_session` in `ext/InfiltratorExt.jl` | The fields `queue` of a `Task` and `locked_by` of a `ReentrantLock` | Infiltrator's locals aren't shown | yes |
 
