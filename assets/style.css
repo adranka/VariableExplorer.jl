@@ -457,6 +457,7 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
 .summary .gridline { stroke: var(--border); stroke-width: 1; }
 .summary .crosshair { stroke: var(--muted); stroke-width: 1; }
 .summary .dot { fill: var(--chart); stroke: var(--bg); stroke-width: 2; }
+.summary .pattern .mark { shape-rendering: crispEdges; }   /* no seams between them */
 .summary svg .frame { stroke: var(--border); }
 .bars { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) max-content; gap: 4px 8px; align-items: center; }
 .bars .label { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

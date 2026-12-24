@@ -81,6 +81,41 @@ function stored_pattern(x::AbstractArray)
     return Dict{String,Any}("counts" => [counts[i, :] for i in 1:bins[1]], "nrows" => m, "ncols" => n)
 end
 
+"""
+Where a matrix of `Bool` is `true`: the share of each block of rows and columns, of which there are at
+most 100 each way. A big matrix is sampled at evenly spaced rows and columns. `nothing` for other arrays.
+"""
+function true_pattern(x::AbstractArray)
+    ndims(x) == 2 && !isempty(x) && _holds(eltype(x), Bool) || return nothing
+    isremote(x) && length(x) > MAX_PATTERN_ENTRIES && return nothing
+    x = hostcopy(_unlabeled(x))
+    m, n = size(x)
+    bins = (min(m, MAX_PATTERN_BINS), min(n, MAX_PATTERN_BINS))
+    # Skip columns first, as they are far apart in memory, but leave some of each block.
+    colstep = clamp(cld(m * n, MAX_PATTERN_ENTRIES), 1, max(1, n ÷ (4 * bins[2])))
+    rowstep = clamp(cld(m * cld(n, colstep), MAX_PATTERN_ENTRIES), 1, max(1, m ÷ (4 * bins[1])))
+    trues, seen = zeros(Int, bins), zeros(Int, bins)
+    _count_trues!(trues, seen, x, rowstep, colstep)
+    share = trues ./ seen
+    return Dict{String,Any}("shares" => [share[i, :] for i in 1:bins[1]], "nrows" => m, "ncols" => n)
+end
+
+function _count_trues!(trues, seen, x, rowstep, colstep)
+    m, n = size(x)
+    for q in 1:colstep:n
+        j, b = _at(axes(x, 2), q), (q - 1) * size(seen, 2) ÷ n + 1
+        for p in 1:rowstep:m
+            a = (p - 1) * size(seen, 1) ÷ m + 1
+            seen[a, b] += 1
+            trues[a, b] += x[_at(axes(x, 1), p), j] === true
+        end
+    end
+    return
+end
+
+"What the summary of a column draws of the whole matrix `x`, or `nothing`."
+matrix_pattern(x::AbstractArray) = (p = stored_pattern(x); p === nothing ? true_pattern(x) : p)
+
 # A function barrier: the indices have concrete types here.
 function _count_blocks!(counts, rows, cols, m, n, step)
     for k in 1:step:length(rows)

@@ -79,7 +79,7 @@ vector_range = 0.0:0.25:100.0
 vector_mixed = Any[1, "two", :three, [4, 5, 6], (six = 6,)]   # right-click a cell, Open in new tab
 
 matrix_floats = randn(200, 12)
-matrix_bools = rand(Bool, 20, 20)
+matrix_bools = [hypot(i - 20, j - 30) < 15 || rand() < 0.05 for i in 1:40, j in 1:60]   # Summary shows where it is true
 matrix_wide = [1000 * i + j for i in 1:50, j in 1:350]        # pages of 100 columns
 # To compare them, drag one tab to the right edge.
 matrix_before = [round(sin(i / 5) * j; digits = 3) for i in 1:40, j in 1:8]

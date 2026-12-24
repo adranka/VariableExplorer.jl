@@ -518,7 +518,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
             return d
         elseif viewkind(x) === :grid && ndims(x) <= 2
             d = column_summary(ndims(x) == 2 ? view(x, :, _at(axes(x, 2), col + 1)) : vec(x))
-            d["pattern"] = stored_pattern(x)
+            d["pattern"] = matrix_pattern(x)
             return d
         end
         throw(ArgumentError("`$name` is not shown as a grid"))

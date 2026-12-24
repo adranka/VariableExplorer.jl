@@ -1508,7 +1508,7 @@ class Tab {
     stat('75%', 'q3');
     stat('Maximum', 'max', col.float);
     this.panel.append(table);
-    if (r.pattern) this.panel.append(el('h3', {}, 'Stored values of the whole matrix'), patternChart(r.pattern));
+    if (r.pattern) this.panel.append(el('h3', {}, r.pattern.shares ? 'Where the whole matrix is true' : 'Stored values of the whole matrix'), patternChart(r.pattern));
     if (r.levels) this.panel.append(el('p', {}, `${formatCount(r.nlevels)} levels, in order: ${r.levels.join(', ')}${r.nlevels > r.levels.length ? ', …' : ''}`));
 
     if (r.histogram) {
@@ -1775,16 +1775,18 @@ function lineChart(points, rows, num, unit) {
   return f.svg;
 }
 
-// Where a sparse matrix has values: a cell for each block of rows and columns, darker for more.
-function patternChart({ counts, nrows, ncols }) {
-  const h = counts.length, w = counts[0].length;
-  const most = Math.max(1, ...counts.map((r) => Math.max(...r)));
+// Where a sparse matrix has values, or one of `Bool` is true: a cell for each block of rows and
+// columns, darker for more. A sparse one has `counts`, and the other `shares` of its blocks.
+function patternChart({ counts, shares, nrows, ncols }) {
+  const cells = shares || counts, h = cells.length, w = cells[0].length;
+  const most = shares ? 1 : Math.max(1, ...counts.map((r) => Math.max(...r)));
+  const opacity = (c) => (shares ? 0.1 + 0.9 * c : 0.35 + 0.65 * Math.sqrt(c / most));
   const width = CHART.width, height = Math.max(40, Math.min(width * 1.2, width * nrows / ncols));
-  const svg = svgEl('svg', { class: 'pattern', viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': `Where the values of a ${nrows} by ${ncols} matrix are` });
+  const svg = svgEl('svg', { class: 'pattern', viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': `Where ${shares ? 'the true values' : 'the values'} of a ${nrows} by ${ncols} matrix are` });
   const frame = svgEl('rect', { class: 'hit frame', x: 0.5, y: 0.5, width: width - 1, height: height - 1 });
   svg.append(frame);
-  counts.forEach((r, i) => r.forEach((c, j) => {
-    if (c) svg.append(svgEl('rect', { class: 'mark', 'pointer-events': 'none', x: j * width / w, y: i * height / h, width: Math.max(1.5, width / w), height: Math.max(1.5, height / h), opacity: 0.35 + 0.65 * Math.sqrt(c / most) }));
+  cells.forEach((r, i) => r.forEach((c, j) => {
+    if (c) svg.append(svgEl('rect', { class: 'mark', 'pointer-events': 'none', x: j * width / w, y: i * height / h, width: Math.max(1.5, width / w), height: Math.max(1.5, height / h), opacity: opacity(c) }));
   }));
   // The first and last row or column of block `k` of `m`, as Julia divided `n` of them.
   const span = (k, m, n) => { const a = Math.ceil(k * n / m) + 1, b = Math.ceil((k + 1) * n / m); return a === b ? formatCount(a) : `${formatCount(a)}–${formatCount(b)}`; };
@@ -1792,7 +1794,8 @@ function patternChart({ counts, nrows, ncols }) {
     const box = svg.getBoundingClientRect();
     const i = Math.max(0, Math.min(h - 1, Math.floor((e.clientY - box.top) / box.height * h)));
     const j = Math.max(0, Math.min(w - 1, Math.floor((e.clientX - box.left) / box.width * w)));
-    showChartTip(e, `${formatCount(counts[i][j])} stored`, `rows ${span(i, h, nrows)}, columns ${span(j, w, ncols)}`);
+    const c = cells[i][j];
+    showChartTip(e, !shares ? `${formatCount(c)} stored` : nrows === h && ncols === w ? String(c === 1) : `${(100 * c).toFixed(c > 0 && c < 0.1 ? 1 : 0)}% true`, `${nrows === h ? 'row' : 'rows'} ${span(i, h, nrows)}, ${ncols === w ? 'column' : 'columns'} ${span(j, w, ncols)}`);
   });
   frame.addEventListener('pointerleave', hideChartTip);
   return svg;

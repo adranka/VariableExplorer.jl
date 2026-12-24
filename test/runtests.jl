@@ -943,6 +943,20 @@ juliacode(x) = sprint(VE.write_julia, x)
     @test eval(Meta.parse(juliacode(A))) == A && startswith(sprint(VE.write_delimited, VE.tableview(A), ','), "row,column,value\n5,1,9.0\n")
 end
 
+@testset "where a matrix is true" begin
+    p = VE.matrix_pattern([true false; false true; true true])
+    @test p["shares"] == [[1, 0], [0, 1], [1, 1]] && p["nrows"] == 3 && p["ncols"] == 2
+    @test VE.matrix_pattern(trues(300, 2))["shares"] == fill([1, 1], 100)
+    @test VE.matrix_pattern([i <= 150 for i in 1:300, j in 1:200])["shares"] == [fill(i <= 50, 100) for i in 1:100]
+    @test VE.matrix_pattern([true missing; false true])["shares"] == [[1, 0], [0, 1]]
+    @test VE.matrix_pattern(JLArray([true false]))["shares"] == VE.matrix_pattern(OffsetArray([true false], 5, 5))["shares"] == [[1, 0]]
+    @test haskey(VE.matrix_pattern(sparse([true false])), "counts")
+    @test all(x -> VE.matrix_pattern(x) === nothing, ([1 0], [true], trues(0, 3), Any[true false]))
+    # Sampled, but with some of each block, also if one side is short.
+    big = VE.matrix_pattern(view(trues(1, 1), ones(Int, 3), ones(Int, 20_000_000)))
+    @test big["shares"] == fill(fill(1, 100), 3)
+end
+
 @testset "sections" begin
     m = Module(:SectionTest)
     A = sparse([1, 3], [2, 2], [1.5, 2.5], 100, 200)
