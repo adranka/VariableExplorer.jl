@@ -129,12 +129,14 @@ A few things to be aware of:
 | Graphs (Graphs.jl) | Tables of the edges and vertices, or the adjacency matrix |
 | Distributions (Distributions.jl) | A plot of the density, or tables of statistics and quantiles |
 | Benchmarks (BenchmarkTools.jl) | Tables of the statistics and samples |
+| Optimization models (JuMP.jl) | Tables of the solution, variables and constraints |
 
 Some array types also get special treatment:
 
 | Package | What's different |
 | --- | --- |
 | AxisKeys.jl, DimensionalData.jl | The keys are used as row and column headers |
+| JuMP.jl containers | The same for a `DenseAxisArray`. A `SparseAxisArray` is a table of its keys and values |
 | SparseArrays | Can show just the stored values |
 | CategoricalArrays.jl | Sorted by level, and edited by picking a level |
 | Unitful.jl | The unit goes in the header, so the values act like regular numbers |

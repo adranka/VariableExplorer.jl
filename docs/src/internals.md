@@ -152,6 +152,7 @@ An error here affects only the arrays of that package.
 | Where | Relies on | Tested |
 |:--|:--|:--|
 | `ext/AxisKeysExt.jl` | `AxisKeys.haskeys` and `AxisKeys.keyless_unname`, and that NamedDims.jl can be reached as `AxisKeys.NamedDims` | yes |
+| `ext/JuMPExt.jl` | The fields `data` and `names` of a `DenseAxisArray` and a `SparseAxisArray`, and that names JuMP.jl makes up start with `#` | yes |
 | `ext/HDF5Ext.jl` | `HDF5.get_jl_type` and `HDF5.FixedString`, and `HDF5.Dataset` (has a docstring) | yes |
 | `ext/OffsetArraysExt.jl` | The field `offsets` of an `OffsetArray` | yes |
 | `ext/SparseArraysExt.jl` | `SparseArrays.getcolptr` and `SparseArrays.nonzeroinds`, and `AbstractSparseMatrixCSC` (has a docstring) | yes |

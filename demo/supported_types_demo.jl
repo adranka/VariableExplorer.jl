@@ -37,6 +37,8 @@ using UUIDs: UUID
 import BenchmarkTools
 # Both export `plot`, `lines` and more.
 import CairoMakie
+import HiGHS
+import JuMP
 import Plots
 
 Random.seed!(1)   # the same numbers every time
@@ -204,7 +206,7 @@ remote_hdf5 = let file = joinpath(mktempdir(), "demo.h5")
 end
 
 # ---------------------------------------------------------------------------
-# Models, distributions, graphs and benchmarks. The buttons on the tab switch between their parts.
+# Models, distributions, graphs, benchmarks and optimization. The buttons on the tab switch between their parts.
 
 model_regression = let x = randn(200)
     lm(@formula(y ~ x), DataFrame(; x, y = 1 .+ 2 .* x .+ randn(200)))
@@ -215,6 +217,22 @@ distribution_normal_2d = MvNormal([1.0, 2.0], [2.0 0.5; 0.5 1.0])
 graph_karate = smallgraph(:karate)
 graph_directed = path_digraph(10)
 benchmark_sort = BenchmarkTools.@benchmark sort(x) setup = (x = rand(1_000)) seconds = 1
+
+# What to ship from each plant to each city, at the lowest cost.
+optimization_model = JuMP.Model(HiGHS.Optimizer)
+JuMP.set_silent(optimization_model)
+optimization_shipped = let model = optimization_model
+    supply = Dict("Seattle" => 350, "San Diego" => 600)
+    demand = Dict("New York" => 325, "Chicago" => 300, "Topeka" => 275)
+    distance = Dict("Seattle" => Dict("New York" => 2.5, "Chicago" => 1.7, "Topeka" => 1.8),
+        "San Diego" => Dict("New York" => 2.5, "Chicago" => 1.8, "Topeka" => 1.4))
+    JuMP.@variable(model, ship[plant = ["Seattle", "San Diego"], city = ["New York", "Chicago", "Topeka"]] >= 0)
+    JuMP.@constraint(model, supplied[plant = ["Seattle", "San Diego"]], sum(ship[plant, :]) <= supply[plant])
+    JuMP.@constraint(model, demanded[city = ["New York", "Chicago", "Topeka"]], sum(ship[:, city]) >= demand[city])
+    JuMP.@objective(model, Min, sum(distance[p][c] * ship[p, c] for p in keys(supply), c in keys(demand)))
+    JuMP.optimize!(model)
+    JuMP.value.(ship)                                          # its keys are the headers
+end
 
 # ---------------------------------------------------------------------------
 # Your own types. `Track` is shown as the table that `showas` returns.

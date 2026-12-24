@@ -21,6 +21,8 @@ import BenchmarkTools
 import Distributions
 import GLM
 import Graphs
+import HiGHS
+import JuMP
 import MixedModels
 
 # Reading single elements of these arrays is an error from here on.
@@ -1036,6 +1038,107 @@ end
     g = Graphs.path_digraph(2)
     @test VE.preview(g) == "directed graph, 2 vertices, 1 edge" && sectionrows(g, "Vertices") == [[1, 0, 1], [2, 1, 0]]
     @test isempty(sectionrows(Graphs.SimpleGraph(3), "Edges"))
+end
+
+@testset "optimization models" begin
+    columns(x, name) = collect(VE.Tables.columnnames(VE.tablecolumns(sectionvalue(x, name))))
+    column(x, name, col) = collect(VE.Tables.getcolumn(VE.tablecolumns(sectionvalue(x, name)), col))
+    solver() = (m = JuMP.Model(HiGHS.Optimizer); JuMP.set_silent(m); m)
+    m = solver()
+    JuMP.@variable(m, 0 <= x <= 4)
+    JuMP.@variable(m, y == 2)
+    JuMP.@variable(m, z >= 0)
+    JuMP.@variable(m)
+    JuMP.@constraint(m, total, x + y + z <= 5)
+    JuMP.@constraint(m, x - z >= -1)
+    JuMP.@objective(m, Max, 3x + 2z)
+
+    @test sectionnames(m) == ["Solution", "Variables", "Constraints"] && VE.viewkind(m) === :tree
+    @test VE.preview(m) == "4 variables, 2 constraints, OPTIMIZE_NOT_CALLED" && VE.sizestring(m) == "4 variables"
+    # Before it is solved there are no results, and JuMP has nothing to warn about.
+    s = @test_logs Dict(sectionrows(m, "Solution"))
+    @test s["Status"] == "OPTIMIZE_NOT_CALLED" && s["Solver"] == "HiGHS" && !haskey(s, "Objective value") && !haskey(s, "Solve time (s)")
+    @test columns(m, "Variables") == [:name, :lower, :upper, :fixed, :kind] && columns(m, "Constraints") == [:name, :constraint]
+    @test sectionrows(m, "Variables")[1:3] == [["x", 0, 4, false, "continuous"], ["y", 2, 2, true, "continuous"], ["z", 0, "missing", false, "continuous"]]
+    @test column(m, "Variables", :name)[4] == "_[4]"
+    @test Dict(sectionrows(m, "Constraints"))["total"] == "x + y + z ≤ 5" && any(startswith("x - z"), column(m, "Constraints", :constraint))
+
+    JuMP.optimize!(m)
+    @test endswith(VE.preview(m), ", OPTIMAL")
+    s = Dict(sectionrows(m, "Solution"))
+    @test s["Objective value"] ≈ 9 && s["Sense"] == "MAX_SENSE" && s["Objective"] == "3 x + 2 z" && s["Solve time (s)"] isa Real
+    @test column(m, "Variables", :value)[1:3] ≈ [3, 2, 0] && column(m, "Variables", :reduced_cost)[1:3] ≈ [0, -3, -1]
+    i = findfirst(==("total"), column(m, "Constraints", :name))
+    @test column(m, "Constraints", :value)[i] ≈ 5 && column(m, "Constraints", :dual)[i] ≈ -3
+    @test VE.describe(sectionvalue(m, "Constraints"))["columns"][4]["numeric"]
+    # A change makes the solution out of date.
+    JuMP.set_upper_bound(x, 1)
+    @test columns(m, "Variables") == [:name, :lower, :upper, :fixed, :kind] && !haskey(Dict(sectionrows(m, "Solution")), "Objective value")
+
+    # An integer model has no duals.
+    m = solver()
+    JuMP.@variable(m, a, Bin)
+    JuMP.@variable(m, 0 <= b <= 2.5, Int)
+    JuMP.@constraint(m, a + b <= 10)
+    JuMP.@objective(m, Max, a + b)
+    JuMP.optimize!(m)
+    @test columns(m, "Variables") == [:name, :value, :lower, :upper, :fixed, :kind] && columns(m, "Constraints") == [:name, :constraint, :value]
+    @test column(m, "Variables", :value) ≈ [1, 2] && column(m, "Variables", :kind) == ["binary", "integer"]
+
+    m = JuMP.Model()
+    @test VE.preview(m) == "0 variables, 0 constraints, OPTIMIZE_NOT_CALLED"
+    @test isempty(sectionrows(m, "Variables")) && isempty(sectionrows(m, "Constraints")) && !isempty(sectionrows(m, "Solution"))
+    JuMP.@variable(m, p in JuMP.Parameter(3))
+    JuMP.@variable(m, v[1:2])
+    JuMP.@constraint(m, v in JuMP.SecondOrderCone())
+    @test column(m, "Variables", :kind) == ["parameter", "continuous", "continuous"] && length(sectionrows(m, "Constraints")) == 1
+    # What throws for one constraint isn't asked of others of its type.
+    calls = Ref(0)
+    @test all(ismissing, Base.get_extension(VE, :JuMPExt).each(_ -> (calls[] += 1; error()), [1, 2, 3], Int)) && calls[] == 1
+end
+
+@testset "containers of JuMP" begin
+    C = JuMP.Containers
+    code(x) = juliacode(VE.showas(x))
+    data = reshape(collect(1.0:24.0), 2, 3, 4)
+    x = C.DenseAxisArray(copy(data), ["x", "y"], 5:7, [:p, :q, :r, :s]; names = (:a, :b, Symbol("#3")))
+    s = VE.showas(x)
+    d = VE.describe(s)
+    @test d["kind"] == "grid" && d["dimnames"] == ["a", "b", nothing] && d["type"] == "DenseAxisArray{Float64, 3}" && d["size"] == "2×3×4"
+    @test d["dimkeys"] == [["x", "y"], ["5", "6", "7"], [":p", ":q", ":r", ":s"]] && d["firsts"] == [1, 1, 1]
+    slice = VE.array_slice(s, [2, 1, 3], 3, 2)               # transposed
+    @test VE.grid_slice(slice, 0, 9, 0, 9) == [[data[2, j, k] for j in 1:3] for k in 1:4]
+    @test VE.slice_labels(slice, 1, 3, 2, 9) == Dict("rowkeys" => [":q", ":r"], "colkeys" => ["7"])
+    @test VE.set_cell!(slice, 4, 1, "-1") == -1 && x["y", 6, :s] == -1
+    @test VE.table_slice(VE.tablecolumns(VE.tableview(s)), 1, 2, 0, 9) == [["y", 5, ":p", 2]]
+    using_jump = Module(:UsingJuMP)
+    Core.eval(using_jump, :(using JuMP))
+    back = Core.eval(using_jump, Meta.parse(code(x)))
+    @test back == x && back.names == x.names && axes(back) == axes(x)
+    @test Core.eval(using_jump, Meta.parse(juliacode(slice))).data == slice
+
+    model = JuMP.Model()
+    JuMP.@variable(model, v[["a", "b"]])
+    JuMP.@variable(model, w[i = 1:3, j = 1:3; i < j])
+    @test VE.listinfo(v)["preview"] == "JuMP.VariableRef[v[a], v[b]]" || VE.listinfo(v)["preview"] == "VariableRef[v[a], v[b]]"
+    @test VE.grid_slice(VE.showas(v), 0, 9, 0, 1) == [["v[a]"], ["v[b]"]]
+    i = VE.listinfo(w)
+    @test i["kind"] == "table" && i["size"] == "3 entries" && i["type"] == "SparseAxisArray{$(VE.typestring(v["a"])), 2}"
+    t = VE.showas(w)
+    @test VE.table_slice(VE.tablecolumns(t), 0, 9, 0, 9) == [[1, 2, "w[1,2]"], [1, 3, "w[1,3]"], [2, 3, "w[2,3]"]]
+    @test VE.Tables.columnnames(VE.tablecolumns(t)) == [:i, :j, :value]
+    e = C.SparseAxisArray(Dict{Tuple{Int},Float64}())
+    @test VE.describe(VE.showas(e))["nrows"] == 0 && VE.Tables.columnnames(VE.tablecolumns(VE.showas(e))) == [:dim_1, :value]
+
+    # Through the server. A cell of a dense one can be edited, but not one of a table made for us.
+    m = Module(:ContainerTest)
+    Core.eval(m, :(x = $x; w = $w; model = $model))
+    srv, ask, edit = asker(m)
+    @test ask("describe", "x")["editable"] && !ask("describe", "w")["editable"]
+    r = ask("slice", "x", "path" => [Dict("s" => [1, 1, 2], "r" => 1, "c" => 2)])
+    @test r["rows"] == [[7, 9, 11], [8, 10, 12]] && r["rowkeys"] == ["x", "y"] && r["at"][3] == ":q"
+    @test ask("slice", "w")["rows"][1] == [1, 2, "w[1,2]"]
+    @test ask("describe", "model", "path" => [Dict("section" => "Variables")])["nrows"] == 5
 end
 
 @testset "benchmarks" begin
