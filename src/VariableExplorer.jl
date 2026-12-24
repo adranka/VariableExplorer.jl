@@ -180,6 +180,7 @@ const WINDOW_OPTIONS = Dict{String,Any}(
     "width" => 1200,
     "height" => 750,
     "autoHideMenuBar" => true,
+    "icon" => joinpath(ASSETS, Sys.iswindows() ? "logo.ico" : "logo.png"),
     "webPreferences" => Dict{String,Any}(
         # The page is plain web content; it needs no access to Node.
         "nodeIntegration" => false,
@@ -220,6 +221,9 @@ const ELECTRON_DOWNLOADS = """
 })()
 """
 
+# macOS ignores the icon of a window and shows that of the app, in the dock.
+const ELECTRON_DOCK_ICON = "electron.app.dock?.setIcon($(JSON.json(joinpath(ASSETS, "logo.png")))); true"
+
 # Electron uses X11 unless told otherwise, and quits if there is none, as in the sandbox of an
 # editor installed with Flatpak.
 function _display_args(env = ENV)
@@ -242,6 +246,7 @@ function _open_window!(ex::Explorer)
             app = ex.app = log === nothing ? start(devnull) : open(start, electron_log(log), "a")
             run(app, replace(ELECTRON_WATCHDOG, "JULIA_PID" => string(getpid())))
             run(app, ELECTRON_DOWNLOADS)
+            Sys.isapple() && run(app, ELECTRON_DOCK_ICON)
         end
         ex.window = Electron.Window(app, Electron.URI(url); options = WINDOW_OPTIONS)
     catch err
