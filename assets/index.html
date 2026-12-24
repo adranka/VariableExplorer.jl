@@ -16,6 +16,9 @@
       <h1>Workspace <span id="module" class="muted"></span></h1>
       <span id="scopes" class="switch" role="group" aria-label="Variables to list" hidden></span>
       <span id="status" class="status" role="status"></span>
+      <button id="layoutbtn" title="Where the list of variables is" aria-label="Layout" aria-haspopup="menu">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 3.5h12v9H2zM6.5 3.5v9" fill="none" stroke="currentColor"/></svg>
+      </button>
     </header>
     <div class="toolbar">
       <input id="filter" type="search" placeholder="Filter variables" aria-label="Filter variables" spellcheck="false">
@@ -27,7 +30,7 @@
     </div>
     <div id="vargrid" class="grid"></div>
   </section>
-  <div id="splitter" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize workspace"></div>
+  <div id="splitter" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize the list of variables" title="Drag to resize, double-click to reset, right-click to move the list"></div>
   <section id="detail" aria-label="Variable contents">
     <div id="empty" class="empty">
       <p>Double-click a variable to see all of it.</p>

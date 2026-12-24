@@ -2183,13 +2183,16 @@ window.addEventListener('resize', closeMenu);
 // Resizing the workspace and the panes
 
 // `start` is called when a drag of `splitter` starts, and returns what to do as the pointer moves.
-function onSplitterDrag(splitter, start) {
+// `end` is called after it.
+function onSplitterDrag(splitter, start, end = () => {}) {
   splitter.addEventListener('pointerdown', (down) => {
+    if (down.button !== 0) return;
     const move = start(down);
     const up = () => {
       splitter.classList.remove('dragging');
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      end();
     };
     splitter.classList.add('dragging');
     window.addEventListener('pointermove', move);
@@ -2197,17 +2200,67 @@ function onSplitterDrag(splitter, start) {
   });
 }
 
-(function initSplitter() {
+// The variable list is on one side of the tabs, and takes a share of the window, which is kept apart
+// for beside and above or below them. The choice is kept in a cookie: unlike `localStorage`, it is
+// still there when the explorer runs on another port, as it does each time it starts.
+const SIDES = { left: 'List on the left', right: 'List on the right', top: 'List on top', bottom: 'List at the bottom' };
+const LIST_SHARE = 0.4;
+
+(function initLayout() {
+  const layout = document.getElementById('layout');
   const splitter = document.getElementById('splitter');
-  const pane = document.getElementById('workspace');
-  onSplitterDrag(splitter, (down) => {
-    const startW = pane.getBoundingClientRect().width;
-    return (e) => { pane.style.width = `${Math.max(240, startW + e.clientX - down.clientX)}px`; };
+  const button = document.getElementById('layoutbtn');
+  let side = 'left';
+  const shares = { across: LIST_SHARE, down: LIST_SHARE };
+  const stacked = () => side === 'top' || side === 'bottom';
+  const axis = () => (stacked() ? 'down' : 'across');
+
+  const show = () => {
+    layout.dataset.side = side;
+    layout.style.setProperty('--list', String(shares[axis()]));
+    splitter.setAttribute('aria-orientation', stacked() ? 'horizontal' : 'vertical');
+  };
+  const save = () => { document.cookie = `variable_explorer_layout=${side}_${shares.across.toFixed(3)}_${shares.down.toFixed(3)}; max-age=31536000; path=/; samesite=strict`; };
+  const setShare = (share) => {
+    shares[axis()] = Math.max(0.1, Math.min(0.8, share));
+    show();
+  };
+
+  const saved = /(?:^|; )variable_explorer_layout=([a-z]+)_([\d.]+)_([\d.]+)/.exec(document.cookie);
+  if (saved && Object.hasOwn(SIDES, saved[1])) {
+    side = saved[1];
+    ['across', 'down'].forEach((k, i) => { shares[k] = Math.max(0.1, Math.min(0.8, Number(saved[i + 2]) || LIST_SHARE)); });
+  }
+  show();
+
+  const menu = (ev) => showMenu(ev, Object.entries(SIDES).map(([to, label]) => ({
+    label: `${to === side ? '✓ ' : ''}${label}`,
+    action: () => { side = to; show(); save(); },
+  })));
+  button.addEventListener('click', (e) => {
+    const r = button.getBoundingClientRect();   // the keyboard clicks without a position
+    menu({ clientX: r.left, clientY: r.bottom + 2, preventDefault: () => e.preventDefault() });
   });
+  splitter.addEventListener('contextmenu', menu);
+
+  // How much of the window the list gains if the splitter moves by some pixels.
+  const gain = (dx, dy) => {
+    const box = layout.getBoundingClientRect();
+    return (stacked() ? dy / box.height : dx / box.width) * (side === 'left' || side === 'top' ? 1 : -1);
+  };
+  onSplitterDrag(splitter, (down) => {
+    const list = document.getElementById('workspace').getBoundingClientRect(), box = layout.getBoundingClientRect();
+    // Its real size, which is more than its share if that is under the minimum.
+    const start = stacked() ? list.height / box.height : list.width / box.width;
+    return (e) => setShare(start + gain(e.clientX - down.clientX, e.clientY - down.clientY));
+  }, save);
+  splitter.addEventListener('dblclick', () => { setShare(LIST_SHARE); save(); });
   splitter.addEventListener('keydown', (e) => {
-    const w = pane.getBoundingClientRect().width;
-    if (e.key === 'ArrowLeft') pane.style.width = `${Math.max(240, w - 20)}px`;
-    if (e.key === 'ArrowRight') pane.style.width = `${w + 20}px`;
+    const by = (stacked() ? { ArrowUp: [0, -20], ArrowDown: [0, 20] } : { ArrowLeft: [-20, 0], ArrowRight: [20, 0] })[e.key];
+    if (!by) return;
+    e.preventDefault();
+    setShare(shares[axis()] + gain(...by));
+    save();
   });
 })();
 
