@@ -1141,6 +1141,25 @@ end
     @test ask("describe", "model", "path" => [Dict("section" => "Variables")])["nrows"] == 5
 end
 
+@testset "saving what is shown as something else" begin
+    file = joinpath(mktempdir(), "shown.jld2")
+    C = JuMP.Containers
+    vars = [:dense => C.DenseAxisArray([1.0, 2.0], ["a", "b"]), :sparse => C.SparseAxisArray(Dict((1, 2) => 3.0))]
+    @test isempty(VE.write_jld2(file, vars).skipped)
+    # A dataset is saved as its contents.
+    HDF5.h5open(joinpath(mktempdir(), "data.h5"), "w") do h
+        h["m"], h["n"] = [1 2; 3 4], 5
+        contents = joinpath(mktempdir(), "contents.jld2")
+        @test isempty(VE.write_jld2(contents, [:m => h["m"], :n => h["n"]]).skipped)
+        VE.JLD2.jldopen(io -> (@test io["m"] == [1 2; 3 4] && io["n"] == 5), contents)
+    end
+    VE.JLD2.jldopen(file) do io
+        for (name, x) in vars
+            @test typeof(io[String(name)]) == typeof(x) && io[String(name)] == x
+        end
+    end
+end
+
 @testset "benchmarks" begin
     trial(times) = BenchmarkTools.Trial(BenchmarkTools.Parameters(; evals = 3), times, zero(times), 2048, 4)
     t = trial([2000.0, 1000.0, 3000.0])

@@ -22,6 +22,9 @@ function VariableExplorer.showas(d::Dataset)
     return DatasetArray{T,length(n)}(d, n)
 end
 
+# A dataset is of no use without its file, so its contents are saved.
+VariableExplorer.tosave(d::Dataset) = VariableExplorer.tosave(VariableExplorer.showas(d))
+
 VariableExplorer.isremote(::DatasetArray) = true
 VariableExplorer.isondisk(::DatasetArray) = true
 VariableExplorer.canstore(::DatasetArray) = false

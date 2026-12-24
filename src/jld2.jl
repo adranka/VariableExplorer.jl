@@ -41,6 +41,9 @@ function write_jld2(file::AbstractString, vars)
     end
 end
 
+"What to write to a file for `x`: `x` itself, unless it is an array whose elements are elsewhere."
+tosave(@nospecialize(x)) = x isa AbstractArray ? hostcopy(x) : x
+
 "Write `vars`; if one can't be written, stop and return its position and the error."
 function _try_write_jld2(file, vars)
     JLD2.jldopen(file, "w") do io
@@ -48,8 +51,7 @@ function _try_write_jld2(file, vars)
         session = JLD2.JLDWriteSession()
         for (k, (name, v)) in enumerate(vars)
             try
-                v = showas(v)
-                write(io, String(name), v isa AbstractArray ? hostcopy(v) : v, session)
+                write(io, String(name), tosave(v), session)
             catch err
                 _log_error("Can't save a variable", err; name)
                 return k, err
