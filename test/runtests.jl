@@ -3,8 +3,12 @@ using Test
 using Dates
 using JLArrays: JLArray, JLArrays
 import DistributedArrays
+import AxisArrays
+import ComponentArrays
 import Infiltrator
+import LabelledArrays
 import LinearAlgebra
+import NamedArrays
 import CategoricalArrays
 import DataStructures
 import Dictionaries
@@ -1475,6 +1479,89 @@ end
     for a in (x[Ti = 1], v, plain)
         back = eval(Meta.parse(juliacode(a)))
         @test back == a && DimensionalData.lookup(back) == DimensionalData.lookup(a) && DimensionalData.name(DimensionalData.dims(back)) == DimensionalData.name(DimensionalData.dims(a))
+    end
+end
+
+# Evaluates code that **Copy as Julia** made, with `pkg` loaded.
+rebuilt(pkg, x) = (m = Module(:Rebuilt); Core.eval(m, :(using $pkg)); Core.eval(m, Meta.parse(juliacode(x))))
+
+@testset "NamedArrays.jl and AxisArrays.jl" begin
+    N, A = NamedArrays, AxisArrays
+    data = reshape(collect(1:24), 2, 3, 4)
+    ks = (["x", "y"], [10, 20, 30], [:p, :q, :r, :s])
+    named(data, ks) = N.NamedArray(data, ks, (:a, "b", :c)[1:length(ks)])
+    axed(data, ks) = A.AxisArray(data, map((n, k) -> A.Axis{n}(k), (:a, :b, :c)[1:length(ks)], ks)...)
+    for (make, pkg) in ((named, :NamedArrays), (axed, :AxisArrays))
+        x = make(copy(data), ks)
+        l = VE.axislabels(x)
+        @test l.names == (:a, :b, :c) && l.keys == ks && l.data isa Array
+        d = VE.describe(x)
+        @test d["kind"] == "grid" && d["dimnames"] == ["a", "b", "c"] && d["dimkeys"] == [["x", "y"], ["10", "20", "30"], [":p", ":q", ":r", ":s"]]
+        for (r, c) in ((1, 2), (3, 2))
+            s = VE.array_slice(x, [2, 1, 3], r, c)
+            @test VE.grid_slice(s, 0, 9, 0, 9) == VE.grid_slice(VE.array_slice(data, [2, 1, 3], r, c), 0, 9, 0, 9)
+            @test VE.slice_labels(s, 0, 2, 0, 9) == Dict("rowkeys" => r == 1 ? ["x", "y"] : [":p", ":q"], "colkeys" => ["10", "20", "30"])
+            back = rebuilt(pkg, s)
+            @test Array(back) == Array(s) && VE.axislabels(back).keys == VE.axislabels(s).keys && VE.axislabels(back).names == VE.axislabels(s).names
+        end
+        s = VE.array_slice(x, [2, 1, 3], 3, 2)
+        @test VE.set_cell!(s, 4, 1, "-1") == -1 && parent(x)[2, 2, 4] == -1
+        t = VE.tablecolumns(VE.tableview(make(copy(data), ks)))
+        @test VE.Tables.columnnames(t) == [:a, :b, :c, :value] && VE.table_slice(t, 23, 24, 0, 4) == [["y", 30, ":s", 24]]
+        v = make([1.5, 2.5], (["u", "v"],))
+        @test VE.viewkind(v) === :grid && VE.preview(v) == "[1.5, 2.5]" && VE.slice_labels(v, 0, 9, 0, 1)["rowkeys"] == ["u", "v"]
+        g = make(JLArray(data[:, :, 1]), ks[1:2])
+        @test VE.grid_slice(g, 0, 2, 1, 3) == [[3, 5], [4, 6]] && VE.set_cell!(g, 1, 1, "9") == 9 && Array(parent(g))[1, 2] == 9
+    end
+    plain = A.AxisArray([1 2; 3 4])
+    @test VE.describe(plain)["haskeys"] == [false, false] && rebuilt(:AxisArrays, plain) == plain
+end
+
+@testset "ComponentArrays.jl" begin
+    C = ComponentArrays
+    x = C.ComponentArray(a = 1.0, b = [2.0, 3.0], c = (d = 4.0, e = [5.0 6.0; 7.0 8.0]), f = [(g = 1.0, h = 2.0), (g = 3.0, h = 4.0)])
+    l = VE.axislabels(x)
+    @test only(l.keys) == C.labels(x) && l.data isa Vector && l.names == (nothing,)
+    @test VE.slice_labels(x, 2, 5, 0, 1)["rowkeys"] == ["b[2]", "c.d", "c.e[1,1]"]
+    @test VE.preview(C.ComponentArray(a = 1.0, b = [2.0, 3.0])) == "(a = 1.0, b = [2.0, 3.0])" && VE.sizestring(x) == "12"
+    @test VE.set_cell!(x, 5, 0, "9") == 9 && x.c.e[1, 1] == 9
+    back = rebuilt(:ComponentArrays, x)
+    @test back == x && C.getaxes(back) == C.getaxes(x)
+    @test VE.table_slice(VE.tablecolumns(VE.tableview(x)), 3, 4, 0, 2) == [["c.d", 4.0]]
+
+    m = x * x'
+    @test map(collect, VE.axislabels(m).keys) == (C.labels(x), C.labels(x)) && VE.grid_slice(m, 0, 1, 4, 5) == [[9.0]]
+    @test VE.slice_labels(m, 0, 1, 11, 99) == Dict("rowkeys" => ["a"], "colkeys" => ["f[2].h"])
+    back = rebuilt(:ComponentArrays, m)
+    @test back == m && C.getaxes(back) == C.getaxes(m)
+    # Names for the rows only, and for some of them.
+    half = C.ComponentArray([1.0 2.0; 3.0 4.0; 5.0 6.0], C.Axis(a = 1, b = 3), C.FlatAxis())
+    @test VE.describe(half)["haskeys"] == [true, false] && VE.slice_labels(half, 0, 3, 0, 2) == Dict("rowkeys" => ["a", "[2]", "b"], "colkeys" => nothing)
+    @test VE.set_cell!(half, 3, 1, "7") == 7 && half[3, 2] == 7
+    # Labels are made only when they are looked at.
+    big = C.ComponentArray(layer = (weight = zeros(1000, 1000), bias = zeros(1000)))
+    @test VE.slice_labels(big, 999_999, 1_000_001, 0, 1)["rowkeys"] == ["layer.weight[1000,1000]", "layer.bias[1]"]
+    @test (VE.listinfo(big); @allocated(VE.listinfo(big))) < 1_000_000
+    g = C.ComponentArray(JLArray([1.0, 2.0, 3.0]), C.Axis(a = 1, b = 2:3))
+    @test VE.grid_slice(g, 1, 3, 0, 1) == [[2.0], [3.0]] && VE.set_cell!(g, 2, 0, "9") == 9 && Array(C.getdata(g))[2] == 9
+    @test VE.preview(g) isa String && VE.slice_labels(g, 0, 3, 0, 1)["rowkeys"] == ["a", "b[1]", "b[2]"]
+end
+
+@testset "LabelledArrays.jl" begin
+    L = LabelledArrays
+    v, s = L.LVector(a = 1.0, b = 2.0), L.SLVector(a = 1.0, b = 2.0)
+    for x in (v, s)
+        @test VE.viewkind(x) === :grid && VE.preview(x) == "[1.0, 2.0]" && VE.slice_labels(x, 0, 9, 0, 1)["rowkeys"] == ["a", "b"]
+        @test juliacode(x) == (x === v ? "LVector" : "SLVector") * "(a = 1.0, b = 2.0)" && typeof(rebuilt(:LabelledArrays, x)) == typeof(x)
+    end
+    @test VE.set_cell!(v, 2, 0, "9") == 9 && v.b == 9
+    r = L.LArray{(a = 1:2, b = 4:5, c = 6)}(collect(1.0:6.0))
+    @test only(VE.axislabels(r).keys) == ["a[1]", "a[2]", "[3]", "b[1]", "b[2]", "c"]
+    @test typeof(rebuilt(:LabelledArrays, r)) == typeof(r) && rebuilt(:LabelledArrays, r) == r
+    # The labels of a matrix aren't those of its rows and columns.
+    for m in (L.LArray((2, 2); a = 1, b = 2, c = 3, d = 4), L.SLArray{Tuple{2,2},(:a, :b, :c, :d)}((1, 2, 3, 4)))
+        @test VE.axislabels(m) === nothing && VE.preview(m) == "[1 3; 2 4]" && VE.grid_slice(m, 0, 2, 0, 2) == [[1, 3], [2, 4]]
+        @test typeof(rebuilt(:LabelledArrays, m)) == typeof(m) && rebuilt(:LabelledArrays, m) == m
     end
 end
 

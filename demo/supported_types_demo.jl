@@ -19,6 +19,7 @@ using VariableExplorer
 using AxisKeys: KeyedArray
 using CategoricalArrays: categorical
 using Colors: Gray, HSV, RGB, RGBA, @colorant_str
+using ComponentArrays: ComponentArray
 using DataFrames: DataFrame
 using DataStructures: BinaryMinHeap, Queue, SortedMultiDict, counter
 using Dates
@@ -32,6 +33,7 @@ using HDF5: h5open
 using InfiniteArrays: ∞
 using JLArrays: JLArray, JLArrays
 using LinearAlgebra: Symmetric, cholesky, eigen, lu, qr, svd
+using NamedArrays: NamedArray
 using OffsetArrays: OffsetArray
 using Random: Random
 using SparseArrays: sprand, spdiagm
@@ -195,6 +197,8 @@ end
 
 keyed_matrix = KeyedArray(round.(10 .+ 15 .* rand(12, 3); digits = 1); month = Dates.monthabbr.(1:12), city = ["Paris", "Lima", "Oslo"])
 keyed_dimensional = DimArray(rand(5, 4, 6), (X(10:10:50), Y([:a, :b, :c, :d]), Ti(Date(2026):Month(1):Date(2026, 6))); name = :signal)
+keyed_named = NamedArray([90 72; 65 88; 70 95], (["Ann", "Bob", "Cleo"], ["math", "art"]), ("student", "subject"))
+keyed_components = ComponentArray(layer = (weight = rand(3, 2), bias = rand(3)), scale = 1.5)
 
 # ---------------------------------------------------------------------------
 # Special arrays

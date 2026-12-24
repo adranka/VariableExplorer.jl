@@ -72,7 +72,8 @@ Some array types also get special treatment:
 
 | Package | What's different |
 | --- | --- |
-| AxisKeys.jl, DimensionalData.jl | The keys are used as row and column headers |
+| AxisKeys.jl, DimensionalData.jl, NamedArrays.jl, AxisArrays.jl | The keys are used as row and column headers |
+| ComponentArrays.jl, LabelledArrays.jl | The name of each element is its header, such as `layer.weight[2,1]` |
 | JuMP.jl containers | The same for a `DenseAxisArray`. A `SparseAxisArray` is a table of its keys and values |
 | SparseArrays | Can show just the stored values |
 | CategoricalArrays.jl | Sorted by level, and edited by picking a level |
