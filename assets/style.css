@@ -301,7 +301,8 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
 .switch { display: inline-flex; }
 .switch[hidden] { display: none; }
 .switch button:first-child { border-radius: 4px 0 0 4px; }
-.switch button:last-child { border-radius: 0 4px 4px 0; border-left: none; }
+.switch button:not(:first-child) { border-left: none; }
+.switch button:last-child { border-radius: 0 4px 4px 0; }
 .pane-header h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #scopes { flex: none; }
 #scopes button { border: 1px solid var(--border); background: var(--bg-pane); color: var(--fg); padding: 1px 8px; font: inherit; cursor: pointer; }

@@ -269,7 +269,7 @@ end
 # Rebinding a debugger's copy of a local variable wouldn't change the program's own.
 # Nor can a variable be set to a new value of what is only shown in its place (see `showas`).
 _editable(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && editable(srv.tracker.mod, name, path, x) &&
-    !_incopy(srv, name, path) &&
+    !any(s -> haskey(s, "section"), path) && !_incopy(srv, name, path) &&
     (viewkind(x) !== :text || (srv.session === nothing && _showsitself(srv, name)))
 
 "Whether `path` leads through a column that its table made for us, so that an edit would be lost."
@@ -312,7 +312,43 @@ function _target(srv::ExplorerServer, msg)
     found === nothing && throw(VariableGone(name))
     path = get(msg, "path", nothing)
     path === nothing && (path = Any[])
-    return name, path, resolve_path(something(found), path; pivot = (x, step) -> _pivot(srv, x, step))
+    return name, path, _resolve(srv, something(found), path)
+end
+
+_resolve(srv::ExplorerServer, @nospecialize(root), path) =
+    resolve_path(root, path; pivot = (x, step) -> _pivot(srv, x, step), section = (x, name) -> _section(srv, x, name))
+
+"The value that `make` returns, cached under `key` until the next command. `x`, whose `objectid` is in the key, is kept with it."
+function _cached(make, srv::ExplorerServer, key::String, @nospecialize(x))
+    cached = @lock srv.lock get(srv.tablecache, key, nothing)
+    cached === nothing || return cached[2]
+    v = make()
+    @lock srv.lock srv.tablecache[key] = (x, v)
+    return v
+end
+
+_sections(srv::ExplorerServer, @nospecialize(x)) = _cached(() -> section_list(x), srv, "sections|$(objectid(x))", x)
+_section(srv::ExplorerServer, @nospecialize(x), name) = _cached(() -> find_section(_sections(srv, x), name), srv, "section|$(objectid(x))|$name", x)
+
+"Add to `d`, the description of `x` at `path`, the sections to switch between."
+function _add_sections!(d, srv::ExplorerServer, name, path, @nospecialize(x))
+    x isa Union{PivotOutput,DerivedTable} && section_parent(path) === nothing && return d
+    k = section_parent(path)
+    whole = k === nothing ? (x isa Picture ? x.value : x) : _resolve(srv, something(lookup(srv.tracker, name)), path[1:k])
+    list = try
+        _sections(srv, whole)
+    catch err
+        _log_error("Can't list the sections of a value", err; name)
+        d["note"] = _truncate("no sections: " * sprint(showerror, err), 200)
+        return d
+    end
+    merge!(d, section_info(whole, list))
+    if k !== nothing && any(s -> first(s) == path[k+1]["section"], list)
+        d["type"] = typestring(whole)
+        # A section that is a picture has no other view.
+        x isa Picture && length(path) == k + 1 && foreach(key -> delete!(d, key), ("tableview", "plainview", "opentable"))
+    end
+    return d
 end
 
 const MAX_CACHED_PIVOTS = 8
@@ -429,6 +465,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
     if type == "describe"
         name, path, x = _target(srv, msg)
         d = describe(x; tablecache = v -> _columns(srv, name, path, v), from = Int(get(msg, "from", 0)))
+        _add_sections!(d, srv, name, path, x)
         d["version"] = version_of(srv.tracker, name)
         d["undo"] = _undo_count(srv, name, JSON.json(path))
         d["editable"] = _editable(srv, name, path, x)
@@ -450,7 +487,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
             step = isempty(path) ? nothing : last(path)
             if step !== nothing && haskey(step, "s")
                 # The keys of the slice itself, which the slice no longer has.
-                whole = resolve_path(something(lookup(srv.tracker, name)), path[1:end-1])
+                whole = _resolve(srv, something(lookup(srv.tracker, name)), path[1:end-1])
                 reply["at"] = position_labels(whole, step["s"])
             end
         elseif kind === :table

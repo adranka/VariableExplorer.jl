@@ -48,6 +48,7 @@ this page are public, so they change only in a breaking release. Anything else i
 | Has a long or unclear preview, or no size | [`preview`](@ref VariableExplorer.preview), [`sizestring`](@ref VariableExplorer.sizestring) |
 | Opens in the wrong viewer | [`viewkind`](@ref VariableExplorer.viewkind) |
 | Stands for an array or table, but isn't one | [`showas`](@ref VariableExplorer.showas) |
+| Has several parts worth a view of their own | [`sections`](@ref VariableExplorer.sections) |
 | Shouldn't be listed | [`showvariable`](@ref VariableExplorer.showvariable) |
 | Is an array with names or keys for its dimensions | [`axislabels`](@ref VariableExplorer.axislabels) |
 | Is a sparse array | [`storedentries`](@ref VariableExplorer.storedentries) |
@@ -72,6 +73,26 @@ VariableExplorer.showas(t::Track) = [(; x, y) for (x, y) in t.points]
 
 A `Track` now opens as a table with the columns `x` and `y`. `showas` is called often, so return a
 wrapper or a view when making a copy would be slow.
+
+### A type with several parts
+
+```julia
+struct Fit
+    names::Vector{String}
+    estimates::Vector{Float64}
+    residuals::Vector{Float64}
+end
+
+VariableExplorer.sections(f::Fit) = (
+    "Estimates" => (; name = f.names, estimate = f.estimates),
+    "Residuals" => f.residuals,
+    "Squares" => () -> abs2.(f.residuals),      # only worked out when it is opened
+)
+```
+
+The tab of a `Fit` opens with the table of estimates, and gets the buttons **Estimates**,
+**Residuals**, **Squares** and **Fields**. Sections can't be edited. They are kept until the next
+command.
 
 ### An array with names and keys
 

@@ -17,6 +17,13 @@ using InfiniteArrays: InfiniteArrays, ∞
 using OffsetArrays: OffsetArray
 import REPL
 using AxisKeys: KeyedArray, NamedDimsArray, axiskeys, dimnames
+import BenchmarkTools
+import Distributions
+import GLM
+import Graphs
+import HiGHS
+import JuMP
+import MixedModels
 
 # Reading single elements of these arrays is an error from here on.
 JLArrays.allowscalar(false)
@@ -91,6 +98,14 @@ Base.IteratorSize(::Type{Cursor}) = Base.SizeUnknown()
 Base.iterate(c::Cursor, _ = nothing) = c.left == 0 ? nothing : (c.left -= 1; ((a = c.left,), nothing))
 
 # Values whose methods throw.
+# With sections, of which one is found only when asked for.
+mutable struct Study
+    data::Vector{Float64}
+    parts::Any
+end
+const SECTION_CALLS = Ref(0)
+VariableExplorer.sections(s::Study) = s.parts === :bad ? error("no parts") : s.parts
+
 struct BadSize <: AbstractVector{Int} end
 Base.size(::BadSize) = error("no size")
 struct BadMethods
@@ -919,6 +934,248 @@ juliacode(x) = sprint(VE.write_julia, x)
     @test !ask("describe", "A", stored)["editable"] && edit("A", 5, 0, 0.0, "9")["value"] == 9 && nnz(A) == 4
     @test ask("slice", "A", stored)["rows"][1] == [5, 1, 9.0]
     @test eval(Meta.parse(juliacode(A))) == A && startswith(sprint(VE.write_delimited, VE.tableview(A), ','), "row,column,value\n5,1,9.0\n")
+end
+
+@testset "sections" begin
+    m = Module(:SectionTest)
+    A = sparse([1, 3], [2, 2], [1.5, 2.5], 100, 200)
+    fig = Drawing("image/svg+xml", codeunits("<svg/>"))
+    lazy() = (SECTION_CALLS[] += 1; (; x = [3, 1, 2], y = ["a", "b", "c"]))
+    s = Study([1.0, 2.0], ["Table" => lazy, "Sparse" => A, "Data" => [1.0, 2.0], "Picture" => VE.Picture(fig), "Drawing" => fig])
+    Core.eval(m, :(s = $s; n = 1))
+    srv, ask, edit = asker(m)
+    at(name, more...) = "path" => Any[Dict("section" => name), more...]
+    names = ["Table", "Sparse", "Data", "Picture", "Drawing"]
+
+    d = ask("describe", "s")
+    @test d["kind"] == "tree" && d["sections"] == names && d["sectionplain"] == "Fields"
+    @test SECTION_CALLS[] == 0 && !haskey(ask("describe", "n"), "sections")
+    d = ask("describe", "s", at("Table"))
+    @test d["kind"] == "table" && d["sections"] == names && d["type"] == VE.typestring(s) && d["size"] == "3×2" && !d["editable"]
+    # Sorted, summarized, opened and pivoted as any table, and made only once.
+    @test ask("slice", "s", at("Table"), "sort" => [Dict("col" => 0, "desc" => false)])["rows"] == [[1, "b"], [2, "c"], [3, "a"]]
+    @test ask("summary", "s", at("Table"), "col" => 0)["max"] == 3
+    @test ask("describe", "s", at("Table", Dict("t" => [2, 2])))["text"] == "b"
+    d = ask("describe", "s", at("Table", Dict("p" => Dict("rows" => [Dict("col" => "y")], "values" => [Dict("col" => "x", "agg" => "sum")]))))
+    @test d["kind"] == "table" && !haskey(d, "sections")
+    @test SECTION_CALLS[] == 1
+    # A section can have another view of its own.
+    d = ask("describe", "s", at("Sparse"))
+    @test d["kind"] == "grid" && d["tableview"] == "Stored values" && d["sections"] == names
+    d = ask("describe", "s", at("Sparse", Dict("v" => "table")))
+    @test d["kind"] == "table" && d["nrows"] == 2 && d["tableview"] == "Stored values" && d["sections"] == names
+    d = ask("describe", "s", at("Drawing"))
+    @test d["kind"] == "tree" && d["tableview"] == "Image" && d["opentable"]
+    @test ask("describe", "s", at("Drawing", Dict("v" => "table")))["kind"] == "image"
+    # Or be a picture and nothing else.
+    d = ask("describe", "s", at("Picture"))
+    @test d["kind"] == "image" && !haskey(d, "tableview") && startswith(d["image"], "data:image/svg+xml")
+    # It could be made anew each time, so it can't be edited.
+    @test !ask("describe", "s", at("Data"))["editable"]
+    @test_throws "can't be edited" ask("set_cell", "s", at("Data"), "row" => 1, "col" => 0, "old" => 1.0, "value" => "5", "version" => VE.version_of(srv.tracker, "s"))
+    @test ask("describe", "s", "path" => [Dict("f" => 1)])["editable"]
+
+    # When a section goes, its tab shows the value itself, and what is inside the section is gone.
+    s.parts = ("Data" => [1.0],)
+    empty!(srv.tablecache)
+    d = ask("describe", "s", at("Table"))
+    @test d["kind"] == "tree" && d["sections"] == ["Data"]
+    @test_throws VE.EntryGone ask("describe", "s", at("Table", Dict("t" => [2, 2])))
+    s.parts = nothing
+    empty!(srv.tablecache)
+    @test !haskey(ask("describe", "s", at("Table", Dict("v" => "table"))), "sections")
+    # The rest is still there if the sections can't be listed.
+    s.parts = :bad
+    empty!(srv.tablecache)
+    d = ask("describe", "s")
+    @test d["kind"] == "tree" && !haskey(d, "sections") && occursin("no parts", d["note"])
+end
+
+# The rows of a section of `x`, which is a table.
+sectionnames(x) = first.(VE.section_list(x))
+sectionvalue(x, name) = something(VE.find_section(VE.section_list(x), name))
+sectionrows(x, name) = VE.table_slice(VE.tablecolumns(sectionvalue(x, name)), 0, 1000, 0, 100)
+
+@testset "regressions" begin
+    x = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+    y = 1 .+ 2x .+ [0.1, -0.1, 0.2, -0.2, 0.1, -0.1]
+    model = GLM.lm(GLM.@formula(y ~ x), (; x, y))
+    for m in (model, GLM.lm([ones(6) x], y))
+        @test sectionnames(m) == ["Coefficients", "Fit", "Observations"]
+        rows = sectionrows(m, "Coefficients")
+        @test [r[2] for r in rows] ≈ GLM.coef(m) && length(rows[1]) == 7
+        fit = Dict(sectionrows(m, "Fit"))
+        @test fit["Observations"] == 6 && fit["R²"] ≈ GLM.r2(m) && fit["AIC"] ≈ GLM.aic(m)
+        @test all(r -> r[1] ≈ r[2] + r[3], sectionrows(m, "Observations"))
+    end
+    @test [r[1] for r in sectionrows(model, "Coefficients")] == ["(Intercept)", "x"]
+    # It has no R² or residuals.
+    m = GLM.glm([ones(6) x], [0, 0, 1, 0, 1, 1], GLM.Binomial())
+    @test sectionnames(m) == ["Coefficients", "Fit", "Observations"] && !haskey(Dict(sectionrows(m, "Fit")), "R²")
+
+    g = repeat(["a", "b", "c", "d"], 15)
+    h = repeat(["u", "v", "w"]; inner = 20)
+    x = [sin(7i) for i in 1:60]
+    y = [2x[i] + Dict("a" => -1, "b" => 0.5, "c" => 1, "d" => -0.5)[g[i]] * (1 + x[i]) + Dict("u" => 1, "v" => 0, "w" => -1)[h[i]] + cos(13i) for i in 1:60]
+    m = MixedModels.fit(MixedModels.MixedModel, MixedModels.@formula(y ~ 1 + x + (1 + x | g) + (1 | h)), (; x, y, g, h); progress = false)
+    # MixedModels.jl prints an error when asked for the R² of one.
+    names = @test_logs sectionnames(m)
+    @test names[1:4] == ["Coefficients", "Fit", "Observations", "Variance components"] && Set(names[5:end]) == Set(["Random effects: g", "Random effects: h"])
+    rows = sectionrows(m, "Variance components")
+    @test length(rows) == 4 && rows[end][1] == "Residual" && all(r -> r[3] ≈ r[4]^2, rows) && rows[end][4] ≈ MixedModels.sdest(m)
+    vc = MixedModels.VarCorr(m).σρ
+    @test Dict((r[1], r[2]) => r[5] for r in rows)[("g", "x")] == string(round(vc.g.ρ[1]; digits = 2))
+    @test length(sectionrows(m, "Random effects: g")) == 4 && length(sectionrows(m, "Random effects: h")) == 3
+end
+
+@testset "graphs" begin
+    g = Graphs.cycle_graph(5)
+    @test VE.preview(g) == "undirected graph, 5 vertices, 5 edges" && VE.sizestring(g) == "5 vertices" && VE.viewkind(g) === :tree
+    @test sectionnames(g) == ["Edges", "Vertices", "Adjacency matrix"]
+    @test sectionrows(g, "Edges") == [[1, 2], [1, 5], [2, 3], [3, 4], [4, 5]]
+    @test sectionrows(g, "Vertices") == [[v, 2] for v in 1:5]
+    @test sectionvalue(g, "Adjacency matrix") == Graphs.adjacency_matrix(g)
+    g = Graphs.path_digraph(2)
+    @test VE.preview(g) == "directed graph, 2 vertices, 1 edge" && sectionrows(g, "Vertices") == [[1, 0, 1], [2, 1, 0]]
+    @test isempty(sectionrows(Graphs.SimpleGraph(3), "Edges"))
+end
+
+@testset "optimization models" begin
+    columns(x, name) = collect(VE.Tables.columnnames(VE.tablecolumns(sectionvalue(x, name))))
+    column(x, name, col) = collect(VE.Tables.getcolumn(VE.tablecolumns(sectionvalue(x, name)), col))
+    solver() = (m = JuMP.Model(HiGHS.Optimizer); JuMP.set_silent(m); m)
+    m = solver()
+    JuMP.@variable(m, 0 <= x <= 4)
+    JuMP.@variable(m, y == 2)
+    JuMP.@variable(m, z >= 0)
+    JuMP.@variable(m)
+    JuMP.@constraint(m, total, x + y + z <= 5)
+    JuMP.@constraint(m, x - z >= -1)
+    JuMP.@objective(m, Max, 3x + 2z)
+
+    @test sectionnames(m) == ["Solution", "Variables", "Constraints"] && VE.viewkind(m) === :tree
+    @test VE.preview(m) == "4 variables, 2 constraints, OPTIMIZE_NOT_CALLED" && VE.sizestring(m) == "4 variables"
+    # Before it is solved there are no results, and JuMP has nothing to warn about.
+    s = @test_logs Dict(sectionrows(m, "Solution"))
+    @test s["Status"] == "OPTIMIZE_NOT_CALLED" && s["Solver"] == "HiGHS" && !haskey(s, "Objective value") && !haskey(s, "Solve time (s)")
+    @test columns(m, "Variables") == [:name, :lower, :upper, :fixed, :kind] && columns(m, "Constraints") == [:name, :constraint]
+    @test sectionrows(m, "Variables")[1:3] == [["x", 0, 4, false, "continuous"], ["y", 2, 2, true, "continuous"], ["z", 0, "missing", false, "continuous"]]
+    @test column(m, "Variables", :name)[4] == "_[4]"
+    @test Dict(sectionrows(m, "Constraints"))["total"] == "x + y + z ≤ 5" && any(startswith("x - z"), column(m, "Constraints", :constraint))
+
+    JuMP.optimize!(m)
+    @test endswith(VE.preview(m), ", OPTIMAL")
+    s = Dict(sectionrows(m, "Solution"))
+    @test s["Objective value"] ≈ 9 && s["Sense"] == "MAX_SENSE" && s["Objective"] == "3 x + 2 z" && s["Solve time (s)"] isa Real
+    @test column(m, "Variables", :value)[1:3] ≈ [3, 2, 0] && column(m, "Variables", :reduced_cost)[1:3] ≈ [0, -3, -1]
+    i = findfirst(==("total"), column(m, "Constraints", :name))
+    @test column(m, "Constraints", :value)[i] ≈ 5 && column(m, "Constraints", :dual)[i] ≈ -3
+    @test VE.describe(sectionvalue(m, "Constraints"))["columns"][4]["numeric"]
+    # A change makes the solution out of date.
+    JuMP.set_upper_bound(x, 1)
+    @test columns(m, "Variables") == [:name, :lower, :upper, :fixed, :kind] && !haskey(Dict(sectionrows(m, "Solution")), "Objective value")
+
+    # An integer model has no duals.
+    m = solver()
+    JuMP.@variable(m, a, Bin)
+    JuMP.@variable(m, 0 <= b <= 2.5, Int)
+    JuMP.@constraint(m, a + b <= 10)
+    JuMP.@objective(m, Max, a + b)
+    JuMP.optimize!(m)
+    @test columns(m, "Variables") == [:name, :value, :lower, :upper, :fixed, :kind] && columns(m, "Constraints") == [:name, :constraint, :value]
+    @test column(m, "Variables", :value) ≈ [1, 2] && column(m, "Variables", :kind) == ["binary", "integer"]
+
+    m = JuMP.Model()
+    @test VE.preview(m) == "0 variables, 0 constraints, OPTIMIZE_NOT_CALLED"
+    @test isempty(sectionrows(m, "Variables")) && isempty(sectionrows(m, "Constraints")) && !isempty(sectionrows(m, "Solution"))
+    JuMP.@variable(m, p in JuMP.Parameter(3))
+    JuMP.@variable(m, v[1:2])
+    JuMP.@constraint(m, v in JuMP.SecondOrderCone())
+    @test column(m, "Variables", :kind) == ["parameter", "continuous", "continuous"] && length(sectionrows(m, "Constraints")) == 1
+    # What throws for one constraint isn't asked of others of its type.
+    calls = Ref(0)
+    @test all(ismissing, Base.get_extension(VE, :JuMPExt).each(_ -> (calls[] += 1; error()), [1, 2, 3], Int)) && calls[] == 1
+end
+
+@testset "containers of JuMP" begin
+    C = JuMP.Containers
+    code(x) = juliacode(VE.showas(x))
+    data = reshape(collect(1.0:24.0), 2, 3, 4)
+    x = C.DenseAxisArray(copy(data), ["x", "y"], 5:7, [:p, :q, :r, :s]; names = (:a, :b, Symbol("#3")))
+    s = VE.showas(x)
+    d = VE.describe(s)
+    @test d["kind"] == "grid" && d["dimnames"] == ["a", "b", nothing] && d["type"] == "DenseAxisArray{Float64, 3}" && d["size"] == "2×3×4"
+    @test d["dimkeys"] == [["x", "y"], ["5", "6", "7"], [":p", ":q", ":r", ":s"]] && d["firsts"] == [1, 1, 1]
+    slice = VE.array_slice(s, [2, 1, 3], 3, 2)               # transposed
+    @test VE.grid_slice(slice, 0, 9, 0, 9) == [[data[2, j, k] for j in 1:3] for k in 1:4]
+    @test VE.slice_labels(slice, 1, 3, 2, 9) == Dict("rowkeys" => [":q", ":r"], "colkeys" => ["7"])
+    @test VE.set_cell!(slice, 4, 1, "-1") == -1 && x["y", 6, :s] == -1
+    @test VE.table_slice(VE.tablecolumns(VE.tableview(s)), 1, 2, 0, 9) == [["y", 5, ":p", 2]]
+    using_jump = Module(:UsingJuMP)
+    Core.eval(using_jump, :(using JuMP))
+    back = Core.eval(using_jump, Meta.parse(code(x)))
+    @test back == x && back.names == x.names && axes(back) == axes(x)
+    @test Core.eval(using_jump, Meta.parse(juliacode(slice))).data == slice
+
+    model = JuMP.Model()
+    JuMP.@variable(model, v[["a", "b"]])
+    JuMP.@variable(model, w[i = 1:3, j = 1:3; i < j])
+    @test VE.listinfo(v)["preview"] == "JuMP.VariableRef[v[a], v[b]]" || VE.listinfo(v)["preview"] == "VariableRef[v[a], v[b]]"
+    @test VE.grid_slice(VE.showas(v), 0, 9, 0, 1) == [["v[a]"], ["v[b]"]]
+    i = VE.listinfo(w)
+    @test i["kind"] == "table" && i["size"] == "3 entries" && i["type"] == "SparseAxisArray{$(VE.typestring(v["a"])), 2}"
+    t = VE.showas(w)
+    @test VE.table_slice(VE.tablecolumns(t), 0, 9, 0, 9) == [[1, 2, "w[1,2]"], [1, 3, "w[1,3]"], [2, 3, "w[2,3]"]]
+    @test VE.Tables.columnnames(VE.tablecolumns(t)) == [:i, :j, :value]
+    e = C.SparseAxisArray(Dict{Tuple{Int},Float64}())
+    @test VE.describe(VE.showas(e))["nrows"] == 0 && VE.Tables.columnnames(VE.tablecolumns(VE.showas(e))) == [:dim_1, :value]
+
+    # Through the server. A cell of a dense one can be edited, but not one of a table made for us.
+    m = Module(:ContainerTest)
+    Core.eval(m, :(x = $x; w = $w; model = $model))
+    srv, ask, edit = asker(m)
+    @test ask("describe", "x")["editable"] && !ask("describe", "w")["editable"]
+    r = ask("slice", "x", "path" => [Dict("s" => [1, 1, 2], "r" => 1, "c" => 2)])
+    @test r["rows"] == [[7, 9, 11], [8, 10, 12]] && r["rowkeys"] == ["x", "y"] && r["at"][3] == ":q"
+    @test ask("slice", "w")["rows"][1] == [1, 2, "w[1,2]"]
+    @test ask("describe", "model", "path" => [Dict("section" => "Variables")])["nrows"] == 5
+end
+
+@testset "benchmarks" begin
+    trial(times) = BenchmarkTools.Trial(BenchmarkTools.Parameters(; evals = 3), times, zero(times), 2048, 4)
+    t = trial([2000.0, 1000.0, 3000.0])
+    @test sectionnames(t) == ["Statistics", "Samples"] && VE.sizestring(t) == "3 samples"
+    s = Dict(sectionrows(t, "Statistics"))
+    @test s["Minimum time"] == "1.000 μs" && s["Memory"] == "2.00 KiB" && s["Allocations"] == "4" && s["Evaluations per sample"] == "3"
+    @test sectionrows(t, "Samples") == [[2000, 0], [1000, 0], [3000, 0]]
+    @test isempty(sectionnames(trial(Float64[]))) && Dict(sectionrows(trial([5.0]), "Statistics"))["Standard deviation"] == ""
+    g = BenchmarkTools.BenchmarkGroup()
+    @test isempty(sectionnames(g))
+    g["sum"]["b"], g["sum"]["a"], g["c"] = t, trial([5.0]), BenchmarkTools.@benchmarkable(1 + 1)
+    @test sectionrows(g, "Results") == [["sum / a", 5, 5, 2048, 4, 1], ["sum / b", 1000, 2000, 2048, 4, 3]]
+end
+
+@testset "distributions" begin
+    D = Distributions
+    for d in (D.Normal(3, 2), D.Cauchy(), D.Beta(0.5, 0.5), D.Exponential(), D.Uniform(0, 1e-9), D.truncated(D.Normal(), 0, 1), D.MixtureModel([D.Normal(), D.Normal(4, 1)]))
+        @test sectionnames(d) == ["Density", "Statistics", "Quantiles"]
+    end
+    for d in (D.Poisson(3), D.Binomial(100_000, 0.5), D.Bernoulli(0.2), D.Dirac(2), D.DiscreteNonParametric([1.5, 3.0], [0.4, 0.6]), D.Categorical([0.2, 0.8]))
+        @test sectionnames(d) == ["Probabilities", "Statistics", "Quantiles"]
+    end
+    d = D.Normal(3, 2)
+    s = Dict(sectionrows(d, "Statistics"))
+    @test s["Mean"] == 3 && s["Standard deviation"] == 2 && s["Maximum"] == "Inf"
+    @test only(r[2] for r in sectionrows(d, "Quantiles") if r[1] == 0.5) ≈ 3
+    # The plots have no coordinates that aren't numbers, and a bar for each value.
+    svg(d, name) = String(first(VE.draw(sectionvalue(d, name).value)))
+    for d in (D.Normal(3, 2), D.Beta(0.5, 0.5), D.Uniform(0, 1e-9))
+        @test !occursin(r"NaN|Inf", svg(d, "Density")) && endswith(svg(d, "Density"), "</svg>")
+    end
+    @test count("V", svg(D.DiscreteNonParametric([1.5, 3.0], [0.4, 0.6]), "Probabilities")) == 2
+    @test count("V", svg(D.Binomial(100_000, 0.5), "Probabilities")) <= 300
+    d = D.MvNormal([1.0, 2.0], [2.0 0.5; 0.5 1.0])
+    @test sectionnames(d) == ["Mean", "Covariance"] && sectionvalue(d, "Covariance") == [2.0 0.5; 0.5 1.0]
 end
 
 @testset "categories" begin
