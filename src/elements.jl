@@ -15,7 +15,7 @@ plainvalue(@nospecialize(v)) = v
 The values that the elements of `a` can have, in order, or `nothing` if there is no such list.
 A cell is then edited by picking one of them.
 """
-choices(a::AbstractArray) = (p = parent(a); p === a ? nothing : choices(p))
+choices(a::AbstractArray) = (p = parent(a); p === a ? nothing : _choices(p))
 
 """
     columnunit(::Type{T}) -> Union{Nothing,NamedTuple}
@@ -33,7 +33,7 @@ columnunit(::Type) = nothing
 "The `columnunit` of the values of a column with element type `T`, apart from missing ones."
 function _columnunit(T::Type)
     P = _plaintype(T)
-    return P !== Union{} && isconcretetype(P) ? columnunit(P) : nothing
+    return P !== Union{} && isconcretetype(P) ? _orusual(columnunit, Type, P) : nothing
 end
 
 "The numbers of `parent` without their unit."
@@ -75,7 +75,7 @@ function element_info(a::AbstractArray)
         "float" => isfloatcolumn(T),
     )
     u === nothing || (d["unit"] = u.label)
-    c = choices(a)
+    c = _choices(a)
     if c !== nothing && length(c) <= MAX_CHOICES
         d["choices"] = String[_celltext(v) for v in c]
         Missing <: eltype(a) && push!(d["choices"], "missing")
@@ -91,9 +91,9 @@ function _show_short(a::AbstractArray)
     a isa AbstractRange || !_isoffset(a) || (a = _plainarray(a))
     u = _columnunit(eltype(a))
     u === nothing || return string(_show_start(collect(unitless(a)), 4000), ' ', u.label)
-    wraps(i) = isassigned(a, i) && plainvalue(a[i]) !== a[i]
+    wraps(i) = isassigned(a, i) && _plainvalue(a[i]) !== a[i]
     if all(i -> isassigned(a, i), eachindex(a)) && any(wraps, eachindex(a))
-        a = [plainvalue(v) for v in a]
+        a = [_plainvalue(v) for v in a]
     end
     return _show_start(a, 4000)
 end

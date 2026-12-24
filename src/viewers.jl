@@ -32,7 +32,7 @@ function viewkind(x)
     if x isa AbstractArray
         # Only a vector of rows is a table, not a matrix of them, nor a vector with keys,
         # which can be shown as either (see `ArrayTable`).
-        return ndims(x) == 1 && _istable(x) && axislabels(x) === nothing ? :table : :grid
+        return ndims(x) == 1 && _istable(x) && _axislabels(x) === nothing ? :table : :grid
     end
     x isa AbstractSet && return :tree
     _istable(x) && !_isragged(x) && return :table
@@ -128,24 +128,25 @@ end
 
 """
 The type, size, preview and viewer of a value, as the variable list and trees show them.
-A value whose methods throw gets placeholders, so that it can't take the others down.
+If a method for its type throws, the usual one is called, and if that does too it gets a placeholder,
+so that it can't take the others down.
 """
 function listinfo(@nospecialize(x))
     x = try
-        showas(x)
+        _showas(x)
     catch
         x
     end
     return Dict{String,Any}(
         "type" => _attempt(typestring, x, "?"),
-        "size" => _attempt(sizestring, x, ""),
-        "preview" => _attempt(preview, x, "<error showing value>"),
-        "kind" => _attempt(v -> string(viewkind(v)), x, "text"),
+        "size" => _attempt(_sizestring, x, ""),
+        "preview" => _attempt(_preview, x, "<error showing value>"),
+        "kind" => _attempt(v -> string(_viewkind(v)), x, "text"),
         "tabular" => _attempt(v -> string(istabular(v)), x, "false") == "true",
     )
 end
 
-_unlabeled(x::AbstractArray) = (l = axislabels(x); l === nothing ? x : l.data)
+_unlabeled(x::AbstractArray) = (l = _axislabels(x); l === nothing ? x : l.data)
 
 _attempt(f, @nospecialize(x), fallback::String) = try
     String(f(x))
@@ -261,7 +262,7 @@ function cellvalue(@nospecialize(v))
     elseif v === nothing
         return "nothing"
     end
-    plain = plainvalue(v)
+    plain = _plainvalue(v)
     plain === v || return cellvalue(plain)
     s = try
         if _hastryparse(typeof(v))
@@ -512,7 +513,7 @@ _element_at(x, idx...) = isremote(x) ? something(readcell(x, idx...)) : x[idx...
 
 "Row `i`, counted from 1, of a matrix, or of a table as a named tuple."
 function _row(@nospecialize(x), i::Int)
-    viewkind(x) === :table || return view(_matrix(x), _at(axes(x, 1), i), :)
+    _viewkind(x) === :table || return view(_matrix(x), _at(axes(x, 1), i), :)
     x isa AbstractVector && return _element_at(x, firstindex(x) + i - 1)
     cols = Tables.columns(x)
     names = Tuple(Symbol.(Tables.columnnames(cols)))
@@ -526,7 +527,7 @@ end
 "Column `j`, counted from 1, of a matrix, or the one named `j` of a table."
 _column(@nospecialize(x), j::Integer) = view(_matrix(x), :, _at(axes(x, 2), Int(j)))
 function _column(@nospecialize(x), name::AbstractString)
-    viewkind(x) === :table || throw(EntryGone())
+    _viewkind(x) === :table || throw(EntryGone())
     cols = tablecolumns(x)
     Symbol(name) in Symbol.(Tables.columnnames(cols)) || throw(EntryGone())
     return Tables.getcolumn(cols, Symbol(name))
@@ -540,7 +541,7 @@ sections of a value and `block` blocks of cells, or they find them in a cache.
 """
 function resolve_path(@nospecialize(x), path; pivot = pivot_step, section = (x, name) -> find_section(section_list(x), name), block = block_step)
     for (k, step) in enumerate(path)
-        x = finitepart(showas(x))
+        x = finitepart(_showas(x))
         if haskey(step, "f")
             x = getfield(x, Int(step["f"]))
         elseif haskey(step, "i")
@@ -585,7 +586,7 @@ function resolve_path(@nospecialize(x), path; pivot = pivot_step, section = (x, 
             throw(ArgumentError("unknown path step $step"))
         end
     end
-    return finitepart(showas(x))
+    return finitepart(_showas(x))
 end
 
 # ---------------------------------------------------------------------------
@@ -598,15 +599,30 @@ Everything a detail tab needs before it requests data: the viewer, type, size,
 for text the full contents, and for a tree the page of entries that holds entry `from`.
 """
 function describe(@nospecialize(x); tablecache = nothing, from::Integer = 0)
-    kind = viewkind(x)
+    try
+        return _describe(x, _viewkind(x), tablecache, from)
+    catch err
+        # The usual display wouldn't say what is wrong with a layout, or would read a file bit by bit.
+        (err isa EntryGone || x isa Union{PivotOutput,DerivedTable,TableBlock} || isremote(x)) && rethrow()
+        _failed_method(describe, x, err)
+    end
+    d = try
+        x isa AbstractArray || nfields(x) == 0 ? _describe(x, :text, nothing, 0) : _describe(x, :tree, nothing, from)
+    catch
+        _describe(x, :text, nothing, 0)
+    end
+    return d
+end
+
+function _describe(@nospecialize(x), kind::Symbol, tablecache, from::Integer)
     d = Dict{String,Any}(
         "kind" => string(kind),
-        "type" => typestring(x),
-        "size" => sizestring(x),
+        "type" => _attempt(typestring, x, "?"),
+        "size" => _attempt(_sizestring, x, ""),
         "summary" => try
             summary(x)
         catch
-            typestring(x)
+            _attempt(typestring, x, "?")
         end,
     )
     if kind === :text
@@ -614,7 +630,7 @@ function describe(@nospecialize(x); tablecache = nothing, from::Integer = 0)
         d["text"] = s
         d["truncated"] = truncated
     elseif kind === :grid
-        merge!(d, grid_info(x), label_info(x), view_info(x))
+        merge!(d, grid_info(x), _extra(label_info, x), _extra(view_info, x))
         note = indices_note(x)
         note === nothing || (d["note"] = haskey(d, "note") ? "$note · $(d["note"])" : note)
     elseif kind === :table
@@ -626,7 +642,7 @@ function describe(@nospecialize(x); tablecache = nothing, from::Integer = 0)
         if x isa DerivedTable
             a = x.array
             # To find the element that a row stands for.
-            merge!(d, view_info(a), Dict{String,Any}("labeled" => x isa ArrayTable, "type" => typestring(a), "size" => sizestring(a),
+            merge!(d, view_info(a), Dict{String,Any}("labeled" => x isa ArrayTable, "type" => typestring(a), "size" => _sizestring(a),
                 "dims" => collect(Int, size(a)), "firsts" => grid_info(a)["firsts"]))
         end
     elseif kind === :tree
@@ -636,6 +652,6 @@ function describe(@nospecialize(x); tablecache = nothing, from::Integer = 0)
     elseif kind === :image
         merge!(d, picture_info(x), view_info(x.value))
     end
-    kind in (:text, :tree) && merge!(d, view_info(x))
+    kind in (:text, :tree) && merge!(d, _extra(view_info, x))
     return d
 end

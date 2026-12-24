@@ -120,6 +120,41 @@ Base.size(::BadSize) = error("no size")
 struct BadMethods
     x::Int
 end
+struct AllBroken
+    a::Int
+    b::String
+end
+for f in (:showas, :viewkind, :preview, :sizestring, :sections, :plainvalue)
+    @eval VE.$f(::AllBroken) = error($("no $f"))
+end
+struct BrokenArray <: AbstractMatrix{Float64}
+    data::Matrix{Float64}
+end
+Base.size(x::BrokenArray) = size(x.data)
+Base.getindex(x::BrokenArray, i::Int, j::Int) = x.data[i, j]
+Base.setindex!(x::BrokenArray, v, i::Int, j::Int) = x.data[i, j] = v
+for f in (:axislabels, :storedentries, :choices, :sizestring)
+    @eval VE.$f(::BrokenArray) = error($("no $f"))
+end
+struct BrokenTable
+    x::Int
+end
+VE.Tables.istable(::Type{BrokenTable}) = true
+VE.Tables.columnaccess(::Type{BrokenTable}) = true
+VE.Tables.columns(::BrokenTable) = error("no columns")
+struct OddKind
+    x::Int
+end
+VE.viewkind(::OddKind) = :chart
+struct BrokenCell
+    x::Int
+end
+VE.plainvalue(::BrokenCell) = error("no plainvalue")
+VE.preview(::BrokenCell) = error("no preview")
+struct BrokenSection
+    x::Int
+end
+VE.sections(::BrokenSection) = ("Bad" => () -> error("no section"), "Good" => (; a = [1, 2]))
 VE.preview(::BadMethods) = error("no preview")
 VE.viewkind(::BadMethods) = error("no viewkind")
 VE.showvariable(::Symbol, ::BadMethods) = error("no showvariable")
@@ -592,16 +627,17 @@ end
     @test sort([a["name"] for a in r.added]) == ["a", "bad", "badsize", "nested", "z"]
     @test length(events) == 1
     info = only(a for a in r.added if a["name"] == "bad")
-    @test info["preview"] == "<error showing value>" && info["kind"] == "text"
+    @test info["preview"] == repr(m.bad) && info["kind"] == "tree"      # the usual ones
     @test isempty(VE.scan!(t; full = true).changed)
     @test [c["label"] for c in VE.children(m.nested)["children"]] == ["ok", "bad"]
 
-    # A window can still connect, and opening the bad value is an error only for its tab.
+    # A window can still connect, and opening the bad value is an error only for its tab if even the
+    # methods of Base throw.
     srv = VE.start_server(t)
     try
         HTTP.WebSockets.open("ws://127.0.0.1:$(srv.port)/ws?token=$(srv.token)"; headers = ["Origin" => "http://127.0.0.1:$(srv.port)"]) do ws
             @test length(JSON.parse(HTTP.WebSockets.receive(ws))["vars"]) == 5
-            for (name, ok) in ("bad" => false, "a" => true)
+            for (name, ok) in ("badsize" => false, "bad" => true, "a" => true)
                 HTTP.WebSockets.send(ws, JSON.json(Dict("id" => 1, "type" => "describe", "name" => name)))
                 @test JSON.parse(HTTP.WebSockets.receive(ws))["ok"] == ok
             end
@@ -1004,6 +1040,50 @@ end
     @test ask("slice", "t", path(sorted, Dict("rows" => [2, 2], "cols" => ["b"])))["rows"] == [["z"]]
     stored = ask("describe", "A", path(Dict("v" => "table"), Dict("rows" => [2, 2])))
     @test stored["nrows"] == 1 && startswith(stored["type"], "SparseMatrixCSC") && !stored["editable"] && !haskey(stored, "tableview")
+end
+
+@testset "the usual display if a method throws" begin
+    m = Module(:FallbackTest)
+    Core.eval(m, :(all = $(AllBroken(1, "b")); array = $(BrokenArray([1.5 2.5; 3.5 4.5])); table = $(BrokenTable(3)); odd = $(OddKind(4));
+        cells = [$(BrokenCell(7)), $(BrokenCell(8))]; bad = $(BadMethods(1)); part = $(BrokenSection(5)); n = 1))
+    srv, ask, edit = asker(m)
+    info = Dict(v["name"] => v for v in ask("list", ""))
+    @test (info["all"]["kind"], info["all"]["preview"], info["all"]["size"]) == ("tree", repr(m.all), "")
+    @test (info["array"]["kind"], info["array"]["size"]) == ("grid", "2×2")
+
+    d = ask("describe", "all")
+    @test d["kind"] == "tree" && [c["label"] for c in d["children"]] == ["a", "b"] && !d["editable"]
+    @test occursin("usual display, as `showas` failed: no showas", d["note"]) && occursin("no sections: no sections", d["note"])
+    @test ask("describe", "all", "path" => [Dict("f" => 2)])["text"] == "b"
+    @test occursin("`viewkind` failed: no viewkind", ask("describe", "bad")["note"])
+    # Only the preview is wrong, which the tab says.
+    @test occursin("`preview` failed: no preview", ask("describe", "cells", "path" => [Dict("a" => [1])])["note"])
+    @test !haskey(ask("describe", "n"), "note")
+
+    # The rows are asked for in the same way.
+    d = ask("describe", "array")
+    @test d["kind"] == "grid" && !haskey(d, "tableview") && !haskey(d, "labeled") && occursin("`sizestring` failed", d["note"])
+    @test ask("slice", "array")["rows"] == [[1.5, 2.5], [3.5, 4.5]]
+    @test edit("array", 1, 0, 1.5, "9")["value"] == 9 && m.array[1, 1] == 9
+
+    # Methods that return something that can't be shown.
+    d = ask("describe", "table")
+    @test d["kind"] == "tree" && only(d["children"])["label"] == "x" && occursin("no columns", d["note"]) && !d["editable"]
+    d = ask("describe", "odd")
+    @test d["kind"] == "tree" && occursin("no viewer :chart", d["note"])
+    @test ask("slice", "cells")["rows"] == [[sprint(show, c; context = :compact => true)] for c in m.cells]
+
+    # One section fails, and the value and the other sections are still there.
+    @test ask("describe", "part")["sections"] == ["Bad", "Good"]
+    @test_throws "no section" ask("describe", "part", "path" => [Dict("section" => "Bad")])
+    @test ask("describe", "part", "path" => [Dict("section" => "Good")])["kind"] == "table"
+
+    # Each is logged once for a type.
+    empty!(VE.LOGGED_FAILURES)
+    logs, _ = Test.collect_test_logs(min_level = Base.CoreLogging.Debug) do
+        foreach(_ -> VE.listinfo(m.all), 1:3)
+    end
+    @test count(l -> occursin("A method failed", string(l.message)), logs) == 4
 end
 
 @testset "sections" begin

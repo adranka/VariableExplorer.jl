@@ -270,7 +270,7 @@ end
 # Nor can a variable be set to a new value of what is only shown in its place (see `showas`).
 _editable(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && editable(srv.tracker.mod, name, path, x) &&
     !any(s -> haskey(s, "section"), path) && !_incopy(srv, name, path) &&
-    (viewkind(x) !== :text || (srv.session === nothing && _showsitself(srv, name)))
+    (_viewkind(x) !== :text || (srv.session === nothing && _showsitself(srv, name)))
 
 "Whether `path` leads through a column that its table made for us, so that an edit would be lost."
 function _incopy(srv::ExplorerServer, name, path)
@@ -284,7 +284,7 @@ end
 
 function _showsitself(srv::ExplorerServer, name)
     found = lookup(srv.tracker, name)
-    return found !== nothing && showas(something(found)) === something(found)
+    return found !== nothing && _showas(something(found)) === something(found)
 end
 
 function handle_message(srv::ExplorerServer, raw)
@@ -332,7 +332,7 @@ _section(srv::ExplorerServer, @nospecialize(x), name) = _cached(() -> find_secti
 
 # The rows of a block of a sorted table are found by sorting it, which is slow to do for each request.
 _block(srv::ExplorerServer, @nospecialize(x), step) =
-    viewkind(x) === :table ? _cached(() -> block_step(x, step), srv, "block|$(objectid(x))|$(JSON.json(step))", x) : block_step(x, step)
+    _viewkind(x) === :table ? _cached(() -> block_step(x, step), srv, "block|$(objectid(x))|$(JSON.json(step))", x) : block_step(x, step)
 
 "Add to `d`, the description of `x` at `path`, the sections to switch between."
 function _add_sections!(d, srv::ExplorerServer, name, path, @nospecialize(x))
@@ -343,8 +343,7 @@ function _add_sections!(d, srv::ExplorerServer, name, path, @nospecialize(x))
         _sections(srv, whole)
     catch err
         _log_error("Can't list the sections of a value", err; name)
-        d["note"] = _truncate("no sections: " * sprint(showerror, err), 200)
-        return d
+        return _add_note!(d, "no sections: " * _errortext(err))
     end
     merge!(d, section_info(whole, list))
     if k !== nothing && any(s -> first(s) == path[k+1]["section"], list)
@@ -467,12 +466,18 @@ function dispatch(srv::ExplorerServer, type::String, msg)
     end
     _require_idle(srv)
     if type == "describe"
-        name, path, x = _target(srv, msg)
-        d = describe(x; tablecache = v -> _columns(srv, name, path, v), from = Int(get(msg, "from", 0)))
+        ((name, path, x), d), failures = _with_failures() do
+            target = name, path, x = _target(srv, msg)
+            described = describe(x; tablecache = v -> _columns(srv, name, path, v), from = Int(get(msg, "from", 0)))
+            _attempt(_preview, x, "")       # to say so if it fails, which the list doesn't
+            target, described
+        end
+        _note_failures!(d, failures, x)
         _add_sections!(d, srv, name, path, x)
         d["version"] = version_of(srv.tracker, name)
         d["undo"] = _undo_count(srv, name, JSON.json(path))
-        d["editable"] = _editable(srv, name, path, x)
+        # Not if it is shown in another way than it should be.
+        d["editable"] = d["kind"] == string(_viewkind(x)) && _editable(srv, name, path, x)
         if d["editable"] && d["kind"] == "text"
             d["edittext"] = edit_text(x)
             d["example"] = x isa SCALAR_TYPES ? "Type a value, such as 2.5, :name or missing." : "Type a value, such as $(edit_text(x))."
@@ -483,11 +488,11 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         name, path, x = _target(srv, msg)
         r0, r1 = Int(msg["r0"]), Int(msg["r1"])
         c0, c1 = Int(msg["c0"]), Int(msg["c1"])
-        kind = viewkind(x)
+        kind = _viewkind(x)
         reply = Dict{String,Any}("version" => version_of(srv.tracker, name))
         if kind === :grid
             reply["rows"] = grid_slice(x, r0, r1, c0, c1)
-            merge!(reply, slice_labels(x, r0, r1, c0, c1))
+            merge!(reply, _extra(slice_labels, x, r0, r1, c0, c1))
             step = isempty(path) ? nothing : last(path)
             if step !== nothing && haskey(step, "s")
                 # The keys of the slice itself, which the slice no longer has.
@@ -512,7 +517,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         # Statistics and plots of column `col` (from 0), of the rows that pass the filters.
         name, path, x = _target(srv, msg)
         col = Int(msg["col"])
-        if viewkind(x) === :table
+        if _viewkind(x) === :table
             cols = _columns(srv, name, path, x)
             names = Tables.columnnames(cols)
             0 <= col < length(names) || throw(ArgumentError("no column $col"))
@@ -520,7 +525,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
             d = column_summary(Tables.getcolumn(cols, collect(names)[col+1]), rows)
             x isa StoredTable && (d["pattern"] = stored_pattern(x.array))
             return d
-        elseif viewkind(x) === :grid && ndims(x) <= 2
+        elseif _viewkind(x) === :grid && ndims(x) <= 2
             d = column_summary(ndims(x) == 2 ? view(x, :, _at(axes(x, 2), col + 1)) : vec(x))
             d["pattern"] = matrix_pattern(x)
             return d
@@ -529,7 +534,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
     elseif type == "pivot_items"
         # The items of a `field` of a table, whose text contains `search`, to filter a pivot by.
         name, path, x = _target(srv, msg)
-        viewkind(x) === :table || throw(ArgumentError("`$name` is not shown as a table"))
+        _viewkind(x) === :table || throw(ArgumentError("`$name` is not shown as a table"))
         return pivot_items(_columns(srv, name, path, x), msg["field"], string(get(msg, "search", "")))
     elseif type == "export_info"
         name, path, x = _target(srv, msg)
@@ -561,7 +566,7 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         # Rebinds a top-level scalar variable: name, the typed value and the version.
         name, path, x = _target(srv, msg)
         _check_edit(srv, name, msg)
-        _editable(srv, name, path, x) && isempty(path) && viewkind(x) === :text ||
+        _editable(srv, name, path, x) && isempty(path) && _viewkind(x) === :text ||
             throw(EditError("`$name` can't be edited here"))
         v = set_variable!(srv.tracker.mod, name, x, string(msg["value"]))
         return _after_edit(srv, name, cellvalue(v), get(msg, "from", nothing))
@@ -609,7 +614,7 @@ function _serve_value(srv::ExplorerServer, stream, name, path, x, msg, mode::Str
     cols = rows = nothing
     body = IOBuffer()
     try
-        if tabular && viewkind(x) === :table
+        if tabular && _viewkind(x) === :table
             cols = _columns(srv, name, path, x)
             rows = _view_rows(srv, name, path, x, cols, msg)
         end

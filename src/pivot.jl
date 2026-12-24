@@ -51,7 +51,7 @@ Tables.columns(t::PivotOutput) = t
 Tables.columnnames(t::PivotOutput) = _columntable(t).names
 Tables.getcolumn(t::PivotOutput, i::Int) = _columntable(t).columns[i]
 Tables.getcolumn(t::PivotOutput, n::Symbol) = _columntable(t).columns[findfirst(==(n), _columntable(t).names)::Int]
-Base.show(io::IO, t::PivotOutput) = print(io, sizestring(t), t isa PivotTable ? " pivot table" : " table")
+Base.show(io::IO, t::PivotOutput) = print(io, _sizestring(t), t isa PivotTable ? " pivot table" : " table")
 
 # ---------------------------------------------------------------------------
 # Fields and their items

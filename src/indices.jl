@@ -60,7 +60,7 @@ Base.@propagate_inbounds function Base.setindex!(x::FinitePart{T,N}, v, i::Varar
 end
 Base.summary(io::IO, x::FinitePart) = summary(io, x.array)
 typestring(x::FinitePart) = typestring(x.array)
-sizestring(x::FinitePart) = sizestring(x.array)
+sizestring(x::FinitePart) = _sizestring(x.array)
 
 "`x` itself, or its start if it is an array without an end."
 finitepart(@nospecialize(x)) = x

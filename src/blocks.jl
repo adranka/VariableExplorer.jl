@@ -19,7 +19,7 @@ Tables.columns(b::TableBlock) = b
 Tables.columnnames(b::TableBlock) = b.names
 Tables.getcolumn(b::TableBlock, i::Int) = b.columns[i]
 Tables.getcolumn(b::TableBlock, n::Symbol) = b.columns[findfirst(==(n), b.names)::Int]
-Base.show(io::IO, b::TableBlock) = print(io, sizestring(b), " block of a table")
+Base.show(io::IO, b::TableBlock) = print(io, _sizestring(b), " block of a table")
 typestring(b::TableBlock) = (t = _blocksource(b); typestring(t isa DerivedTable ? t.array : t))
 
 "The table that a block, maybe of another block, is from."
@@ -36,7 +36,7 @@ names of columns.
 function block_step(@nospecialize(x), step)
     r0, r1 = Int.(step["rows"])
     picked = get(step, "cols", nothing)
-    if viewkind(x) !== :table
+    if _viewkind(x) !== :table
         x isa AbstractVecOrMat || throw(EntryGone())
         rows = _at(axes(x, 1), _blockrows(r0, r1, size(x, 1)))
         ndims(x) == 1 && return view(x, rows)

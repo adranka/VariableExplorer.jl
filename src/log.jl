@@ -96,6 +96,7 @@ _logdir(f::LogFile) = dirname(f.path)
 
 function open_log(dir::String)
     mkpath(dir; mode = 0o700)
+    @lock LOGGED_LOCK empty!(LOGGED_FAILURES)
     path = joinpath(dir, Dates.format(Dates.now(), "yyyy-mm-dd_HHMMSS") * "_$(getpid()).log")
     io = open(path, "a")
     chmod(path, 0o600)       # it can hold values, and others may be able to read the folder

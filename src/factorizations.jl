@@ -57,7 +57,7 @@ sizestring(F::Union{DenseFactorization,AbstractQ}) = _sizetext(_factoredsize(F))
 _factorpreview(name, F, more = "") = "$name of a $(_sizetext(_factoredsize(F))) matrix$more"
 _failed(F) = issuccess(F) ? "" : " (failed)"
 # A longer list would say only its length, which the size does already.
-_values(name, v) = length(v) <= MAX_INLINE_ARRAY ? ", $name $(preview(v))" : ""
+_values(name, v) = length(v) <= MAX_INLINE_ARRAY ? ", $name $(_preview(v))" : ""
 
 preview(F::LU) = _factorpreview("LU", F, _failed(F))
 preview(F::Union{QR,QRCompactWY}) = _factorpreview("QR", F)

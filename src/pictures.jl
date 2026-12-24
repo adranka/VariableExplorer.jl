@@ -135,7 +135,7 @@ end
 # For the window
 
 viewkind(::Picture) = :image
-sizestring(p::Picture) = sizestring(p.value)
+sizestring(p::Picture) = _sizestring(p.value)
 viewname(::Picture) = "Image"
 
 picture_extension(p::Picture) = picturemime(p.value) isa MIME"image/svg+xml" ? ".svg" : ".png"

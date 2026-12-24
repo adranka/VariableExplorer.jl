@@ -22,7 +22,7 @@ Whether the tab showing `x`, found at `path` inside the variable `name` of `mod`
 the user edit it.
 """
 function editable(mod::Module, name::AbstractString, path, @nospecialize(x))
-    kind = viewkind(x)
+    kind = _viewkind(x)
     kind === :grid && return !((x isa FinitePart ? x.array : x) isa AbstractRange) && (!isremote(x) || canstore(x))
     kind === :table && return _columnar(x)
     if kind === :text
@@ -152,7 +152,7 @@ function set_cell!(@nospecialize(x), row::Integer, col::Integer, text::AbstractS
 end
 
 function _parse_element(a, idx, text)
-    values = choices(a)
+    values = _choices(a)
     values === nothing || return _pick(values, text, eltype(a))
     u = _columnunit(eltype(a))
     return u === nothing ? parse_value(_edittype(a, idx), text) : _parse_with_unit(u, eltype(a), text)
@@ -240,7 +240,7 @@ end
 
 "The array that stores a cell, and the cell's index in it."
 function _cell_location(@nospecialize(x), row::Integer, col::Integer)
-    kind = viewkind(x)
+    kind = _viewkind(x)
     if kind === :grid
         ndims(x) <= 2 || throw(EditError("pick a slice of the array first"))
         nc = ndims(x) == 1 ? 1 : size(x, 2)

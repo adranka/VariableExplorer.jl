@@ -27,7 +27,7 @@ end
 "What a tab needs to know to switch between the sections of `x`, which are in `list`."
 function section_info(@nospecialize(x), list)
     isempty(list) && return Dict{String,Any}()
-    kind = viewkind(x)
+    kind = _viewkind(x)
     plain = kind === :grid ? "Array" : kind === :table ? "Table" : kind === :tree ? (x isa Union{AbstractDict,AbstractSet} ? "Entries" : "Fields") : "Text"
     return Dict{String,Any}("sections" => first.(list), "sectionplain" => plain)
 end

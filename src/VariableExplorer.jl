@@ -30,6 +30,7 @@ public isremote, isondisk, hostread, canstore, remotestore!
 include("indices.jl")
 include("remote.jl")
 include("viewers.jl")
+include("fallback.jl")
 include("elements.jl")
 include("tableview.jl")
 include("summary.jl")

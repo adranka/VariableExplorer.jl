@@ -19,7 +19,7 @@ function column_summary(col::AbstractVector, rows = nothing)
     col = hostcopy(unitless(col))
     rows = something(rows, 1:length(col))
     d = Dict{String,Any}("rows" => length(rows))
-    levels = choices(col)
+    levels = _choices(col)
     if levels !== nothing
         d["levels"] = String[_truncate(_celltext(v), 100) for v in first(levels, MAX_SUMMARY_LEVELS)]
         d["nlevels"] = length(levels)

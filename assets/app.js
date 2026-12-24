@@ -658,6 +658,8 @@ class Tab {
     this.rootTitle = title;
     this.section = null;         // the name of the section shown, such as the coefficients of a model
     this.pickedSection = false;  // whether the user chose what to show
+    this.sectionInfo = null;     // the last description, which has the names of the sections
+    this.failedSection = null;   // the first section if it couldn't be shown, and why: { name, note }
     this.sectionViews = new Map();   // the state of the sections not shown, by name
     this.colKeys = {};           // the keys of the columns on this page, by column
     this.title = title;
@@ -746,6 +748,7 @@ class Tab {
     Object.assign(this, { asTable: false, pickedView: false, otherView: {}, slice: null, view: null, gridState: undefined, colStart: 0, formats: new Map() },
       this.sectionViews.get(name));
     this.section = name;
+    if (this.sectionInfo) this.drawSections(this.sectionInfo);
     this.arrayPath = name === null ? this.rootPath : [...this.rootPath, { section: name }];
     this.path = this.asTable ? [...this.arrayPath, { v: 'table' }] : this.arrayPath;
     this.title = name === null ? this.rootTitle : `${this.rootTitle} ${name}`;
@@ -756,6 +759,7 @@ class Tab {
   }
 
   drawSections(d) {
+    this.sectionInfo = d;
     this.sectionSwitch.hidden = !d.sections;
     if (!d.sections) return;
     this.sectionSwitch.replaceChildren(...[...d.sections, null].map((name) => el('button', {
@@ -818,7 +822,11 @@ class Tab {
         this.pickedSection = false;
         this.showSection(null);
       }
-      else if (sections.length && section === null && !this.pickedSection && !(this.desc && this.desc.sections)) this.showSection(sections[0]);
+      else if (sections.length && section === null && !this.pickedSection && !(this.desc && this.desc.sections)) {
+        // The buttons, in case the section can't be shown.
+        this.drawSections(d);
+        this.showSection(sections[0]);
+      }
       else if (this.asTable && !d.tableview) this.showAsTable(false);   // the variable is something else now
       // A big array of zeros starts with the values that aren't, and a plot or image with its picture,
       // also if the variable was something else before.
@@ -832,7 +840,20 @@ class Tab {
         this.stale = true;
         if (!this.desc) this.showError('Julia is running a command. This tab loads when it finishes.');
       }
-      else if (!this.desc) this.showError(err.message);
+      else if (section !== null && section === this.section && !this.pickedSection && err.message !== 'not connected' && err.message !== 'disconnected') {
+        // The tab opened with this section by itself, so show the value instead.
+        this.failedSection = { name: section, note: `${section} can't be shown: ${err.message.split('\n')[0].slice(0, 200)}` };
+        this.pickedSection = true;
+        this.showSection(null);
+      }
+      else if (!this.desc) {
+        // What is left from the section shown before.
+        if (section !== null) {
+          this.sizeEl.textContent = '';
+          for (const b of [this.viewSwitch, this.editBtn, this.undoBtn]) b.hidden = true;
+        }
+        this.showError(err.message);
+      }
       else if (err.message === 'not connected' || err.message === 'disconnected') this.stale = true;
       else this.showError(err.message);
     } finally {
@@ -854,8 +875,9 @@ class Tab {
       return;
     }
     this.desc = d;
+    if (this.failedSection && this.failedSection.name === this.section) this.failedSection = null;   // it works now
     this.typeEl.textContent = d.type;
-    this.sizeEl.textContent = [d.size, d.note, d.kind === 'grid' && d.unit && `in ${d.unit}`].filter(Boolean).join(' · ');
+    this.sizeEl.textContent = [d.size, d.note, this.section === null && this.failedSection && this.failedSection.note, d.kind === 'grid' && d.unit && `in ${d.unit}`].filter(Boolean).join(' · ');
     this.exportBtn.textContent = d.kind === 'image' ? 'Export image…' : exportLabel(isGridKind(d.kind));
     this.editBtn.hidden = !(d.editable && d.kind === 'text');
     this.undoBtn.hidden = !d.undo;

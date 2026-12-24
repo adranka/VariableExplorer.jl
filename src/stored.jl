@@ -20,7 +20,7 @@ end
 Tables.istable(::Type{<:StoredTable}) = true
 Tables.columnaccess(::Type{<:StoredTable}) = true
 function Tables.columns(t::StoredTable)
-    e = storedentries(t.array)
+    e = _storedentries(t.array)
     names = length(e.indices) == 1 ? [:index] : [:row, :column]
     return ColumnTable([names; :value], AbstractVector[e.indices..., e.values])
 end
@@ -37,9 +37,9 @@ stored values as a table. `x` itself if it has none (any more).
 """
 function tableview(@nospecialize(x))
     if x isa AbstractArray
-        axislabels(x) === nothing || return ArrayTable(x)
-        storedentries(x) === nothing || return StoredTable(x)
-    elseif viewkind(x) === :table
+        _axislabels(x) === nothing || return ArrayTable(x)
+        _storedentries(x) === nothing || return StoredTable(x)
+    elseif _viewkind(x) === :table
         return x
     end
     return picturemime(x) === nothing ? x : Picture(x)
@@ -51,10 +51,10 @@ function view_info(@nospecialize(x))
     t isa Union{DerivedTable,Picture} || return Dict{String,Any}()     # it is `x`
     d = Dict{String,Any}("tableview" => viewname(t))
     if t isa Picture
-        d["plainview"] = x isa AbstractArray ? "Array" : viewkind(x) === :tree ? "Fields" : "Text"
+        d["plainview"] = x isa AbstractArray ? "Array" : _viewkind(x) === :tree ? "Fields" : "Text"
         d["opentable"] = true
     elseif t isa StoredTable
-        n = length(storedentries(x).values)
+        n = length(_storedentries(x).values)
         share = isempty(x) ? 0.0 : 100 * n / length(x)
         d["note"] = "$n stored ($(share == 0 || share >= 0.01 ? round(share; digits = 2) : round(share; sigdigits = 1))%)"
         # A big grid of zeros says little.
@@ -72,7 +72,7 @@ columns, of which there are at most 100 each way. `nothing` for other arrays.
 """
 function stored_pattern(x::AbstractArray)
     ndims(x) == 2 && !isempty(x) || return nothing
-    e = storedentries(x)
+    e = _storedentries(x)
     e === nothing && return nothing
     m, n = size(x)
     bins = (min(m, MAX_PATTERN_BINS), min(n, MAX_PATTERN_BINS))

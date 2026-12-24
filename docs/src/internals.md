@@ -167,8 +167,8 @@ An error here affects only the arrays of that package.
 
 ### Models, benchmarks, collections and tables
 
-An error here affects only that package's types: their tabs have no sections and say why, or they have no size or
-preview in the list.
+An error here affects only that package's types: they get the usual display, and their tabs say why
+(see `src/fallback.jl`).
 
 | Where | Relies on | Tested |
 |:--|:--|:--|
