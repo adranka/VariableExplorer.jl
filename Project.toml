@@ -49,6 +49,7 @@ OffsetArrays = "6fe1bfb0-de20-5000-8ca7-80f57d26f881"
 SciMLBase = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
 SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 StatsAPI = "82ae8749-77ed-4fe6-ae5f-f523153014b0"
+StatsBase = "2913bbd2-ae8a-5f71-8c99-4fb6c76f3a91"
 Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 
 [extensions]
@@ -78,6 +79,7 @@ OffsetArraysExt = "OffsetArrays"
 SciMLBaseExt = "SciMLBase"
 SparseArraysExt = "SparseArrays"
 StatsAPIExt = "StatsAPI"
+StatsBaseExt = "StatsBase"
 UnitfulExt = "Unitful"
 
 [compat]
@@ -118,6 +120,7 @@ SciMLBase = "3"
 SparseArrays = "1.11.0"
 Statistics = "1.11.0"
 StatsAPI = "1.7"
+StatsBase = "0.34"
 Tables = "1.14.0"
 Unitful = "1.20"
 UUIDs = "1.11.0"

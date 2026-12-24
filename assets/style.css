@@ -229,6 +229,8 @@ html, body {
   flex: none;
 }
 .banner[hidden] { display: none; }
+.readrows { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--border); flex: none; }
+.readrows button { flex: none; }
 
 .content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
@@ -264,7 +266,7 @@ pre.text.nowrap { white-space: pre; word-break: normal; }
 .slicer .mono { font-family: var(--mono); }
 .slicer .dim { display: inline-flex; align-items: center; gap: 4px; }
 .slicer select { font: inherit; padding: 2px 4px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--fg); }
-.colpager button, .info button {
+.colpager button, .info button, .readrows button {
   border: 1px solid var(--border);
   background: var(--bg-pane);
   color: var(--fg);
@@ -320,7 +322,7 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
 #scopes button:last-child { border-left: 1px solid var(--border); }
 .tab .tag { font: 11px var(--sans); color: var(--muted); }
 #scopes button[aria-pressed="true"], .info .switch button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
-.info button:hover, .colpager button:not(:disabled):hover { background: var(--bg-hover); }
+.info button:hover, .readrows button:hover, .colpager button:not(:disabled):hover { background: var(--bg-hover); }
 
 .menu {
   position: fixed;

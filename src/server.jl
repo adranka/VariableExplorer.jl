@@ -33,6 +33,14 @@ struct StandIns
     vars::Dict{Symbol,Any}
 end
 
+"The rows read from the table `source`, which may not have them any more. It is in the variable `name`, whose value has the `objectid` `root`."
+struct ReadRows
+    name::String
+    root::UInt
+    source::Any
+    rows::ColumnTable
+end
+
 "A connected window, and the messages that wait to be sent to it."
 mutable struct Client
     const ws::HTTP.WebSockets.WebSocket
@@ -60,10 +68,11 @@ mutable struct ExplorerServer
     session::Any                 # the `DebugSession` whose variables this is for, or `nothing`
     saved::Union{Nothing,Tuple{String,String}}  # guarded by `lock`: id and path of a file to download
     standins::Vector{StandIns}   # guarded by `lock`
+    readrows::Vector{ReadRows}   # guarded by `lock`
 end
 
 ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo) =
-    ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo, ReentrantLock(), nothing, 1, nothing, nothing, StandIns[])
+    ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo, ReentrantLock(), nothing, 1, nothing, nothing, StandIns[], ReadRows[])
 
 const PROTOCOL_VERSION = 1
 
@@ -105,6 +114,23 @@ end
 server_url(srv::ExplorerServer) = "http://127.0.0.1:$(srv.port)/?token=$(srv.token)"
 
 hasclients(srv::ExplorerServer) = @lock srv.lock !isempty(srv.clients)
+
+"""
+Let go of the values kept for the windows if none is open, so that the user can free their memory.
+Called when a window closes, and after each request, which may have kept some after that. The list of
+edits to undo stays, for a page that is loaded again.
+"""
+function release_unwatched!(srv::ExplorerServer)
+    @lock srv.lock begin
+        isempty(srv.clients) || return
+        for s in (srv, srv.locals)
+            s === nothing && continue
+            empty!(s.tablecache)
+            empty!(s.readrows)
+        end
+    end
+    return
+end
 
 # Compare without stopping at the first difference, so timing reveals nothing.
 function _token_ok(srv::ExplorerServer, given)
@@ -240,6 +266,7 @@ function on_tracker_change(srv::ExplorerServer, added, changed, removed, command
     if command || !isempty(changed) || !isempty(removed)
         @lock srv.lock empty!(srv.tablecache)
     end
+    (command || !isempty(changed) || !isempty(removed)) && _prune_readrows!(srv)
     # The old values kept for undo must not outlive their variable.
     isempty(removed) || @lock srv.lock filter!(e -> !(e.name in removed), srv.undo)
     broadcast_message(srv, Dict{String,Any}(
@@ -290,7 +317,10 @@ function session(srv::ExplorerServer, ws)
                 _send(client, handle_message(srv, msg))       # in the order they were made
             else
                 # So that a value that takes long doesn't hold up the other tabs.
-                spawn_aside(() -> _send(client, handle_message(srv, msg)))
+                spawn_aside() do
+                    _send(client, handle_message(srv, msg))
+                    release_unwatched!(srv)
+                end
             end
         end
     catch
@@ -298,6 +328,7 @@ function session(srv::ExplorerServer, ws)
         isopen(client.queue) && rethrow()
     finally
         @lock srv.lock filter!(c -> c !== client, srv.clients)
+        release_unwatched!(srv)
         disconnect!(client)
     end
     return
@@ -357,7 +388,7 @@ function _incopy(srv::ExplorerServer, name, path)
     return any(eachindex(path)) do k
         col = get(path[k], "col", nothing)
         col isa AbstractString || return false
-        t = resolve_path(something(lookup(srv.tracker, name)), path[1:k-1])
+        t = _resolve(srv, something(lookup(srv.tracker, name)), path[1:k-1])
         return !_columnar(t) || _column(t, col) !== _column(t, col)
     end
 end
@@ -421,7 +452,40 @@ function _target(srv::ExplorerServer, msg)
 end
 
 _resolve(srv::ExplorerServer, @nospecialize(root), path) =
-    resolve_path(root, path; pivot = (x, step) -> _pivot(srv, x, step), section = (x, name) -> _section(srv, x, name), block = (x, step) -> _block(srv, x, step))
+    resolve_path(root, path; pivot = (x, step) -> _pivot(srv, x, step), section = (x, name) -> _section(srv, x, name), block = (x, step) -> _block(srv, x, step),
+        rows = x -> (r = _readrows(srv, x); r === nothing ? _notread(x) : r))
+
+"The rows that were read from the table `x`, or `nothing`."
+function _readrows(srv::ExplorerServer, @nospecialize(x))
+    return @lock srv.lock begin
+        i = findfirst(r -> r.source === x, srv.readrows)
+        i === nothing ? nothing : srv.readrows[i].rows
+    end
+end
+
+"""
+Read the rows of the table `x`, which may use them up, and keep them until the variable `name` has
+another value or the last window closes. Only when the user asks for it. Rows that were read before
+are not read again, as there may be none left.
+"""
+function read_rows!(srv::ExplorerServer, name, @nospecialize(x))
+    _readsonce(x) || throw(ArgumentError("this table doesn't have to be read first"))
+    _readrows(srv, x) === nothing || return
+    root = objectid(something(lookup(srv.tracker, name)))
+    cols = _readcolumns(x)
+    names = collect(Symbol, Tables.columnnames(cols))
+    rows = ColumnTable(names, AbstractVector[Tables.getcolumn(cols, n) for n in names])
+    @lock srv.lock push!(srv.readrows, ReadRows(name, root, x, rows))
+    return
+end
+
+function _prune_readrows!(srv::ExplorerServer)
+    @lock srv.lock filter!(srv.readrows) do r
+        now = lookup(srv.tracker, r.name)
+        now !== nothing && objectid(something(now)) == r.root
+    end
+    return
+end
 
 "The value that `make` returns, cached under `key` until the next command. `x`, whose `objectid` is in the key, is kept with it."
 function _cached(make, srv::ExplorerServer, key::String, @nospecialize(x))
@@ -558,7 +622,7 @@ function _undo!(srv::ExplorerServer, name::String, tab::String, from = nothing)
     found === nothing && throw(VariableGone(name))
     root = something(found)
     objectid(root) == e.root || throw(EditError("can't undo: `$name` was replaced after the edit"))
-    x = resolve_path(root, e.path)
+    x = _resolve(srv, root, e.path)
     v = undo_cell!(x, e)
     reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, e.row, e.col)), v), from)
     # Where the edit was, so that the window can show it.
@@ -657,6 +721,10 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
     elseif type == "children"
         name, path, x = _target(srv, msg)
         return children(x, Int(get(msg, "from", 0)))
+    elseif type == "read_rows"
+        name, path, x = _target(srv, msg)
+        read_rows!(srv, name, x)
+        return nothing
     elseif type == "set_cell"
         # name, path, row (counted from 1 in the original order), col (from 0), the typed
         # value, the version and cell value (`old`) the window saw, and the path of the tab.
@@ -700,6 +768,7 @@ end
 # copy is code that rebuilds the value, and an export is a CSV or text file download.
 
 function serve_data(srv::ExplorerServer, stream, query)
+    main = srv
     mode = get(query, "mode", "copy")
     mode in ("copy", "julia", "export") || return _respond(stream, 400, "unknown mode `$mode`")
     reply = try
@@ -720,6 +789,7 @@ function serve_data(srv::ExplorerServer, stream, query)
         status = err isa Union{VariableGone,EntryGone} ? 404 : err isa Busy ? 503 : 400
         DataReply(status, _truncate(sprint(showerror, err), 2000))
     end
+    release_unwatched!(main)
     return _send_data(stream, reply)
 end
 

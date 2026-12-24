@@ -129,6 +129,7 @@ A few things to be aware of:
 | Numbers, strings, dates, etc. | The value itself |
 | Vectors and matrices | A grid. With 3 or more dimensions, you pick which slice to see |
 | DataFrames and any other [Tables.jl](https://github.com/JuliaData/Tables.jl) table | A table you can sort, filter and pivot |
+| Tables that can only be read row by row, such as database cursors | Their fields. **Read rows** opens the rows as a table, but may use them up |
 | Structs, dictionaries, sets and tuples | A tree. Double click an entry to open it in its own tab |
 | Plots (Plots.jl, Makie.jl and others that can draw a PNG or SVG) | The plot, or its fields |
 | Images (matrices of colors from Colors.jl) | The image, or its colors |

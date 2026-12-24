@@ -1018,6 +1018,7 @@ class Tab {
   }
 
   renderText(d) {
+    this.renderReadRows(d);
     const pre = el('pre', { class: 'text', tabindex: '0' });
     pre.textContent = d.text;
     if (d.editable) pre.addEventListener('dblclick', () => { if (!window.getSelection().toString()) this.startEdit(); });
@@ -1602,7 +1603,27 @@ class Tab {
       el('span', {}, `Columns ${label(c0)}–${label(c1 - 1)} of ${ncols}`), input);
   }
 
+  // Reading the rows of a database cursor uses them up, so that is left to the user.
+  renderReadRows(d) {
+    if (!d.readsonce) return;
+    const button = el('button', { onclick: async () => {
+      button.disabled = true;
+      try {
+        const path = this.path, title = this.title;
+        await request('read_rows', { ...this.ref, path });
+        openTab(this.ref, [...path, { read: true }], `${title} rows`);
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    } }, 'Read rows');
+    this.content.append(el('div', { class: 'readrows' }, button,
+      el('span', { class: 'muted' }, 'This table may allow its rows to be read only once. Reading them here can leave none for your code.')));
+  }
+
   renderTree(d) {
+    this.renderReadRows(d);
     if (d.text) {
       const details = el('details', { class: 'repr' }, el('summary', {}, 'Printed value'));
       const pre = el('pre');

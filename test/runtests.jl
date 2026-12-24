@@ -659,6 +659,42 @@ end
     @test VE.sizestring(ColTable((a = [1, 2],))) == "2×1"
 end
 
+@testset "closing the last window releases the data" begin
+    m = Module(:ReleaseTest)
+    Core.eval(m, :(t = $(ColTable((a = [1, 2],))); c = $(Cursor(2))))
+    srv = VE.start_server(VE.Tracker(m; isidle = () -> true))
+    child = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), srv.clients, srv.lock, Dict{String,Any}(), false, VE.CellEdit[])
+    connect(f) = HTTP.WebSockets.open(f, "ws://127.0.0.1:$(srv.port)/ws?token=$(srv.token)"; headers = ["Origin" => "http://127.0.0.1:$(srv.port)"])
+    function ask(ws, type, name)
+        HTTP.WebSockets.send(ws, JSON.json(Dict("id" => 1, "type" => type, "name" => name)))
+        while true
+            r = JSON.parse(HTTP.WebSockets.receive(ws))
+            r["type"] == "reply" && return r["ok"]
+        end
+    end
+    try
+        connect() do ws
+            connect() do other
+                @test ask(other, "describe", "t") && ask(other, "read_rows", "c")
+            end
+            @test timedwait(() -> length(srv.clients) == 1, 10) === :ok
+            @test ask(ws, "describe", "t")
+            @test !isempty(srv.tablecache) && length(srv.readrows) == 1       # a window is still open
+            srv.locals = child
+            child.tablecache["x"] = [1]
+        end
+        @test timedwait(() -> !VE.hasclients(srv), 10) === :ok
+        @test timedwait(() -> isempty(srv.tablecache) && isempty(srv.readrows) && isempty(child.tablecache), 10) === :ok
+        # A request that ends after that keeps nothing either.
+        srv.tablecache["x"] = [1]
+        VE.release_unwatched!(srv)
+        @test isempty(srv.tablecache)
+    finally
+        srv.locals = nothing
+        VE.stop_server(srv)
+    end
+end
+
 @testset "dictionary entries are found by key" begin
     d = Dict("k$i" => [i] for i in 1:3)
     steps = Dict(c["label"] => c["step"] for c in VE.children(d)["children"])
@@ -942,6 +978,50 @@ end
 
 juliacode(x) = sprint(VE.write_julia, x)
 
+@testset "opening a row source doesn't use it up" begin
+    m = Module(:ReadOnceTest)
+    Core.eval(m, :(c = $(Cursor(3)); nested = (c = $(Cursor(2)), n = 1)))
+    srv, ask, _ = asker(m)
+    d = ask("describe", "c")
+    @test d["kind"] == "tree" && d["readsonce"] && !d["editable"] && only(d["children"])["label"] == "left"
+    @test !haskey(ask("describe", "nested"), "readsonce")
+    data(mode, path = []) = VE._data_reply(srv, VE._target(srv, Dict("name" => "c", "path" => path))..., Dict{String,Any}(), mode)
+    @test data("copy").status == 200 && data("julia").status == 200
+    rm(dirname(data("export").file); recursive = true)
+    pivot = Dict("p" => Dict("rows" => [], "columns" => [], "values" => [], "filters" => []))
+    for step in (pivot, Dict("t" => [1, 1]), Dict("row" => 1), Dict("col" => "a"), Dict("rows" => [1, 2]), Dict("read" => true))
+        @test_throws Exception ask("describe", "c", "path" => [step])
+    end
+    @test_throws ArgumentError VE.tablecolumns(m.c)
+    @test_throws ArgumentError ask("slice", "c")
+    @test_throws ArgumentError ask("pivot_items", "c", "field" => "a")
+    @test m.c.left == 3 && m.nested.c.left == 2
+
+    # Only when asked to, and what was read outlives the next commands.
+    ask("read_rows", "c")
+    @test m.c.left == 0
+    ask("read_rows", "c")
+    rows = [Dict("read" => true)]
+    for _ in 1:2
+        d = ask("describe", "c", "path" => rows)
+        @test d["kind"] == "table" && d["nrows"] == 3 && !d["editable"]
+        @test ask("slice", "c", "path" => rows)["rows"] == [[2], [1], [0]]
+        VE.on_tracker_change(srv, [], [], String[], true)
+    end
+    @test String(data("copy", rows).body) == "a\n2\n1\n0\n"
+    @test ask("describe", "c", "path" => [rows; Dict("col" => "a")])["kind"] == "grid"
+    ask("read_rows", "nested", "path" => [Dict("i" => 1)])
+    @test ask("describe", "nested", "path" => [Dict("i" => 1); rows])["nrows"] == 2
+    @test_throws ArgumentError ask("read_rows", "nested")
+
+    # Until the variable is something else.
+    Core.eval(m, :(c = $(Cursor(1))))
+    VE.on_tracker_change(srv, [], [], String[], true)
+    @test only(srv.readrows).name == "nested"
+    @test_throws "no longer kept" ask("describe", "c", "path" => rows)
+    @test m.c.left == 1
+end
+
 @testset "sparse arrays" begin
     A = sparse([1, 3, 3], [2, 2, 4], [1.5, 2.5, 0.0], 100, 200)
     entries(x) = (t = VE.tablecolumns(VE.tableview(x)); VE.table_slice(t, 0, 99, 0, 9))
@@ -1161,6 +1241,8 @@ sectionrows(x, name) = VE.table_slice(VE.tablecolumns(sectionvalue(x, name)), 0,
     end
     @test [r[1] for r in sectionrows(model, "Coefficients")] == ["(Intercept)", "x"]
     # It has no R² or residuals.
+    d = VE.describe(GLM.coeftable(model))                   # its rows can be read again
+    @test d["kind"] == "table" && d["nrows"] == 2 && !haskey(d, "readsonce")
     m = GLM.glm([ones(6) x], [0, 0, 1, 0, 1, 1], GLM.Binomial())
     @test sectionnames(m) == ["Coefficients", "Fit", "Observations"] && !haskey(Dict(sectionrows(m, "Fit")), "R²")
 

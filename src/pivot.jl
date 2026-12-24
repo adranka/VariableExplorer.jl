@@ -18,7 +18,7 @@ const MAX_PIVOT_COLUMNS = 1000
 const MAX_PIVOT_CELLS = 5_000_000
 const MAX_PIVOT_ITEMS = 500       # items listed at a time to filter by
 
-"A table of named columns, such as the rows behind one cell of a pivot table."
+"A table of named columns, such as the rows behind one cell of a pivot table, or those read from a cursor."
 struct ColumnTable
     names::Vector{Symbol}
     columns::Vector{AbstractVector}

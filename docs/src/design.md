@@ -70,7 +70,10 @@ Every window has its own queue of messages and a task that sends them, so that o
 doesn't hold up the others. If too much is waiting for it, it gets disconnected.
 
 Results that are slow to compute, such as a sorted table or a pivot table, are cached until something
-changes.
+changes. When the last window closes the cache is emptied, so that it doesn't keep your data in memory.
+
+Some tables, such as database cursors, can be read only once. Nothing reads their rows until you press
+**Read rows**. What was read is kept until the variable gets another value or the last window closes.
 
 ### Security
 

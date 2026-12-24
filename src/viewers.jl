@@ -25,6 +25,9 @@ showas(@nospecialize(x)) = x
 Which viewer shows `x` in a detail tab: `:text`, `:grid` (arrays),
 `:table` (anything that supports Tables.jl) or `:tree` (fields of a struct, entries
 of a dictionary, set or tuple). Add a method for your own types to change it.
+
+A table that has only rows, and no columns, is shown by its fields, as reading the rows of a database
+cursor uses them up. If those of your type can be read again, return `:table` for it.
 """
 function viewkind(x)
     x isa AbstractString && return :text
@@ -35,7 +38,7 @@ function viewkind(x)
         return ndims(x) == 1 && _istable(x) && _axislabels(x) === nothing ? :table : :grid
     end
     x isa AbstractSet && return :tree
-    _istable(x) && !_isragged(x) && return :table
+    _istable(x) && !_isragged(x) && !_readsonce(x) && return :table
     x isa Union{AbstractDict,NamedTuple,Tuple,Pair} && return :tree
     _istextual(x) && return :text
     T = typeof(x)
@@ -57,6 +60,13 @@ _istable(x) = try
     Tables.istable(x)
 catch
     false
+end
+
+"Whether `x` is a table whose rows may be gone once they are read, such as a database cursor."
+_readsonce(@nospecialize(x)) = !(x isa AbstractVector) && _istable(x) && try
+    !Tables.columnaccess(x)
+catch
+    true
 end
 
 # Tables.jl counts any named tuple or dictionary of vectors as a table, even when the
@@ -380,9 +390,17 @@ end
 
 """
 The columns of a table. Those of a vector of rows are collected from its elements, and columns
-without an end are cut short.
+without an end are cut short. Throws an error rather than use up the rows of `x` (see `_readsonce`).
 """
 function tablecolumns(x)
+    _check_readable(x)
+    return _readcolumns(x)
+end
+
+_check_readable(@nospecialize(x)) = _readsonce(x) && _viewkind(x) !== :table &&
+    throw(ArgumentError("reading the rows of this table may use them up"))
+
+function _readcolumns(x)
     cols = Tables.columns(x isa AbstractVector ? hostcopy(x) : x)
     _endless(cols) || return cols
     names = collect(Symbol, Tables.columnnames(cols))
@@ -470,7 +488,8 @@ end
 # where `j` is the name of the column. `{"rows": [i, j], "cols": …}` is a block of cells of either (see `block_step`). `{"p": layout}` is a pivot table of a table, and `{"d": …}` the rows
 # behind one of its cells (see `pivot_step`). `{"v": "table"}` is an array with names or keys
 # as a table (see `ArrayTable`), or the picture of a plot or image (see `Picture`). `{"section": name}` is a
-# section of a value (see `sections`). Positions, not indices, so offset arrays work too.
+# section of a value (see `sections`), and `{"read": true}` the rows that were read from a table that may
+# have them only once (see `read_rows!`). Positions, not indices, so offset arrays work too.
 
 struct EntryGone <: Exception end
 Base.showerror(io::IO, ::EntryGone) = print(io, "this entry no longer exists")
@@ -562,11 +581,14 @@ end
 
 _matrix(@nospecialize(x)) = x isa AbstractMatrix ? x : throw(EntryGone())
 
+_notread(@nospecialize(x)) = throw(ArgumentError("The rows that were read are no longer kept. To read what is left, open the variable again."))
+
 """
 Follow `path` from `x` to the value it names. `pivot` makes pivot tables, `section` the
-sections of a value and `block` blocks of cells, or they find them in a cache.
+sections of a value and `block` blocks of cells, or they find them in a cache. `rows` finds the rows
+that were read from a table before.
 """
-function resolve_path(@nospecialize(x), path; pivot = pivot_step, section = (x, name) -> find_section(section_list(x), name), block = block_step)
+function resolve_path(@nospecialize(x), path; pivot = pivot_step, section = (x, name) -> find_section(section_list(x), name), block = block_step, rows = _notread)
     for (k, step) in enumerate(path)
         x = finitepart(_showas(x))
         if haskey(step, "f")
@@ -590,12 +612,15 @@ function resolve_path(@nospecialize(x), path; pivot = pivot_step, section = (x, 
                 # A vector of rows: index the row, without building the columns.
                 x = Tables.getcolumn(_element_at(x, firstindex(x) + i - 1), j)
             else
+                _check_readable(x)
                 cols = Tables.columns(x)
                 col = Tables.getcolumn(cols, collect(Tables.columnnames(cols))[j])
                 x = _element_at(col, firstindex(col) + i - 1)
             end
         elseif haskey(step, "rows")
             x = block(x, step)
+        elseif haskey(step, "read")
+            x = rows(x)
         elseif haskey(step, "row")
             x = _row(x, Int(step["row"]))
         elseif haskey(step, "col")
@@ -679,6 +704,10 @@ function _describe(@nospecialize(x), kind::Symbol, tablecache, from::Integer)
     elseif kind === :image
         merge!(d, picture_info(x), view_info(x.value))
     end
-    kind in (:text, :tree) && merge!(d, _extra(view_info, x))
+    if kind in (:text, :tree)
+        merge!(d, _extra(view_info, x))
+        # To offer to read the rows.
+        _readsonce(x) && (d["readsonce"] = true)
+    end
     return d
 end
