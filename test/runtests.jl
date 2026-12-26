@@ -1467,7 +1467,8 @@ end
     @test columns(m, "Variables") == [:name, :lower, :upper, :fixed, :kind] && columns(m, "Constraints") == [:name, :constraint]
     @test sectionrows(m, "Variables")[1:3] == [["x", 0, 4, false, "continuous"], ["y", 2, 2, true, "continuous"], ["z", 0, "missing", false, "continuous"]]
     @test column(m, "Variables", :name)[4] == "_[4]"
-    @test Dict(sectionrows(m, "Constraints"))["total"] == "x + y + z ≤ 5" && any(startswith("x - z"), column(m, "Constraints", :constraint))
+    # JuMP writes `<=` rather than `≤` on Windows.
+    @test Dict(sectionrows(m, "Constraints"))["total"] in ("x + y + z ≤ 5", "x + y + z <= 5") && any(startswith("x - z"), column(m, "Constraints", :constraint))
 
     JuMP.optimize!(m)
     @test endswith(VE.preview(m), ", OPTIMAL")
