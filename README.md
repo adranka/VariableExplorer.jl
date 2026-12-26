@@ -1,4 +1,6 @@
-<img src="assets/logo.svg" alt="Logo of VariableExplorer.jl" width="120" align="right">
+<p align="center">
+  <img src="assets/logo.svg" alt="Logo of VariableExplorer.jl" width="150">
+</p>
 
 # VariableExplorer.jl
 
