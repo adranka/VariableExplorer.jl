@@ -1,7 +1,7 @@
 """
     VariableExplorer
 
-A Matlab-style variable explorer for the Julia REPL. Run `variable_explorer()` to open
+A variable explorer for the Julia REPL, in the style of Matlab and Spyder. Run `variable_explorer()` to open
 a window that lists the variables in `Main` and updates as you work. Double-click a
 variable to see all of it in a tab.
 """

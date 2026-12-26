@@ -3376,6 +3376,9 @@ Base.show(io::IO, x::Stuck) = wait(x.until)
 end
 
 @testset "slow previews" begin
+    # Compile first, and collect the garbage of other tests: a long pause for either makes a preview time out.
+    VE.listinfo(Sleepy(() -> nothing))
+    GC.gc()
     VE.forget_slow!()
     m = Module(:SlowTest)
     never = Base.Event()

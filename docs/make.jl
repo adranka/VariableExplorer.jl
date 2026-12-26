@@ -13,6 +13,7 @@ makedocs(;
     modules=[VariableExplorer],
     authors="Andrei Dranka <andrei.dranka@gmail.com> and contributors",
     sitename="VariableExplorer.jl",
+    checkdocs=:public,       # the reference leaves out what is internal
     format=Documenter.HTML(;
         canonical="https://adranka.github.io/VariableExplorer.jl",
         edit_link="main",

@@ -4,7 +4,7 @@ CurrentModule = VariableExplorer
 
 # VariableExplorer.jl
 
-A Matlab-style variable explorer for the Julia REPL. It opens a window that lists your
+A variable explorer for the Julia REPL, in the style of Matlab and Spyder. It opens a window that lists your
 variables with their type, size and a preview, and updates after every command.
 Double-click a variable to open a tab with all of it.
 
@@ -14,10 +14,10 @@ Double-click a variable to open a tab with all of it.
 </video>
 ```
 
-More videos, each a few minutes at most:
+Here's a few more videos which showcase some more features:
 - [Arrays](https://adranka.github.io/VariableExplorerMedia/arrays.mp4): editing, summaries, number formats, slices, and special array types
 - [Tables](https://adranka.github.io/VariableExplorerMedia/tables.mp4): sorting, filtering, number formats and pivot tables
-- [Other types](https://adranka.github.io/VariableExplorerMedia/more_types.mp4): images, plots, keyed arrays, regressions, ODE solutions, JuMP models and more
+- [Lots of other data types](https://adranka.github.io/VariableExplorerMedia/more_types.mp4): images, plots, keyed arrays, regressions, ODE solutions, JuMP models and more
 - [Debugging](https://adranka.github.io/VariableExplorerMedia/debugging.mp4): local variables with Infiltrator.jl
 - [Saving and loading](https://adranka.github.io/VariableExplorerMedia/sessions.mp4): pick up where you left off in a new session
 - [Changing the layout](https://adranka.github.io/VariableExplorerMedia/layouts.mp4): move the list of variables, and arrange tabs and panes

@@ -9,4 +9,9 @@ CurrentModule = VariableExplorer
 
 ```@autodocs
 Modules = [VariableExplorer]
+Private = false
+```
+
+```@docs
+explorer_url
 ```
