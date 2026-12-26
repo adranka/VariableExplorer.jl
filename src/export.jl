@@ -132,8 +132,8 @@ names. `range` has the rows `r0:r1-1`, counted from 0 in the order shown, and th
 columns `cols`, by default all.
 """
 function write_range(io::IO, x, range; rows = nothing, cols = nothing)
-    column, is, js = _range_parts(x, range, rows, cols)
-    rows === nothing || (is = rows[is])
+    column, shown, js = _range_parts(x, range, rows, cols)
+    is = rows === nothing ? shown : rows[shown]
     columns = map(js) do j
         col = column(j)
         isremote(col) || return col

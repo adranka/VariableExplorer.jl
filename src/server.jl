@@ -644,6 +644,7 @@ end
 function _dispatch(srv::ExplorerServer, type::String, msg)
     if type == "describe"
         ((name, path, x), d), failures = _with_failures() do
+            local name, path, x      # not those outside, which are set from what this returns
             target = name, path, x = _target(srv, msg)
             described = describe(x; tablecache = v -> _columns(srv, name, path, v), from = Int(get(msg, "from", 0)))
             # To say so if it fails, which the list doesn't.

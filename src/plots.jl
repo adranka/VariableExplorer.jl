@@ -28,9 +28,10 @@ end
 function Base.show(io::IO, ::MIME"image/svg+xml", p::Plot)
     w, h, left, right = 720, 420, 70, 20
     top, bottom = isempty(p.marks) ? 20 : 40, isempty(p.xlabel) ? 40 : 60
-    x0, x1 = extrema(p.x)
-    x0 == x1 && ((x0, x1) = (x0 - 1, x1 + 1))
-    p.kind === :bars && ((x0, x1) = (x0 - 0.03 * (x1 - x0), x1 + 0.03 * (x1 - x0)))
+    lo, hi = extrema(p.x)
+    lo == hi && ((lo, hi) = (lo - 1, hi + 1))
+    margin = p.kind === :bars ? 0.03 * (hi - lo) : 0
+    x0, x1 = lo - margin, hi + margin
     y1 = 1.05 * maximum(p.y)
     X(v) = round(left + (v - x0) / (x1 - x0) * (w - left - right); digits = 2)
     Y(v) = round(h - bottom - v / y1 * (h - top - bottom); digits = 2)
@@ -107,9 +108,9 @@ function Base.show(io::IO, ::MIME"image/svg+xml", p::LinePlot)
     ys = [w for (_, x, y) in lines for (v, w) in zip(x, y) if isfinite(v) && isfinite(w)]
     isempty(xs) && throw(ArgumentError("nothing to plot"))
     widen((lo, hi)) = lo == hi ? (d = lo == 0 ? 1.0 : abs(lo) / 10; (lo - d, hi + d)) : (lo, hi)
-    (x0, x1), (y0, y1) = widen(extrema(xs)), widen(extrema(ys))
-    pad = 0.04 * (y1 - y0)
-    y0, y1 = y0 - pad, y1 + pad
+    (x0, x1), (ymin, ymax) = widen(extrema(xs)), widen(extrema(ys))
+    pad = 0.04 * (ymax - ymin)
+    y0, y1 = ymin - pad, ymax + pad
     names = [_truncate(name, 18) for (name, _, _) in lines]
     legend = length(names) > 1
     w, left, right, bottom = 720, 80, 20, 60

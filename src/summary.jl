@@ -87,8 +87,8 @@ whole numbers also have their last value: 0 to 4 and 5 to 9, not 0 to 5 and 5 to
 function _histogram(sorted::Vector{Float64}, integers::Bool, bins::Int = _histogram_bins(length(sorted)))
     lo, hi = first(sorted), last(sorted)
     isfinite(hi - lo) || return nothing
-    step = _nice_step((hi - lo) / bins)
-    integers && (step = max(step, 1.0))
+    nice = _nice_step((hi - lo) / bins)
+    step = integers ? max(nice, 1.0) : nice
     # One bin if all values are equal, or too close for steps between them.
     (hi == lo || lo + step == lo || hi - step == hi) &&
         return Dict{String,Any}("edges" => [lo, hi], "counts" => [length(sorted)])

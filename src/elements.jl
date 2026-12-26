@@ -87,13 +87,13 @@ end
 const MAX_CHOICES = 1000
 
 "A short array as the preview shows it: `[\"a\", \"b\"]` for categories, and `[1.0, 2.0] m` with a unit."
-function _show_short(a::AbstractArray)
-    a isa AbstractRange || !_isoffset(a) || (a = _plainarray(a))
+function _show_short(x::AbstractArray)
+    a = x isa AbstractRange || !_isoffset(x) ? x : _plainarray(x)
     u = _columnunit(eltype(a))
     u === nothing || return string(_show_start(collect(unitless(a)), 4000), ' ', u.label)
     wraps(i) = isassigned(a, i) && _plainvalue(a[i]) !== a[i]
     if all(i -> isassigned(a, i), eachindex(a)) && any(wraps, eachindex(a))
-        a = [_plainvalue(v) for v in a]
+        return _show_start([_plainvalue(v) for v in a], 4000)
     end
     return _show_start(a, 4000)
 end
