@@ -22,6 +22,7 @@ using SparseArrays: nnz, sparse, sparsevec, spzeros
 using Unitful: Unitful, @u_str
 using InfiniteArrays: InfiniteArrays, ∞
 using OffsetArrays: OffsetArray
+import Random
 import REPL
 import Sockets
 using AxisKeys: KeyedArray, NamedDimsArray, axiskeys, dimnames
@@ -3231,7 +3232,7 @@ end
         notify(gate)
         @test until(() -> commands() == 2) && preview(:repltest_v) == "[5, 6]"
         # The explorer doesn't change the random numbers of tasks that a command starts.
-        write(keyboard, "repltest_seeded() = (Random.seed!(1); nothing); import Random\n")
+        write(keyboard, "repltest_seeded() = (Random.seed!(1); nothing)\n")
         @test until(() -> commands() == 3)
         write(keyboard, "repltest_seeded()\n")
         @test until(() -> commands() == 4)
