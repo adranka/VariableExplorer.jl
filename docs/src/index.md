@@ -4,7 +4,7 @@ CurrentModule = VariableExplorer
 
 # VariableExplorer.jl
 
-A Matlab-style variable explorer for the Julia REPL. It opens a window that lists your
+A variable explorer for the Julia REPL, in the style of Matlab and Spyder. It opens a window that lists your
 variables with their type, size and a preview, and updates after every command.
 Double-click a variable to open a tab with all of it.
 

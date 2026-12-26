@@ -7,7 +7,7 @@
 [![Build Status](https://github.com/adranka/VariableExplorer.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/adranka/VariableExplorer.jl/actions/workflows/CI.yml?query=branch%3Amain)
 [![Coverage](https://codecov.io/gh/adranka/VariableExplorer.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/adranka/VariableExplorer.jl)
 
-A Matlab-style variable explorer for the Julia REPL. It opens a window that lists your
+A variable explorer for the Julia REPL, in the style of Matlab and Spyder. It opens a window that lists your
 variables with their type, size and a preview, and updates after every command.
 Double-click a variable to open a tab with all of it.
 
