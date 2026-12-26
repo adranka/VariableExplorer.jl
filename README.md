@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" alt="Logo of VariableExplorer.jl" width="120" align="right">
+
 # VariableExplorer.jl
 
 [![Stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://adranka.github.io/VariableExplorer.jl/stable/)
