@@ -91,6 +91,7 @@ Tables.columnaccess(::Type{<:ArrayTable}) = true
 function Tables.columns(t::ArrayTable)
     x = t.array
     l = _axislabels(x)
+    l === nothing && throw(ArgumentError("the names and keys of this array can't be read"))
     names = Symbol[]
     for (d, n) in enumerate(l.names)
         push!(names, _uniquename(something(n, Symbol(:dim_, d)), names))

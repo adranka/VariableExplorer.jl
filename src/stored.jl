@@ -21,6 +21,7 @@ Tables.istable(::Type{<:StoredTable}) = true
 Tables.columnaccess(::Type{<:StoredTable}) = true
 function Tables.columns(t::StoredTable)
     e = _storedentries(t.array)
+    e === nothing && throw(ArgumentError("the stored values of this array can't be read"))
     names = length(e.indices) == 1 ? [:index] : [:row, :column]
     return ColumnTable([names; :value], AbstractVector[e.indices..., e.values])
 end
@@ -54,7 +55,9 @@ function view_info(@nospecialize(x))
         d["plainview"] = x isa AbstractArray ? "Array" : _viewkind(x) === :tree ? "Fields" : "Text"
         d["opentable"] = true
     elseif t isa StoredTable
-        n = length(_storedentries(x).values)
+        e = _storedentries(x)
+        e === nothing && return Dict{String,Any}()       # its method threw this time
+        n = length(e.values)
         share = isempty(x) ? 0.0 : 100 * n / length(x)
         d["note"] = "$n stored ($(share == 0 || share >= 0.01 ? round(share; digits = 2) : round(share; sigdigits = 1))%)"
         # A big grid of zeros says little.

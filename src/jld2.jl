@@ -369,7 +369,8 @@ function _copy(from, to)
 end
 
 function serve_load(srv::ExplorerServer, stream, query)
-    status, reply = 200, nothing
+    status = 200
+    local reply
     try
         srv.readonly && throw(EditError("the explorer is read-only"))
         reply = mktempdir(; prefix = "VariableExplorer_") do dir

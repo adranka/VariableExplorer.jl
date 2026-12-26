@@ -560,9 +560,9 @@ the page holding entry `from` (counted from 0), or the last one if there are few
 """
 function children(@nospecialize(x), from::Integer = 0)
     total = x isa Union{AbstractDict,AbstractSet} ? length(x) : nfields(x)
-    from = clamp(from, 0, max(total - 1, 0))
-    from -= from % MAX_TREE_CHILDREN
-    page(itr) = Iterators.take(Iterators.drop(itr, from), MAX_TREE_CHILDREN)
+    entry = clamp(from, 0, max(total - 1, 0))
+    start = entry - entry % MAX_TREE_CHILDREN
+    page(itr) = Iterators.take(Iterators.drop(itr, start), MAX_TREE_CHILDREN)
     out = if x isa AbstractDict
         Dict{String,Any}[_child(_truncate(cellvalue_string(k), MAX_PREVIEW_CHARS), v, Dict("k" => _keyid(x, k))) for (k, v) in page(x)]
     elseif x isa AbstractSet
@@ -570,7 +570,7 @@ function children(@nospecialize(x), from::Integer = 0)
     else
         Dict{String,Any}[_fieldchild(x, i) for i in page(1:total)]
     end
-    return Dict{String,Any}("children" => out, "total" => total, "from" => from, "pagesize" => MAX_TREE_CHILDREN)
+    return Dict{String,Any}("children" => out, "total" => total, "from" => start, "pagesize" => MAX_TREE_CHILDREN)
 end
 
 "Field `i` of a struct, or element `i` of a tuple, named tuple or pair."

@@ -63,6 +63,7 @@ end
 function vscode_session()
     vscode_paused() === true || return nothing
     d = VSCODE[]
+    d === nothing && return nothing
     frame = d.session.debug_engine.frame
     interpreter = parentmodule(typeof(frame))
     frame = interpreter.leaf(frame)
