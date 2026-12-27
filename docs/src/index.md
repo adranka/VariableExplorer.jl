@@ -93,7 +93,8 @@ A few things to know about editing:
 - Cells opened from a selection can be edited like the original, unless the table was sorted or filtered.
 
 Tables can also be sorted by clicking on a column header (Shift+click to sort by more than one), and
-filtered using the row below the headers. This only changes what you see, not the variable itself.
+filtered using the row below the headers. Dates can be filtered by day: on, before, after or between
+the days you pick. This only changes what you see, not the variable itself.
 
 #### Pivot Tables
 
