@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Binoculars in Julia's colors, with the lenses toward the viewer and the tubes receding to a
+       vanishing point. The lenses and the focus wheel sit like the three dots of Julia's logo. -->
+  <!-- Bridge -->
+  <rect x="196" y="150" width="120" height="110" rx="16" fill="#2f4aa8"/>
+  <!-- Barrels, each from the eyecup to the front -->
+  <g>
+    <path d="M246.2 180.6A75.6 75.6 0 1 1 102.1 146.7L124.1 99.5A64.8 64.8 0 0 1 247.6 128.5Z" fill="#4063d8"/>
+    <path d="M227.7 276.7A79.2 79.2 0 1 1 75.7 240.9L112.6 154.0A63.0 63.0 0 0 1 233.5 182.5Z" fill="#2f4aa8"/>
+    <path d="M250.0 335.3A116.0 116.0 0 1 1 29.6 283.4L56.8 227.3A102.1 102.1 0 0 1 250.7 273.0Z" fill="#4063d8"/>
+  </g>
+  <g transform="matrix(-1 0 0 1 512 0)">
+    <path d="M246.2 180.6A75.6 75.6 0 1 1 102.1 146.7L124.1 99.5A64.8 64.8 0 0 1 247.6 128.5Z" fill="#4063d8"/>
+    <path d="M227.7 276.7A79.2 79.2 0 1 1 75.7 240.9L112.6 154.0A63.0 63.0 0 0 1 233.5 182.5Z" fill="#2f4aa8"/>
+    <path d="M250.0 335.3A116.0 116.0 0 1 1 29.6 283.4L56.8 227.3A102.1 102.1 0 0 1 250.7 273.0Z" fill="#4063d8"/>
+  </g>
+  <!-- Focus wheel -->
+  <circle cx="256" cy="184" r="52" fill="#fff"/>
+  <circle cx="256" cy="184" r="41" fill="#389826"/>
+  <!-- Lenses -->
+  <g fill="#fff">
+    <circle cx="134" cy="334" r="98"/>
+    <circle cx="378" cy="334" r="98"/>
+  </g>
+  <circle cx="134" cy="334" r="83" fill="#cb3c33"/>
+  <circle cx="378" cy="334" r="83" fill="#9558b2"/>
+  <!-- Glints -->
+  <g fill="none" stroke="#fff" stroke-width="16" stroke-linecap="round" opacity=".75">
+    <path d="M82 334A52 52 0 0 1 134 282"/>
+    <path d="M326 334A52 52 0 0 1 378 282"/>
+  </g>
+</svg>
