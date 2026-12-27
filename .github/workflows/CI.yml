@@ -56,6 +56,26 @@ jobs:
           files: lcov.info
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
+  accessibility:
+    name: Accessibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: write # needed to allow julia-actions/cache to proactively delete old caches that it has created
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v3
+      - uses: julia-actions/julia-buildpkg@v1
+      - name: Install the browser
+        working-directory: test/accessibility
+        run: npm ci && npx playwright install --with-deps chromium
+      - name: Check the page
+        working-directory: test/accessibility
+        run: npm run check
   docs:
     name: Documentation
     runs-on: ubuntu-latest

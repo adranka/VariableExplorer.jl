@@ -177,7 +177,11 @@ class PivotPane {
       el('div', { class: 'options' }, check('totals', 'Grand totals'), check('subtotals', 'Subtotals')));
     this.el.scrollTop = scroll;
     this.el.querySelector('.fields').scrollTop = listScroll;
-    if (focus) [...this.el.querySelectorAll('[data-key]')].find((n) => n.dataset.key === focus)?.focus();
+    // An item that is gone leaves the focus to the button that adds one to its area.
+    if (focus) for (const key of [focus, `add:${focus.split(':')[0]}`]) {
+      const node = [...this.el.querySelectorAll('[data-key]')].find((n) => n.dataset.key === key);
+      if (node) { node.focus(); break; }
+    }
   }
 
   searchBox() {

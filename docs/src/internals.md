@@ -198,13 +198,16 @@ No version of these is fixed anywhere, so they can change at any time.
 ## AG Grid 37.0
 
 The copy in `assets/vendor` is fixed, so this matters only when it is replaced. The page uses the
-documented API of the grid, and also the elements it makes. No test covers the page.
+documented API of the grid, and also the elements it makes. Only the [accessibility checks](accessibility.md#Checking-it)
+cover the page.
 
 | Where | Relies on | If it changes |
 |:--|:--|:--|
 | `CellSelection` in `assets/select.js` | The classes `ag-cell`, `ag-row`, `ag-header`, `ag-header-cell` and `ag-header-cell-resize`, and the attributes `row-index` and `col-id` | Cells can't be selected as a block |
 | The `contextmenu` listener of a tab's grid in `assets/app.js` | The classes `ag-header-cell` and `ag-floating-filter`, and the attribute `col-id` | Column headers have no menu |
+| `createGrid` in `assets/app.js` | `tabToNextCell` and `tabToNextHeader` leave the cells or headers when they return `false` | Tab goes through every cell of a grid |
 | `assets/app.js`, `assets/style.css` | The classes `ag-right-aligned-cell` and `ag-cell` | Numbers aren't aligned, and selected cells aren't highlighted |
+| `assets/style.css` | The class `ag-header-cell-text` | The header above the row numbers says "Row" |
 
 ## The tests themselves
 

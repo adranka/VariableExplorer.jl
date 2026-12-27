@@ -114,6 +114,41 @@ function setStatus(text, bad = false) {
   el.classList.toggle('bad', bad);
 }
 
+// Have a screen reader say `text`. The element is always in the page, as one that has just been
+// shown is often not read.
+let announceTimer = null;
+
+function announce(text) {
+  const box = document.getElementById('announcer');
+  box.textContent = '';   // so that the same text is read again
+  clearTimeout(announceTimer);
+  announceTimer = setTimeout(() => { box.textContent = text; }, 50);
+}
+
+// Set the text of an element that is read when it changes, which it isn't if it stays the same.
+function setText(node, text) { if (node.textContent !== text) node.textContent = text; }
+
+// Replace the buttons of a group, keeping the focus on the one in the same place.
+function replaceButtons(box, buttons) {
+  const i = [...box.children].indexOf(document.activeElement);
+  box.replaceChildren(...buttons);
+  if (i >= 0) box.children[i]?.focus();
+}
+
+// Redraw what is in `host`, keeping the focus on the control with the same `data-focus`, or if that
+// can't be used now, on one beside it.
+function keepFocus(host, redraw) {
+  const key = host.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
+  redraw();
+  if (!key) return;
+  const node = host.querySelector(`[data-focus="${key}"]`);
+  if (node && !node.disabled) node.focus();
+  else host.querySelector('.colpager :is(button, input, select):not(:disabled)')?.focus();
+}
+
+let lastId = 0;
+function newId() { return `ve-${++lastId}`; }
+
 // ---------------------------------------------------------------------------
 // Grid theme, following the system's light or dark setting
 
@@ -123,15 +158,26 @@ const grids = new Set();
 function gridTheme() {
   return agGrid.themeQuartz
     .withPart(darkQuery.matches ? agGrid.colorSchemeDark : agGrid.colorSchemeLight)
-    .withParams({ fontSize: 13, headerFontSize: 13, spacing: 5, wrapperBorderRadius: 0, wrapperBorder: false });
+    .withParams({ fontSize: 13, headerFontSize: 13, spacing: 5, wrapperBorderRadius: 0, wrapperBorder: false, inputBorder: { color: 'var(--control-border)' } });
 }
 
 darkQuery.addEventListener('change', () => {
   for (const api of grids) if (!api.isDestroyed()) api.setGridOption('theme', gridTheme());
 });
 
-function createGrid(el, options) {
-  const api = agGrid.createGrid(el, { theme: gridTheme(), ...options });
+// `label` is the name of the grid for screen readers.
+function createGrid(el, label, options) {
+  const api = agGrid.createGrid(el, {
+    theme: gridTheme(),
+    ensureDomOrder: true,   // screen readers read the rows in the order of the page
+    // Tab leaves the grid, as it would take thousands of them to get past a long one. The arrow keys
+    // go from cell to cell, and while editing Tab still goes to the next one. From the headers it goes to
+    // the cells.
+    tabToNextCell: (p) => (p.editing && p.nextCellPosition) || false,
+    tabToNextHeader: (p) => (p.backwards || !p.api.getDisplayedRowCount() ? false : { headerRowIndex: -1, column: p.api.getFocusedCell()?.column ?? p.previousHeaderPosition.column }),
+    ...options,
+  });
+  api.setGridAriaProperty('label', label);
   grids.add(api);
   return api;
 }
@@ -212,9 +258,9 @@ let varApi = null;
 function varRef(name) { return { name, scope: shownScope }; }
 
 function initVariableList() {
-  varApi = createGrid(document.getElementById('vargrid'), {
+  varApi = createGrid(document.getElementById('vargrid'), 'Variables', {
     columnDefs: [
-      { field: 'name', headerName: 'Name', sort: 'asc', comparator: (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }), cellClass: 'mono', width: 110, minWidth: 60 },
+      { field: 'name', headerName: 'Name', sort: 'asc', comparator: (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }), cellClass: 'mono', width: 110, minWidth: 60, cellAriaRole: 'rowheader' },
       { field: 'preview', headerName: 'Value', flex: 3, minWidth: 120, cellClass: 'mono', tooltipField: 'preview' },
       { field: 'size', headerName: 'Size', width: 100, minWidth: 60, cellClass: 'mono' },
       { field: 'type', headerName: 'Type', flex: 2, minWidth: 90, cellClass: 'mono', tooltipField: 'type' },
@@ -288,7 +334,7 @@ function drawScopeSwitch() {
     title: scope ? `Variables at ${scopes[scope].title}` : `Variables of ${scopes[scope].title}`,
     onclick: () => { followLocals = !!scope; showScope(scope); },
   }, text);
-  box.replaceChildren(...(scopes.locals ? [button('', scopes[''].title), button('locals', 'Locals')] : []));
+  replaceButtons(box, scopes.locals ? [button('', scopes[''].title), button('locals', 'Locals')] : []);
 }
 
 function startLocals(msg) {
@@ -341,8 +387,7 @@ function applyUpdate(msg) {
 function updateCount() {
   const shown = varApi.getDisplayedRowCount();
   const total = scopes[shownScope].vars.size;
-  document.getElementById('count').textContent =
-    shown === total ? `${total} variable${total === 1 ? '' : 's'}` : `${shown} of ${total}`;
+  setText(document.getElementById('count'), shown === total ? `${total} variable${total === 1 ? '' : 's'}` : `${shown} of ${total}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -356,13 +401,31 @@ const PAGE_ID = Math.random().toString(36).slice(2);   // tells the tabs of this
 class Pane {
   constructor() {
     this.active = null;   // the tab shown
-    this.bar = el('nav', { class: 'tabs', role: 'tablist' });
+    this.bar = el('nav', { class: 'tabs', role: 'tablist', 'aria-label': 'Open variables' });
+    this.bar.addEventListener('keydown', (e) => this.keydown(e));
     this.bodies = el('div', { class: 'tabbodies' });
     this.el = el('div', { class: 'pane' }, this.bar, this.bodies);
     for (const type of ['pointerdown', 'focusin']) this.el.addEventListener(type, () => focusPane(this), true);
   }
 
   count() { return this.bar.children.length; }
+
+  // The arrow keys, Home and End go from tab to tab, and Delete closes one.
+  keydown(e) {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || !this.active) return;
+    const { button } = this.active, { children } = this.bar;
+    const i = [...children].indexOf(button), n = children.length;
+    const to = { ArrowLeft: (i - 1 + n) % n, ArrowRight: (i + 1) % n, Home: 0, End: n - 1 }[e.key];
+    if (to !== undefined) {
+      e.preventDefault();
+      const tab = [...tabs.values()].find((t) => t.button === children[to]);
+      activateTab(tab.key);
+      tab.tabEl.focus();
+    } else if (e.key === 'Delete') {
+      e.preventDefault();
+      closeTab(this.active.key);
+    }
+  }
 
   show(tab) {
     if (this.active && this.active !== tab) this.active.setActive(false);
@@ -375,7 +438,7 @@ class Pane {
 
 const detail = document.getElementById('detail');
 const empty = document.getElementById('empty');   // out of the page for a moment when its pane goes
-const divider = el('div', { id: 'divider', role: 'separator', tabindex: '0', 'aria-label': 'Resize panes', title: 'Drag to resize, double-click for equal sizes' });
+const divider = el('div', { id: 'divider', role: 'separator', tabindex: '0', 'aria-label': 'Resize panes', 'aria-valuemin': '10', 'aria-valuemax': '90', 'aria-valuenow': '50', title: 'Drag to resize, double-click for equal sizes, right-click for a menu' });
 const panes = [new Pane()];
 let focusedPane = panes[0];
 let splitRatio = 0.5;   // the share of the first pane
@@ -398,6 +461,7 @@ function updateEmpty() {
 
 function setSplitRatio(ratio) {
   splitRatio = Math.max(0.1, Math.min(0.9, ratio));
+  divider.setAttribute('aria-valuenow', String(Math.round(100 * splitRatio)));
   detail.style.setProperty('--split', String(splitRatio));
 }
 
@@ -454,14 +518,19 @@ function openTab(ref, path, title) {
     tabs.set(key, tab);
   }
   activateTab(key);
+  announce(`Opened ${title}`);
 }
 
 function activateTab(key) {
   const tab = tabs.get(key);
   if (!tab) return;
+  // The tab shown before is about to be hidden, and would take the focus with it.
+  const { active } = tab.pane;
+  const hidden = active && active !== tab && active.body.contains(document.activeElement);
   tab.pane.show(tab);
   focusPane(tab.pane);
   updateEmpty();
+  if (hidden) tab.tabEl.focus({ preventScroll: true });
 }
 
 function closeTab(key) {
@@ -469,12 +538,20 @@ function closeTab(key) {
   if (!tab) return;
   const { pane } = tab;
   const neighbour = tab.neighbour();
+  const focused = tab.button.contains(document.activeElement) || tab.body.contains(document.activeElement);
   if (pane.active === tab) pane.show(null);
   tab.destroy();
   tabs.delete(key);
   if (!pane.active) pane.show(neighbour);
   if (!pane.count()) removePane(pane);
   updateEmpty();
+  if (focused) focusTabs();
+}
+
+// Move the focus to the tab shown, or without one to the list of variables.
+function focusTabs() {
+  if (activeTab()) activeTab().tabEl.focus({ preventScroll: true });
+  else document.getElementById('filter').focus();
 }
 
 // Close `closing`, tabs of one pane. If the one shown is among them, `keep` is shown instead.
@@ -500,7 +577,10 @@ function showTabMenu(tab, ev) {
   const byButton = new Map([...tabs.values()].map((t) => [t.button, t]));
   const all = [...tab.pane.bar.children].map((b) => byButton.get(b));
   const left = all.slice(0, all.indexOf(tab)), right = all.slice(all.indexOf(tab) + 1);
+  const move = (next) => () => { moveTab(tab, next); tab.button.scrollIntoView({ block: 'nearest', inline: 'nearest' }); };
   showMenu(ev, [
+    ...(left.length ? [{ label: 'Move left', hint: 'Ctrl+Shift+PgUp', action: move(tab.button.previousElementSibling) }] : []),
+    ...(right.length ? [{ label: 'Move right', hint: 'Ctrl+Shift+PgDn', action: move(tab.button.nextElementSibling?.nextElementSibling ?? null) }] : []),
     ...(canSplit() ? [
       { label: 'Split right', action: () => splitWith(tab, false) },
       { label: 'Split down', action: () => splitWith(tab, true) },
@@ -621,6 +701,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     closeTab(activeTab().key);
   }
+  if (e.key === 'Escape') hideChartTip();
   if (e.target === document.body) activeTab()?.selection?.keydown(e);
   // In a text field or cell editor, Ctrl+Z undoes typing.
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && activeTab() &&
@@ -675,10 +756,15 @@ class Tab {
     this.pages = new Map();      // first entry shown of a tree's lists, by path
     this.expanded = new Set();   // tree entries the user opened, kept across refreshes
 
-    this.button = el('button', { class: 'tab', role: 'tab', title },
+    // `button` is what moves along the bar: the tab itself, and the button that closes it. A list of
+    // tabs may hold nothing else, so screen readers don't see that button: they have the Delete key
+    // and the menu.
+    const bodyId = newId(), tabId = newId();
+    this.tabEl = el('button', { id: tabId, role: 'tab', title, tabindex: '-1', 'aria-controls': bodyId, 'aria-keyshortcuts': 'Delete' },
       el('span', { class: 'label' }, title),
-      ref.scope ? el('span', { class: 'tag' }, 'local') : null,
-      el('span', { class: 'close', title: 'Close (Ctrl+W)', 'aria-label': 'Close tab' }, '×'));
+      ref.scope ? el('span', { class: 'tag' }, 'local') : null);
+    this.button = el('div', { class: 'tab', role: 'presentation' }, this.tabEl,
+      el('button', { class: 'close', title: 'Close (Ctrl+W)', tabindex: '-1', 'aria-hidden': 'true' }, '×'));
     this.button.addEventListener('click', (e) => {
       if (e.target.classList.contains('close')) closeTab(key);
       else activateTab(key);
@@ -693,21 +779,22 @@ class Tab {
     this.sizeEl = el('span', { class: 'muted' });
     this.banner = el('div', { class: 'banner', hidden: '' }, `${title} ${ref.scope ? 'is out of scope' : 'no longer exists'}. Showing its last contents.`);
     this.content = el('div', { class: 'content' });
-    this.viewEl = el('span', { class: 'muted' });
+    this.viewEl = el('span', { class: 'muted', role: 'status' });
     this.exportBtn = el('button', { title: 'Save to a file', onclick: () => exportValue(this.target()) }, 'Export…');
-    this.summaryBtn = el('button', { title: 'Statistics and plots of a column', hidden: '', onclick: () => this.toggleSummary() }, 'Summary');
+    this.summaryBtn = el('button', { title: 'Statistics and plots of a column', 'aria-expanded': 'false', hidden: '', onclick: () => this.toggleSummary() }, 'Summary');
     this.pivotBtn = el('button', { title: 'Summarize this table in a pivot table', hidden: '', onclick: () => openPivot(this.ref, this.path, this.title) }, 'Pivot');
     this.undoBtn = el('button', { title: 'Undo the last cell edit in this tab (Ctrl+Z)', hidden: '', onclick: () => this.undo() }, 'Undo');
     this.editBtn = el('button', { title: 'Change the value', hidden: '', onclick: () => this.startEdit() }, 'Edit');
+    this.sizeBtn = el('button', { title: 'Show the picture at its own size, instead of fitting it to the tab', hidden: '', onclick: () => this.toggleSize() }, 'Actual size');
     this.viewBtns = [['Array', false], ['Table', true]]
       .map(([label, on]) => el('button', { onclick: () => { this.pickedView = true; this.showAsTable(on); } }, label));
     this.viewSwitch = el('span', { class: 'switch', role: 'group', 'aria-label': 'Show as', hidden: '' }, ...this.viewBtns);
     this.sectionSwitch = el('span', { class: 'switch', role: 'group', 'aria-label': 'Section', hidden: '' });
     const copyBtn = el('button', { title: 'Copy all of it to the clipboard', onclick: () => copyValue(this.target()) }, 'Copy');
     const juliaBtn = el('button', { title: 'Copy Julia code that rebuilds it, to paste into the REPL', onclick: () => copyValue(this.target(), 'julia') }, 'Copy as Julia');
-    this.body = el('div', { class: 'tabbody', role: 'tabpanel' },
+    this.body = el('div', { class: 'tabbody', id: bodyId, role: 'tabpanel', 'aria-labelledby': tabId },
       el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl, this.viewEl,
-        el('span', { class: 'actions' }, this.sectionSwitch, this.viewSwitch, this.undoBtn, this.summaryBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn)),
+        el('span', { class: 'actions' }, this.sectionSwitch, this.viewSwitch, this.sizeBtn, this.undoBtn, this.summaryBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn)),
       this.banner, source ? el('div', { class: 'pivotrow' }, this.content, this.pivot.el) : this.content);
     this.pane.bodies.append(this.body);
     this.load();
@@ -762,7 +849,7 @@ class Tab {
     this.sectionInfo = d;
     this.sectionSwitch.hidden = !d.sections;
     if (!d.sections) return;
-    this.sectionSwitch.replaceChildren(...[...d.sections, null].map((name) => el('button', {
+    replaceButtons(this.sectionSwitch, [...d.sections, null].map((name) => el('button', {
       'aria-pressed': String(name === this.section),
       title: name === null ? 'Show the value itself' : '',
       onclick: () => { this.pickedSection = true; this.showSection(name); },
@@ -791,7 +878,8 @@ class Tab {
   setActive(on) {
     this.active = on;
     this.button.classList.toggle('active', on);
-    this.button.setAttribute('aria-selected', on ? 'true' : 'false');
+    this.tabEl.setAttribute('aria-selected', String(on));
+    this.tabEl.tabIndex = on ? 0 : -1;
     this.body.classList.toggle('active', on);
     if (on && this.stale) this.load();
   }
@@ -804,6 +892,8 @@ class Tab {
   setGone(gone) {
     this.gone = gone;
     this.button.classList.toggle('gone', gone);
+    if (gone) this.tabEl.setAttribute('aria-description', this.banner.textContent);
+    else this.tabEl.removeAttribute('aria-description');
     this.banner.hidden = !gone;
   }
 
@@ -881,6 +971,7 @@ class Tab {
     this.exportBtn.textContent = d.kind === 'image' ? 'Export image…' : exportLabel(isGridKind(d.kind));
     this.editBtn.hidden = !(d.editable && d.kind === 'text');
     this.undoBtn.hidden = !d.undo;
+    this.sizeBtn.hidden = d.kind !== 'image' || !!d.error;
     this.drawSections(d);
     this.viewSwitch.hidden = !d.tableview;
     if (d.tableview) {
@@ -899,7 +990,7 @@ class Tab {
     this.summaryBtn.hidden = !isGridKind(d.kind) || !d.ncols || !!this.pivot;
     this.pivotBtn.hidden = d.kind !== 'table' || !d.ncols || !!this.pivot;
     if (this.pivot && this.pivot.isEmpty()) { this.showPivotHint(); return; }
-    if (this.summary && !this.findSummaryColumn(d)) this.summary = null;
+    if (this.summary && !this.findSummaryColumn(d)) this.closeSummary();
     const sameShape = prev && prev.kind === d.kind && (d.kind === 'grid' || d.kind === 'table') &&
       prev.nrows === d.nrows && prev.ncols === d.ncols &&
       ['dims', 'firsts', 'dimnames', 'haskeys', 'dimkeys', 'unit', 'choices'].every((k) => JSON.stringify(prev[k]) === JSON.stringify(d[k])) &&
@@ -916,6 +1007,9 @@ class Tab {
     else if (d.kind === 'tree') this.renderTree(d);
     else if (d.kind === 'image') this.renderImage(d);
     else this.renderText(d);
+    // The focus was in the editor, which is gone.
+    if (this.edited && document.activeElement === document.body && !this.editBtn.hidden) this.editBtn.focus();
+    this.edited = false;
     if (scroll) {
       const restore = () => {
         const el2 = this.content.querySelector('.text, .tree');
@@ -945,11 +1039,10 @@ class Tab {
     const redraw = () => {
       this.applySlice(this.desc);
       this.colStart = 0;
-      this.clear();
-      this.renderGrid(this.desc);
+      keepFocus(this.content, () => { this.clear(); this.renderGrid(this.desc); });
     };
     const dimSelect = (key, other, text) => {
-      const select = el('select', {}, ...d.dims.map((n, k) => el('option', { value: String(k) }, `${dimName(d, k)} (${n})`)));
+      const select = el('select', { 'data-focus': key }, ...d.dims.map((n, k) => el('option', { value: String(k) }, `${dimName(d, k)} (${n})`)));
       select.value = String(s[key]);
       select.addEventListener('change', () => {
         const k = Number(select.value);
@@ -970,14 +1063,17 @@ class Tab {
       const input = keys
         ? el('select', { 'aria-label': `Key in ${name}` }, ...keys.map((key, i) => el('option', { value: String(first + i) }, key)))
         : el('input', { type: 'number', min: String(first), max: String(last), 'aria-label': `Index in ${name}` });
-      const prev = el('button', { title: `Previous in ${name}`, onclick: () => go(s.pos[k] - 1) }, '◀');
-      const next = el('button', { title: `Next in ${name}`, onclick: () => go(s.pos[k] + 1) }, '▶');
+      const prev = el('button', { title: `Previous in ${name}`, 'aria-label': `Previous in ${name}`, onclick: () => go(s.pos[k] - 1) }, '◀');
+      const next = el('button', { title: `Next in ${name}`, 'aria-label': `Next in ${name}`, onclick: () => go(s.pos[k] + 1) }, '▶');
       const show = () => {
+        const focused = document.activeElement;
         input.value = n ? String(s.pos[k] + first - 1) : '';
         if (keys) input.title = `Index ${input.value}`;
         input.disabled = n === 0;
         prev.disabled = s.pos[k] <= 1;
         next.disabled = s.pos[k] >= n;
+        // A button that can't be used any more doesn't keep the focus.
+        if ((prev.disabled && focused === prev) || (next.disabled && focused === next)) input.focus();
       };
       const go = (pos) => {
         const p = Math.max(1, Math.min(pos, n));
@@ -998,6 +1094,8 @@ class Tab {
   }
 
   clear() {
+    this.treeFocused = !!this.tree && this.tree.contains(document.activeElement);
+    this.tree = null;
     destroyGrid(this.gridApi);
     this.gridApi = null;
     this.content.replaceChildren();
@@ -1019,7 +1117,7 @@ class Tab {
 
   renderText(d) {
     this.renderReadRows(d);
-    const pre = el('pre', { class: 'text', tabindex: '0' });
+    const pre = el('pre', { class: 'text', tabindex: '0', role: 'group', 'aria-label': `Value of ${this.title}` });
     pre.textContent = d.text;
     if (d.editable) pre.addEventListener('dblclick', () => { if (!window.getSelection().toString()) this.startEdit(); });
     this.content.append(pre);
@@ -1031,9 +1129,15 @@ class Tab {
   renderImage(d) {
     if (d.error) { this.showError(d.error); return; }
     const img = el('img', { src: d.image, alt: `Picture of ${this.title}`, draggable: 'false', title: 'Click to switch between fitting the tab and actual size' });
-    const box = el('div', { class: `picture${d.pixels ? ' pixels' : ''}${this.actualSize ? ' actual' : ''}`, tabindex: '0' }, img);
-    img.addEventListener('click', () => { this.actualSize = box.classList.toggle('actual'); });
+    const box = el('div', { class: `picture${d.pixels ? ' pixels' : ''}${this.actualSize ? ' actual' : ''}`, tabindex: '0', role: 'group', 'aria-label': 'Picture' }, img);
+    this.sizeBtn.setAttribute('aria-pressed', String(!!this.actualSize));
+    img.addEventListener('click', () => this.toggleSize());
     this.content.append(box);
+  }
+
+  toggleSize() {
+    this.actualSize = this.content.querySelector('.picture').classList.toggle('actual');
+    this.sizeBtn.setAttribute('aria-pressed', String(this.actualSize));
   }
 
   // Edit a number, string, symbol or character variable. Julia rebinds it.
@@ -1049,6 +1153,7 @@ class Tab {
     input.value = d.edittext;
     const done = () => {
       this.editing = false;
+      this.edited = true;
       this.desc = null;   // draw it again whatever comes back
       this.load();
     };
@@ -1250,7 +1355,7 @@ class Tab {
     const rowKeys = labeled && d.haskeys[rowDim];
     // The rows of a pivot table are known by their labels, not by a number.
     const columnDefs = pivot ? [] : [{
-      headerName: corner, headerTooltip: corner ? `${corner} (click to select all)` : 'Select all', headerClass: 'corner', field: '_r', colId: '_r', pinned: 'left', minWidth: 40,
+      headerName: corner || 'Row', headerTooltip: corner ? `${corner} (click to select all)` : 'Select all', headerClass: corner ? 'corner' : 'corner unnamed', cellAriaRole: 'rowheader', field: '_r', colId: '_r', pinned: 'left', minWidth: 40,
       width: labeled ? Math.min(260, Math.max(rowKeys ? 110 : 64, corner.length * 8 + 24)) : 64,
       valueFormatter: (p) => (p.data ? String(p.data._key ?? p.data._r) : ''),
       tooltipValueGetter: rowKeys ? (p) => (p.data ? `${p.data._key} (row ${p.data._r})` : '') : undefined,
@@ -1346,7 +1451,7 @@ class Tab {
             }
             if (res.at) for (const span of this.content.querySelectorAll('.slicer [data-dim]')) span.textContent = `= ${res.at[span.dataset.dim]}`;
             const total = res.total ?? (this.desc ? this.desc.nrows : d.nrows);
-            this.viewEl.textContent = res.total != null && res.total !== d.nrows ? `${res.total} of ${d.nrows} rows shown` : '';
+            setText(this.viewEl, res.total != null && res.total !== d.nrows ? `${res.total} of ${d.nrows} rows shown` : '');
             params.successCallback(rows, total);
           })
           .catch((err) => {
@@ -1402,7 +1507,7 @@ class Tab {
     this.gridRow = el('div', { class: 'gridrow' }, host);
     this.content.append(this.gridRow);
     if (this.summary) this.openSummary(this.summary.col);
-    selection.api = this.gridApi = createGrid(host, {
+    selection.api = this.gridApi = createGrid(host, this.title, {
       columnDefs: pivot ? nestHeaders(columnDefs, (def) => (colIndex.has(def.colId) ? d.columns[colIndex.get(def.colId)].heads : [''])) : columnDefs,
       defaultColDef: { resizable: true, sortable: false, minWidth: 50, floatingFilter: isTable && !pivot, suppressMovable: !!pivot },
       rowClassRules: pivot ? { 'pivot-total': (p) => !!p.data && !!p.data._ids && p.data._ids.length < pivot.layout.rows.length } : undefined,
@@ -1501,6 +1606,7 @@ class Tab {
     const old = this.summary;
     // Keep showing the same column's last summary until the new one arrives.
     this.summary = { col, name, data: old && old.name === name && (name !== null || old.col === col) ? old.data : null };
+    this.summaryBtn.setAttribute('aria-expanded', 'true');
     if (!this.panel || !this.panel.isConnected) {
       this.panel = el('aside', { class: 'summary', 'aria-label': 'Column summary' });
       this.gridRow.append(this.panel);
@@ -1511,7 +1617,10 @@ class Tab {
   }
 
   closeSummary() {
+    const focused = this.panel && this.panel.contains(document.activeElement);
     this.summary = null;
+    this.summaryBtn.setAttribute('aria-expanded', 'false');
+    if (focused) this.summaryBtn.focus();
     if (this.panel) this.panel.remove();
     this.panel = null;
     hideChartTip();
@@ -1540,9 +1649,12 @@ class Tab {
     const col = isTable ? d.columns[s.col] : d;
     const title = isTable ? col.name : d.ndims === 1 ? this.title : `Column ${this.colKeys[s.col] ?? d.colfirst + s.col}`;
     hideChartTip();
-    const scroll = this.panel.scrollTop;
+    const scroll = this.panel.scrollTop, focused = this.panel.contains(document.activeElement);
+    // The tables that are open stay open.
+    const open = [...this.panel.querySelectorAll('details[open]')].map((n) => n.dataset.table);
     this.panel.replaceChildren(el('header', {}, el('h2', {}, title), el('span', { class: 'muted' }, col.eltype),
       el('button', { title: 'Close the summary', 'aria-label': 'Close the summary', onclick: () => this.closeSummary() }, '×')));
+    if (focused) this.panel.querySelector('header button').focus();
     if (r.error) { this.panel.append(el('p', { class: 'muted' }, r.error)); return; }
     if (r.rows !== d.nrows) this.panel.append(el('p', { class: 'muted' }, `Of the ${formatCount(r.rows)} rows that pass the filters.`));
     if (r.sampled) this.panel.append(el('p', { class: 'muted' }, `Estimated from ${formatCount(r.sampled)} evenly spaced rows.`));
@@ -1564,7 +1676,7 @@ class Tab {
     stat('75%', 'q3');
     stat('Maximum', 'max', col.float);
     this.panel.append(table);
-    if (r.pattern) this.panel.append(el('h3', {}, r.pattern.shares ? 'Where the whole matrix is true' : 'Stored values of the whole matrix'), patternChart(r.pattern));
+    if (r.pattern) this.panel.append(el('h3', {}, r.pattern.shares ? 'Where the whole matrix is true' : 'Stored values of the whole matrix'), patternChart(r.pattern), patternTable(r.pattern));
     if (r.levels) this.panel.append(el('p', {}, `${formatCount(r.nlevels)} levels, in order: ${r.levels.join(', ')}${r.nlevels > r.levels.length ? ', …' : ''}`));
 
     if (r.histogram) {
@@ -1572,11 +1684,12 @@ class Tab {
       this.panel.append(el('h3', {}, 'Distribution'), histogramChart(r.histogram, label), histogramTable(r.histogram, label));
     }
     if (r.line && r.line.filter((p) => p[1] != null).length > 1) {
-      this.panel.append(el('h3', {}, 'Values in row order'), lineChart(r.line, r.rows, num, this.view ? 'position' : 'row'));
+      this.panel.append(el('h3', {}, 'Values in row order'), lineChart(r.line, r.rows, num, this.view ? 'position' : 'row'), lineTable(r.line, num, this.view ? 'Position' : 'Row'));
       if (r.linegroup > 1) this.panel.append(el('p', { class: 'muted' }, `The smallest and largest of every ${formatCount(r.linegroup)} rows.`));
     }
     if (r.top) this.panel.append(el('h3', {}, r.distinct > r.top.length ? 'Most common values' : 'Values'), barChart(r));
     else if (r.kind === 'category') this.panel.append(el('p', { class: 'muted' }, 'Every value is different.'));
+    for (const n of this.panel.querySelectorAll('details')) n.open = open.includes(n.dataset.table);
     this.panel.scrollTop = scroll;
   }
 
@@ -1585,22 +1698,21 @@ class Tab {
     const label = (j) => (d.kind === 'table' ? j + 1 : d.colfirst + j);
     const go = (start) => {
       this.colStart = Math.max(0, Math.min(start, Math.floor((ncols - 1) / COLUMN_PAGE) * COLUMN_PAGE));
-      this.clear();
-      this.renderGrid(this.desc);
+      keepFocus(this.content, () => { this.clear(); this.renderGrid(this.desc); });
     };
-    const input = el('input', { type: 'number', min: String(label(0)), max: String(label(ncols - 1)), 'aria-label': 'Go to column', placeholder: 'column' });
+    const input = el('input', { 'data-focus': 'column', type: 'number', min: String(label(0)), max: String(label(ncols - 1)), 'aria-label': 'Go to column', placeholder: 'column' });
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         const j = parseInt(input.value, 10);
         if (!Number.isNaN(j)) go(Math.floor((j - (d.kind === 'table' ? 1 : d.colfirst)) / COLUMN_PAGE) * COLUMN_PAGE);
       }
     });
-    const prev = el('button', { title: 'Previous columns', onclick: () => go(c0 - COLUMN_PAGE) }, '◀');
-    const next = el('button', { title: 'Next columns', onclick: () => go(c0 + COLUMN_PAGE) }, '▶');
+    const prev = el('button', { title: 'Previous columns', 'aria-label': 'Previous columns', 'data-focus': 'prev', onclick: () => go(c0 - COLUMN_PAGE) }, '◀');
+    const next = el('button', { title: 'Next columns', 'aria-label': 'Next columns', 'data-focus': 'next', onclick: () => go(c0 + COLUMN_PAGE) }, '▶');
     if (c0 === 0) prev.disabled = true;
     if (c1 >= ncols) next.disabled = true;
     return el('div', { class: 'colpager' }, prev, next,
-      el('span', {}, `Columns ${label(c0)}–${label(c1 - 1)} of ${ncols}`), input);
+      el('span', { role: 'status' }, `Columns ${label(c0)}–${label(c1 - 1)} of ${ncols}`), input);
   }
 
   // Reading the rows of a database cursor uses them up, so that is left to the user.
@@ -1631,22 +1743,71 @@ class Tab {
       details.append(pre);
       this.content.append(details);
     }
-    const tree = el('div', { class: 'tree', role: 'tree' });
-    tree.append(this.treeList(d, this.path, this.title));
+    // After a refresh the focus goes back to the entry that had it.
+    const refocus = this.treeFocused;
+    const tree = this.tree = el('div', { class: 'tree' });
+    tree.append(this.treeList(d, this.path, this.title, true));
+    tree.addEventListener('focusin', (e) => {
+      const item = e.target.closest('[role="treeitem"]');
+      if (!item) return;
+      this.treeEntry = item.dataset.entry;
+      this.updateTree();
+    });
+    tree.addEventListener('keydown', (e) => this.treeKeydown(e));
     this.content.append(tree);
+    this.treeFocused = refocus;
+    this.updateTree();
+  }
+
+  // The Tab key gets to one entry of the tree, the last that had the focus, and the arrow keys to
+  // the others.
+  updateTree() {
+    const items = [...this.tree.querySelectorAll('[role="treeitem"]')];
+    const known = items.find((n) => n.dataset.entry === this.treeEntry);
+    for (const n of items) n.tabIndex = n === (known || items[0]) ? 0 : -1;
+    if (known && this.treeFocused && document.activeElement === document.body) known.focus({ preventScroll: true });
+    if (known) this.treeFocused = false;
+  }
+
+  treeKeydown(e) {
+    const item = e.target;
+    if (item.getAttribute('role') !== 'treeitem' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    const items = [...this.tree.querySelectorAll('[role="treeitem"]')];
+    const i = items.indexOf(item), open = item.getAttribute('aria-expanded');
+    const parent = item.parentElement.closest('[role="treeitem"]');
+    const go = (to) => {
+      if (!to) return;
+      to.focus({ preventScroll: true });
+      to.querySelector('.node').scrollIntoView({ block: 'nearest' });   // not all that is inside it
+    };
+    const twisty = item.querySelector('.twisty');
+    const keys = {
+      ArrowDown: () => go(items[i + 1]),
+      ArrowUp: () => go(items[i - 1]),
+      Home: () => go(items[0]),
+      End: () => go(items[items.length - 1]),
+      ArrowRight: () => { if (open === 'false') twisty.click(); else if (open === 'true') go(item.querySelector('[role="treeitem"]')); },
+      ArrowLeft: () => { if (open === 'true') twisty.click(); else go(parent); },
+      ' ': () => { if (open) twisty.click(); },
+      Enter: () => item.querySelector('.node').dispatchEvent(new MouseEvent('dblclick')),
+    };
+    if (!Object.hasOwn(keys, e.key)) return;
+    e.preventDefault();
+    keys[e.key]();
   }
 
   pageStart(path) { return this.pages.get(JSON.stringify(path)) || 0; }
 
   // The entries of one value: a page of them, with a pager above and below if there are
   // more.
-  treeList(d, path, title) {
+  treeList(d, path, title, top = false) {
     const list = el('div', { class: 'treelist' });
     let latest = 0;
     const show = (data) => {
       this.pages.set(JSON.stringify(path), data.from);
-      const ul = el('ul', { role: 'group' });
-      for (const child of data.children) ul.append(this.treeNode(child, path, title));
+      // The pagers of the top entries are outside of the tree, which may hold only entries.
+      const ul = el('ul', top ? { role: 'tree', 'aria-label': `Contents of ${title}` } : { role: 'group' });
+      data.children.forEach((child, k) => ul.append(this.treeNode(child, path, title, data.from + k, data.total)));
       const paged = data.total > data.pagesize;
       list.replaceChildren(...(paged ? [this.treePager(data, go), ul, this.treePager(data, go)] : [ul]));
     };
@@ -1655,8 +1816,11 @@ class Tab {
       try {
         const data = await request('children', { ...this.ref, path, from });
         if (turn !== latest || !list.isConnected) return;
+        const focused = list.contains(document.activeElement);
         show(data);
+        this.updateTree();
         list.scrollIntoView({ block: 'start' });
+        if (focused) list.querySelector('[role="treeitem"]')?.focus({ preventScroll: true });
       } catch (err) {
         toast(err.message, true);
       }
@@ -1672,23 +1836,31 @@ class Tab {
       const n = parseInt(input.value, 10);
       if (e.key === 'Enter' && !Number.isNaN(n)) go(Math.max(0, n - 1));
     });
-    const prev = el('button', { title: 'Previous entries', onclick: () => go(d.from - d.pagesize) }, '◀');
-    const next = el('button', { title: 'Next entries', onclick: () => go(last) }, '▶');
+    const prev = el('button', { title: 'Previous entries', 'aria-label': 'Previous entries', onclick: () => go(d.from - d.pagesize) }, '◀');
+    const next = el('button', { title: 'Next entries', 'aria-label': 'Next entries', onclick: () => go(last) }, '▶');
     prev.disabled = d.from === 0;
     next.disabled = last >= d.total;
     return el('div', { class: 'colpager' }, prev, next, el('span', {}, `Entries ${d.from + 1}–${last} of ${d.total}`), input);
   }
 
-  treeNode(child, parentPath, parentTitle) {
-    const li = el('li', { role: 'treeitem' });
+  // `at` is its place among the `total` entries of its parent, from 0.
+  treeNode(child, parentPath, parentTitle, at, total) {
+    const type = child.type + (child.size ? ` (${child.size})` : '');
+    const id = newId();
+    const li = el('li', {
+      role: 'treeitem', tabindex: '-1', 'data-entry': JSON.stringify([parentPath, at]),
+      'aria-labelledby': id,   // not what is inside it
+      'aria-posinset': String(at + 1), 'aria-setsize': String(total),   // there may be more than on this page
+    });
     const path = child.step ? [...parentPath, child.step] : null;
     const title = child.step ? childTitle(parentTitle, child) : parentTitle;
-    const twisty = el('span', { class: 'twisty' }, child.expandable ? '▸' : '');
-    const row = el('div', { class: 'node', title: path ? 'Double-click to open in a tab' : '' },
+    const twisty = el('span', { class: 'twisty', 'aria-hidden': 'true' }, child.expandable ? '▸' : '');
+    const row = el('div', { id, class: 'node', title: path ? 'Double-click to open in a tab' : '' },
       twisty,
-      el('span', { class: 'key' }, child.label),
-      el('span', { class: 'val' }, el('span', { class: 't' }, child.type + (child.size ? ` (${child.size})` : '')), child.preview));
+      el('span', { class: 'key' }, child.label), ' ',
+      el('span', { class: 'val' }, el('span', { class: 't' }, type), ' ', child.preview));
     li.append(row);
+    if (child.expandable && path) li.setAttribute('aria-expanded', 'false');
     let expanded = false, sub = null;
     const pathKey = path ? JSON.stringify(path) : null;
     const toggle = async () => {
@@ -1701,9 +1873,10 @@ class Tab {
       if (!expanded) { if (sub) sub.remove(); sub = null; return; }
       try {
         const data = await request('children', { ...this.ref, path, from: this.pageStart(path) });
-        if (!expanded) return;
+        if (!expanded || !this.tree || !this.tree.contains(li)) return;
         sub = this.treeList(data, path, title);
         li.append(sub);
+        this.updateTree();
       } catch (err) {
         sub = el('div', { class: 'error' }, err.message);
         li.append(sub);
@@ -1810,13 +1983,25 @@ function histogramChart(h, label) {
 function histogramTable(h, label) {
   const table = el('table');
   h.counts.forEach((c, k) => table.append(el('tr', {}, el('th', { scope: 'row' }, binLabel(h, k, label)), el('td', {}, formatCount(c)))));
-  return el('details', {}, el('summary', {}, 'Counts as a table'), table);
+  return chartTable('Counts as a table', table);
+}
+
+// The data of a chart as a table, for those who can't see it or point at it.
+function chartTable(title, table) { return el('details', { 'data-table': title }, el('summary', {}, title), table); }
+
+function headerRow(...names) { return el('tr', {}, ...names.map((name) => el('th', { scope: 'col' }, name))); }
+
+function lineTable(points, num, unit) {
+  const table = el('table', {}, headerRow(unit, 'Value'));
+  for (const [row, value] of points) table.append(el('tr', {}, el('th', { scope: 'row' }, formatCount(row)), el('td', {}, value == null ? 'none' : num(value))));
+  return chartTable('Line as a table', table);
 }
 
 function lineChart(points, rows, num, unit) {
   const drawn = points.filter((p) => p[1] != null);
   const values = drawn.map((p) => p[1]);
-  const f = chartFrame(niceTicks(Math.min(...values), Math.max(...values)), (t) => num(t), `Line of ${drawn.length} values in row order`);
+  const lo = Math.min(...values), hi = Math.max(...values);
+  const f = chartFrame(niceTicks(lo, hi), (t) => num(t), `Line of ${drawn.length} values in row order, from ${num(lo)} to ${num(hi)}`);
   const left = f.left + 4, right = f.right - 5;
   const x = (i) => left + (right - left) * (i - 1) / (rows - 1);
   let path = '';
@@ -1864,8 +2049,7 @@ function patternChart({ counts, shares, nrows, ncols }) {
   cells.forEach((r, i) => r.forEach((c, j) => {
     if (c) svg.append(svgEl('rect', { class: 'mark', 'pointer-events': 'none', x: j * width / w, y: i * height / h, width: Math.max(1.5, width / w), height: Math.max(1.5, height / h), opacity: opacity(c) }));
   }));
-  // The first and last row or column of block `k` of `m`, as Julia divided `n` of them.
-  const span = (k, m, n) => { const a = Math.ceil(k * n / m) + 1, b = Math.ceil((k + 1) * n / m); return a === b ? formatCount(a) : `${formatCount(a)}–${formatCount(b)}`; };
+  const span = (k, m, n) => { const [a, b] = blockOf(k, m, n); return a === b ? formatCount(a) : `${formatCount(a)}–${formatCount(b)}`; };
   frame.addEventListener('pointermove', (e) => {
     const box = svg.getBoundingClientRect();
     const i = Math.max(0, Math.min(h - 1, Math.floor((e.clientY - box.top) / box.height * h)));
@@ -1875,6 +2059,22 @@ function patternChart({ counts, shares, nrows, ncols }) {
   });
   frame.addEventListener('pointerleave', hideChartTip);
   return svg;
+}
+
+// The first and last row or column of block `k` of `m`, as Julia divided `n` of them.
+function blockOf(k, m, n) { return [Math.ceil(k * n / m) + 1, Math.ceil((k + 1) * n / m)]; }
+
+// What a pattern has in each block of rows. All of its cells would be thousands of numbers.
+function patternTable({ counts, shares, nrows, ncols }) {
+  const table = el('table', {}, headerRow('Rows', shares ? 'True' : 'Stored'));
+  (shares || counts).forEach((cells, i) => {
+    const [a, b] = blockOf(i, (shares || counts).length, nrows);
+    // The blocks of columns may differ in width by one.
+    const total = cells.reduce((sum, c, j) => { const [p, q] = blockOf(j, cells.length, ncols); return sum + (shares ? c * (q - p + 1) / ncols : c); }, 0);
+    table.append(el('tr', {}, el('th', { scope: 'row' }, a === b ? formatCount(a) : `${formatCount(a)}–${formatCount(b)}`),
+      el('td', {}, shares ? `${(100 * total).toFixed(1)}%` : formatCount(total))));
+  });
+  return chartTable('Rows as a table', table);
 }
 
 function barChart(r) {
@@ -1887,7 +2087,7 @@ function barChart(r) {
     const bar = el('div', { class: 'bar' });
     bar.style.width = `${100 * count / most}%`;
     const label = value === '' ? '(empty text)' : value;
-    const cells = [el('span', { class: 'label', title: label }, label), el('div', {}, bar), el('span', { class: 'count' }, formatCount(count))];
+    const cells = [el('span', { class: 'label', title: label }, label), el('div', {}, bar), el('span', { class: 'count' }, formatCount(count), el('span', { class: 'offscreen' }, ` (${(100 * count / total).toFixed(1)}%)`))];
     for (const c of cells) {
       c.addEventListener('pointermove', (e) => showChartTip(e, `${formatCount(count)} (${(100 * count / total).toFixed(1)}%)`, label));
       c.addEventListener('pointerleave', hideChartTip);
@@ -1902,7 +2102,7 @@ function barChart(r) {
 let chartTip = null;
 
 function showChartTip(e, value, label) {
-  if (!chartTip) document.body.append(chartTip = el('div', { class: 'charttip', role: 'status' }));
+  if (!chartTip) document.body.append(chartTip = el('div', { class: 'charttip', 'aria-hidden': 'true' }));
   chartTip.replaceChildren(el('b', {}, value), el('span', {}, label));
   chartTip.hidden = false;
   const box = chartTip.getBoundingClientRect();
@@ -2118,8 +2318,10 @@ async function fixTypes() {
 
 function confirmDialog(question, detail, action) {
   return new Promise((resolve) => {
-    const done = (yes) => { box.remove(); resolve(yes); };
-    const box = el('dialog', { class: 'confirm', oncancel: () => done(false) }, el('p', {}, question), el('p', { class: 'mono' }, detail),
+    const id = newId();
+    // Closing it first gives the focus back to what had it.
+    const done = (yes) => { box.close(); box.remove(); resolve(yes); };
+    const box = el('dialog', { class: 'confirm', 'aria-labelledby': id, oncancel: () => done(false) }, el('p', { id }, question), el('p', { class: 'mono' }, detail),
       el('div', {}, el('button', { onclick: () => done(false) }, 'Cancel'),
         el('button', { class: 'primary', onclick: () => done(true) }, action)));
     document.body.append(box);
@@ -2145,6 +2347,7 @@ let toastTimer = null;
 function toast(text, bad = false) {
   if (bad) logError(`Showed the message: ${text}`);
   const box = document.getElementById('toast');
+  announce(text);
   box.replaceChildren(text);
   if (bad) box.append(el('button', { class: 'close', title: 'Close', 'aria-label': 'Close this message', onclick: showWork }, '×'));
   box.classList.toggle('bad', bad);
@@ -2161,7 +2364,7 @@ const work = [];
 // that is done at once.
 function working(text) {
   const job = { text };
-  const timer = setTimeout(() => { work.push(job); showWork(); }, 300);
+  const timer = setTimeout(() => { work.push(job); showWork(); announce(text); }, 300);
   return () => {
     clearTimeout(timer);
     const i = work.indexOf(job);
@@ -2192,8 +2395,9 @@ function closeMenu() {
 
 function showMenu(ev, items) {
   ev.preventDefault();
-  closeMenu();
+  // A menu opened from another one gives the focus back to where it was before both.
   const returnFocus = document.activeElement;
+  closeMenu();
   menuEl = el('div', { class: 'menu', role: 'menu' });
   for (const it of items) {
     const b = el('button', { role: 'menuitem' }, el('span', {}, it.label), it.hint ? el('span', { class: 'hint' }, it.hint) : null);
@@ -2209,14 +2413,30 @@ function showMenu(ev, items) {
     const i = buttons.indexOf(document.activeElement);
     if (e.key === 'ArrowDown') { e.preventDefault(); buttons[(i + 1) % buttons.length].focus(); }
     if (e.key === 'ArrowUp') { e.preventDefault(); buttons[(i - 1 + buttons.length) % buttons.length].focus(); }
+    if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); buttons[e.key === 'Home' ? 0 : buttons.length - 1].focus(); }
     if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); closeMenu(); if (returnFocus) returnFocus.focus(); }
   });
+  // Where the key that opened the menu sends its own event too, once the menu has the focus.
+  menuEl.addEventListener('contextmenu', (e) => e.preventDefault());
   document.body.append(menuEl);
   const r = menuEl.getBoundingClientRect();
   menuEl.style.left = `${Math.max(0, Math.min(ev.clientX, innerWidth - r.width - 4))}px`;
   menuEl.style.top = `${Math.max(0, Math.min(ev.clientY, innerHeight - r.height - 4))}px`;
   menuEl.querySelector('button').focus();
 }
+
+// Shift+F10 and the menu key open the menu of what has the focus. Not all systems do this themselves,
+// and those that do may put the menu elsewhere.
+document.addEventListener('keydown', (e) => {
+  if (!(e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) || e.ctrlKey || e.metaKey || e.altKey) return;
+  const at = e.target;
+  // A text field has the browser's menu.
+  if (at === document.body || at.closest('.menu, textarea, input:not([type="checkbox"])')) return;
+  const node = at.getAttribute('role') === 'treeitem' ? at.querySelector('.node') : at;
+  const r = node.getBoundingClientRect();
+  const opened = !node.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: r.left + Math.min(20, r.width / 2), clientY: r.bottom }));
+  if (opened) { e.preventDefault(); e.stopPropagation(); }
+}, true);
 
 document.addEventListener('pointerdown', (e) => { if (menuEl && !menuEl.contains(e.target)) closeMenu(); }, true);
 window.addEventListener('blur', closeMenu);
@@ -2255,11 +2475,15 @@ const LIST_SHARE = 0.4;
   const button = document.getElementById('layoutbtn');
   let side = 'left';
   const shares = { across: LIST_SHARE, down: LIST_SHARE };
-  const stacked = () => side === 'top' || side === 'bottom';
+  // In a narrow window, as one that is zoomed in, there is no room for the list beside the tabs.
+  const narrow = window.matchMedia('(max-width: 640px)');
+  const shownSide = () => (narrow.matches ? { left: 'top', right: 'bottom' }[side] || side : side);
+  const stacked = () => ['top', 'bottom'].includes(shownSide());
   const axis = () => (stacked() ? 'down' : 'across');
 
   const show = () => {
-    layout.dataset.side = side;
+    layout.dataset.side = shownSide();
+    splitter.setAttribute('aria-valuenow', String(Math.round(100 * shares[axis()])));
     layout.style.setProperty('--list', String(shares[axis()]));
     splitter.setAttribute('aria-orientation', stacked() ? 'horizontal' : 'vertical');
   };
@@ -2275,11 +2499,17 @@ const LIST_SHARE = 0.4;
     ['across', 'down'].forEach((k, i) => { shares[k] = Math.max(0.1, Math.min(0.8, Number(saved[i + 2]) || LIST_SHARE)); });
   }
   show();
+  narrow.addEventListener('change', show);
 
-  const menu = (ev) => showMenu(ev, Object.entries(SIDES).map(([to, label]) => ({
-    label: `${to === side ? '✓ ' : ''}${label}`,
-    action: () => { side = to; show(); save(); },
-  })));
+  const resize = (by) => () => { setShare(shares[axis()] + by); save(); };
+  const menu = (ev) => showMenu(ev, [
+    ...Object.entries(SIDES).map(([to, label]) => ({
+      label: `${to === side ? '✓ ' : ''}${label}`,
+      action: () => { side = to; show(); save(); },
+    })),
+    { label: 'Larger list', action: resize(0.1) },
+    { label: 'Smaller list', action: resize(-0.1) },
+  ]);
   button.addEventListener('click', (e) => {
     const r = button.getBoundingClientRect();   // the keyboard clicks without a position
     menu({ clientX: r.left, clientY: r.bottom + 2, preventDefault: () => e.preventDefault() });
@@ -2289,7 +2519,7 @@ const LIST_SHARE = 0.4;
   // How much of the window the list gains if the splitter moves by some pixels.
   const gain = (dx, dy) => {
     const box = layout.getBoundingClientRect();
-    return (stacked() ? dy / box.height : dx / box.width) * (side === 'left' || side === 'top' ? 1 : -1);
+    return (stacked() ? dy / box.height : dx / box.width) * (['left', 'top'].includes(shownSide()) ? 1 : -1);
   };
   onSplitterDrag(splitter, (down) => {
     const list = document.getElementById('workspace').getBoundingClientRect(), box = layout.getBoundingClientRect();
@@ -2318,7 +2548,13 @@ const LIST_SHARE = 0.4;
     const [less, more] = detail.classList.contains('down') ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
     if (e.key === less) setSplitRatio(splitRatio - 0.05);
     if (e.key === more) setSplitRatio(splitRatio + 0.05);
+    if (e.key === less || e.key === more) e.preventDefault();
   });
+  divider.addEventListener('contextmenu', (ev) => showMenu(ev, [
+    { label: 'Equal sizes', action: () => setSplitRatio(0.5) },
+    { label: 'Larger first pane', action: () => setSplitRatio(splitRatio + 0.1) },
+    { label: 'Smaller first pane', action: () => setSplitRatio(splitRatio - 0.1) },
+  ]));
 })();
 
 initVariableList();
