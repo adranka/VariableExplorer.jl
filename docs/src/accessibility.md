@@ -28,11 +28,16 @@ full audit. If something doesn't work for you, please open an issue.
 Tab leaves a grid instead of going to the next cell, as otherwise it would take thousands of them to get past
 a long one. While editing a cell it does go to the next one.
 
+## Mouse
+
+Nothing needs a drag. To move or resize a column, right click its header and choose **Move or resize…**. The right
+click menus of tabs and dividers do the same for them, and Shift+click selects a block of cells. In a pivot table,
+use the **+** of an area and the menu of each field.
+
 ## Known gaps
 
 - It hasn't been tested with a screen reader yet. AG Grid only has the rows in view in the page, which
   may be awkward to read.
-- Columns can be moved and resized with the keyboard, but with a mouse only by dragging.
 - The × of a tab is hidden from screen readers, as a list of tabs may hold nothing but tabs. Close them with
   Delete or from their menu.
 - Your own plots and images only have a generic description, as there is no way to know what they show.

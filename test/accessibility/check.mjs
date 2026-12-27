@@ -200,6 +200,45 @@ const keyboard = {
     await page.keyboard.press('Shift+ArrowRight');
     await until(async () => assert.equal(await at(), place + 1));
   },
+  'columns are moved and resized without a drag': async (page) => {
+    await open(page, 'a_table');
+    const pick = (name) => page.getByRole('menuitem', { name, exact: true }).click();
+    const check = async (header) => {
+      const at = async () => Number(await header.getAttribute('aria-colindex'));
+      const width = async () => Math.round((await header.boundingBox()).width);
+      await header.click({ button: 'right' });
+      await pick('Move or resize…');
+      const place = await at();
+      await pick('Move right');
+      await until(async () => assert.equal(await at(), place + 1));
+      await pick('Move left');
+      await until(async () => assert.equal(await at(), place));
+      for (let i = 0; i < 5; i++) await pick('Move left');   // stops at the first place
+      const first = await at();
+      await pick('Move left');
+      assert.equal(await at(), first);
+      const before = await width();
+      await pick('Wider');
+      await pick('Wider');
+      await until(async () => assert.equal(await width(), before + 40));
+      await pick('Narrower');
+      await until(async () => assert.equal(await width(), before + 20));
+      for (let i = 0; i < 30; i++) await pick('Narrower');
+      assert.ok(await width() >= 50);
+      await pick('Fit to contents');
+      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('.menu').count(), 0);
+      return first;
+    };
+    assert.equal(await check(body(page).locator('[role="columnheader"][col-id="col:revenue"]')), 2);   // after the row numbers
+    assert.equal(await check(page.locator('#vargrid [role="columnheader"][col-id="preview"]')), 1);
+    const corner = body(page).locator('[role="columnheader"][col-id="_r"]');
+    const before = (await corner.boundingBox()).width;
+    await corner.click({ button: 'right' });
+    await pick('Resize…');
+    await pick('Wider');
+    await until(async () => assert.equal((await corner.boundingBox()).width, before + 20));
+  },
   'the arrow keys and Enter get to a filter, and Escape out of it': async (page) => {
     await open(page, 'a_table');
     await body(page).locator('.ag-row[row-index="0"] .ag-cell[col-id="col:revenue"]').click();

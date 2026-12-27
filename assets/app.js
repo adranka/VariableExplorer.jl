@@ -188,6 +188,39 @@ function destroyGrid(api) {
   if (!api.isDestroyed()) api.destroy();
 }
 
+// The id of the column whose header is at `target`, or `null`.
+function headerColumn(target) {
+  const header = target.closest('.ag-header-cell');
+  return header && !header.matches('.ag-floating-filter') ? header.getAttribute('col-id') : null;
+}
+
+// The menu item that opens a menu to move and resize a column, for those who can't drag its header. That
+// menu stays open, to click more than once.
+function columnLayoutItem(ev, api, colId, movable = true) {
+  const column = api.getColumn(colId);
+  const resize = (by) => () => {
+    const { minWidth = 50 } = column.getColDef();
+    api.setColumnWidths([{ key: colId, newWidth: Math.max(minWidth, column.getActualWidth() + by) }]);
+    announce(`${column.getActualWidth()} pixels wide`);
+  };
+  const move = (by) => () => {
+    // Not past the row numbers, which stay at the start.
+    const shown = api.getAllDisplayedColumns().filter((c) => c.getPinned() === column.getPinned());
+    const next = shown[shown.indexOf(column) + by];
+    if (next) {
+      api.moveColumns([colId], api.getAllGridColumns().indexOf(next));
+      api.ensureColumnVisible(colId);
+    }
+    announce(`Column ${shown.indexOf(column) + (next ? by : 0) + 1} of ${shown.length}`);
+  };
+  return { label: movable ? 'Move or resize…' : 'Resize…', action: () => showMenu(ev, [
+    ...(movable ? [{ label: 'Move left', stay: true, action: move(-1) }, { label: 'Move right', stay: true, action: move(1) }] : []),
+    { label: 'Wider', stay: true, action: resize(20) },
+    { label: 'Narrower', stay: true, action: resize(-20) },
+    { label: 'Fit to contents', stay: true, action: () => { api.autoSizeColumns([colId]); announce(`${column.getActualWidth()} pixels wide`); } },
+  ]) };
+}
+
 // Numbers are shown with 7 significant digits, in Julia's style (1.0, 1.0e9); the
 // tooltip has the full value.
 function formatNumber(v, isFloat) {
@@ -293,6 +326,10 @@ function initVariableList() {
     overlayNoRowsTemplate: '<span class="muted">No variables yet. Create one in the REPL.</span>',
     tooltipShowDelay: 600,
     animateRows: false,
+  });
+  document.getElementById('vargrid').addEventListener('contextmenu', (ev) => {
+    const colId = headerColumn(ev.target);
+    if (colId) showMenu(ev, [columnLayoutItem(ev, varApi, colId)]);
   });
   document.getElementById('filter').addEventListener('input', (e) => {
     varApi.setGridOption('quickFilterText', e.target.value);
@@ -1494,15 +1531,15 @@ class Tab {
       copyValue({ ...this.target(), range: { r0: 0, r1: Number.MAX_SAFE_INTEGER, cols: [colIndex.get(colId)] }, what: 'the column' });
     };
     host.addEventListener('contextmenu', (ev) => {
-      const header = ev.target.closest('.ag-header-cell');
-      if (!header || ev.target.closest('.ag-floating-filter')) return;
-      const colId = header.getAttribute('col-id');
+      const colId = headerColumn(ev.target);
+      if (colId === '_r') showMenu(ev, [columnLayoutItem(ev, this.gridApi, colId, false)]);
       if (!colIndex.has(colId)) return;
       const items = pivot ? [] : [{ label: 'Summary and plots', action: () => this.openSummary(colIndex.get(colId)) }];
       items.unshift(...openItem('Open column in new tab', this.linePath('col', { column: { getColId: () => colId } }, colIndex, rowfirst, isTable)));
       if (hasLines) items.push({ label: 'Copy column', action: () => copyColumn(colId) });
+      items.push(columnLayoutItem(ev, this.gridApi, colId, !pivot));
       if (canFormat(colId)) formatMenu(ev, colId, items);
-      else if (items.length) showMenu(ev, items);
+      else showMenu(ev, items);
     });
     this.gridRow = el('div', { class: 'gridrow' }, host);
     this.content.append(this.gridRow);
@@ -2385,7 +2422,8 @@ function showWork() {
   box.replaceChildren(el('span', { class: 'spinner', 'aria-hidden': 'true' }), work[work.length - 1].text);
 }
 
-// A small right-click menu. AG Grid's own context menu is in its paid edition.
+// A small right-click menu. AG Grid's own context menu is in its paid edition. An item with `stay`
+// leaves it open.
 let menuEl = null;
 
 function closeMenu() {
@@ -2402,6 +2440,7 @@ function showMenu(ev, items) {
   for (const it of items) {
     const b = el('button', { role: 'menuitem' }, el('span', {}, it.label), it.hint ? el('span', { class: 'hint' }, it.hint) : null);
     b.addEventListener('click', () => {
+      if (it.stay) { it.action(); return; }
       closeMenu();
       if (returnFocus) returnFocus.focus();
       it.action();

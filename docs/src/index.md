@@ -82,6 +82,9 @@ The list of variables can be on the left, right, top or bottom. To move it, clic
 corner, or right click the divider next to it. Drag the divider to resize the list, or double click it to
 reset the size. The window remembers this the next time you open it.
 
+To move or resize a column, drag its header or the edge of it, or right click it and choose
+**Move or resize…**
+
 Everything can also be done with the [keyboard](accessibility.md).
 
 To edit, double click a cell (or just start typing on it) and press Enter. Ctrl+Z undoes it. For a
