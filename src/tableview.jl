@@ -77,6 +77,9 @@ end
 "The text of a cell as the grid shows it, which text filters match against."
 function _celltext(@nospecialize(v))
     v isa AbstractString && return v
+    # What `cellvalue` gives, but faster
+    v isa Union{Date,DateTime,Time} && return string(v)
+    v isa Symbol && return _truncate(repr(v), MAX_CELL_CHARS)
     c = cellvalue(v)
     return c isa AbstractString ? c : string(c)
 end
@@ -95,8 +98,11 @@ function _predicate(model)
     type = string(get(model, "type", "contains"))
     type == "blank" && return _isblank
     type == "notBlank" && return v -> !_isblank(v)
-    if get(model, "filterType", "text") == "number"
+    filtertype = get(model, "filterType", "text")
+    if filtertype == "number"
         return _number_predicate(type, get(model, "filter", nothing), get(model, "filterTo", nothing))
+    elseif filtertype == "date"
+        return _date_predicate(type, _filterdate(get(model, "dateFrom", nothing)), _filterdate(get(model, "dateTo", nothing)))
     end
     filt = get(model, "filter", nothing)
     return _text_predicate(type, lowercase(filt === nothing ? "" : string(filt)))
@@ -127,15 +133,40 @@ function _number_predicate(type::String, a, b)
     return v -> v isa Real && cmp(v)
 end
 
+# AG Grid sends a day as `2024-01-31`, which a time may follow.
+_filterdate(s) = s isa AbstractString ? Date(first(s, 10)) : nothing
+
+# Whole days are compared, so a `DateTime` equals the day it is in, and is after a day from
+# the next midnight on.
+function _date_predicate(type::String, a::Union{Nothing,Date}, b::Union{Nothing,Date})
+    a === nothing && return v -> true   # no date picked yet
+    cmp = if type == "equals"
+        d -> d == a
+    elseif type == "notEqual"
+        d -> d != a
+    elseif type == "lessThan"
+        d -> d < a
+    elseif type == "greaterThan"
+        d -> d > a
+    elseif type == "inRange"
+        b === nothing && return v -> true
+        lo, hi = minmax(a, b)
+        d -> lo <= d <= hi
+    else
+        throw(ArgumentError("unknown date filter `$type`"))
+    end
+    # Blank values and those that aren't dates match no comparison.
+    return v -> v isa Union{Date,DateTime} && cmp(Date(v))
+end
+
 function _text_predicate(type::String, needle::String)
+    # The opposite of another filter
+    type == "notContains" && return !_text_predicate("contains", needle)
+    type == "notEqual" && return !_text_predicate("equals", needle)
     match = if type == "contains"
         s -> occursin(needle, s)
-    elseif type == "notContains"
-        s -> !occursin(needle, s)
     elseif type == "equals"
         s -> s == needle
-    elseif type == "notEqual"
-        s -> s != needle
     elseif type == "startsWith"
         s -> startswith(s, needle)
     elseif type == "endsWith"
@@ -144,5 +175,7 @@ function _text_predicate(type::String, needle::String)
         throw(ArgumentError("unknown text filter `$type`"))
     end
     # Case is ignored, as in AG Grid's own text filter.
-    return v -> match(lowercase(_celltext(v)))
+    matches(v) = match(lowercase(_celltext(v)))
+    # A symbol matches with its colon, as shown, or without.
+    return v -> (v isa Symbol && match(lowercase(string(v)))) || matches(v)
 end

@@ -1319,8 +1319,8 @@ class Tab {
           if (at >= 0) Object.assign(def, { sort: sorted[at].sort, sortIndex: at });
         }
         // The filters of a pivot table are part of its layout.
-        def.filter = pivot ? false : numeric ? 'agNumberColumnFilter' : 'agTextColumnFilter';
-        def.filterParams = numeric
+        def.filter = pivot ? false : numeric ? 'agNumberColumnFilter' : col.time ? 'agDateColumnFilter' : 'agTextColumnFilter';
+        def.filterParams = numeric || col.time
           ? { inRangeInclusive: true, maxNumConditions: 2, buttons: ['reset'] }
           : { maxNumConditions: 2, buttons: ['reset'] };
       }

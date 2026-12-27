@@ -116,7 +116,10 @@ function variable_explorer(mod::Union{Module,Nothing} = nothing; browser::Bool =
             # First, as these fail if the port is taken or the folder can't be written to.
             port == 0 || (ex !== nothing && ex.server.port == port) || _check_port(port)
             log = logdir === nothing ? nothing : open_log(logdir)
-            ex === nothing || _shutdown!(ex)
+            if ex !== nothing
+                _shutdown!(ex)
+                EXPLORER[] = nothing        # in case the new one can't start
+            end
             ex = _start_explorer(mod, poll_interval, readonly, log; port)
             EXPLORER[] = ex
         end
@@ -160,12 +163,23 @@ end
 
 function _start_explorer(mod, poll_interval, readonly, log, tracker::Tracker; port::Integer = 0)
     forget_slow!()
-    server = start_server(tracker; port, readonly)
-    tracker.onchange = (a, c, r, cmd) -> on_tracker_change(server, a, c, r, cmd)
-    tracker.isactive = () -> hasclients(server)
-    tracker.sync = kind -> sync!(server, kind)
-    start!(tracker; poll_interval)
-    return Explorer(mod, tracker, server, nothing, nothing, log)
+    try
+        server = start_server(tracker; port, readonly)
+        try
+            tracker.onchange = (a, c, r, cmd) -> on_tracker_change(server, a, c, r, cmd)
+            tracker.isactive = () -> hasclients(server)
+            tracker.sync = kind -> sync!(server, kind)
+            start!(tracker; poll_interval)
+            return Explorer(mod, tracker, server, nothing, nothing, log)
+        catch
+            stop!(tracker)
+            stop_server(server)
+            rethrow()
+        end
+    catch
+        close_log(log)
+        rethrow()
+    end
 end
 
 function _shutdown!(ex::Explorer)

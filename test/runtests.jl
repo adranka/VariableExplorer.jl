@@ -391,6 +391,25 @@ end
     @test rows([], [f(1, txt("blank"))]) == [4]
     @test rows([], [f(1, txt("notBlank"))]) == [1, 2, 3, 5]
     @test rows([], [f(2, txt("startsWith", ":"))]) == [4]   # matches the shown text
+    syms = (s = [:a, :Ab, Symbol("b c"), :a, missing],)      # with or without the colon
+    for (type, text, expected) in [("equals", "a", [1, 4]), ("equals", ":a", [1, 4]), ("notEqual", "a", [2, 3, 5]), ("notEqual", ":a", [2, 3, 5]),
+            ("startsWith", "a", [1, 2, 4]), ("startsWith", ":a", [1, 2, 4]), ("endsWith", "c", [3]), ("contains", "b", [2, 3]),
+            ("contains", "symbol(", [3]), ("notContains", "a", [3, 5])]
+        @test VE.table_rows(syms, [], [f(0, txt(type, text))]) == expected
+    end
+    date(type, a = nothing, b = nothing) = Dict("filterType" => "date", "type" => type, "dateFrom" => a, "dateTo" => b)
+    days = (d = [Date(2024, 1, 1), Date(2024, 1, 2), Date(2024, 1, 3), missing],
+        t = [DateTime(2024, 1, 1, 23), DateTime(2024, 1, 2), DateTime(2024, 1, 2, 23, 59), nothing])
+    second, third = "2024-01-02 00:00:00", "2024-01-03 00:00:00"
+    for (model, d, t) in [(date("equals", second), [2], [2, 3]), (date("notEqual", second), [1, 3], [1]),
+            (date("lessThan", second), [1], [1]), (date("greaterThan", second), [3], []),
+            (date("inRange", third, second), [2, 3], [2, 3]), (date("inRange", second), 1:4, 1:4),
+            (date("blank"), [4], [4]), (date("equals"), 1:4, 1:4)]
+        @test VE.table_rows(days, [], [f(0, model)]) == d && VE.table_rows(days, [], [f(1, model)]) == t
+    end
+    @test_throws ArgumentError VE.table_rows(days, [], [f(0, date("contains", second))])
+    @test all(v -> VE._celltext(v) == VE.cellvalue(v), (Date(2024), DateTime(2024, 1, 2, 3, 4, 5, 6), Dates.Time(1, 2, 3),
+        :a, :+, Symbol("b c"), Symbol("a\nb"), Symbol(""), Symbol("x"^10^5)))
     either = Dict("filterType" => "text", "operator" => "OR", "conditions" => [txt("equals", "c"), txt("equals", "b")])
     @test rows([], [f(1, either)]) == [1, 3]
     @test rows([desc(1)], [f(1, either)]) == [1, 3]
@@ -528,6 +547,10 @@ end
     @test VE.editable(m, "v", [], [1, 2]) && !VE.editable(m, "r", [], 1:3)
     @test VE.editable(m, "t", [], t) && !VE.editable(m, "rows", [], [(a = 1,)])
     @test !VE.editable(m, "d", [], Dict(1 => 2))
+    # The text of an editor is sent in full, so not if it is too long to show.
+    long = "é"^VE.MAX_TEXT_CHARS
+    @test VE.editable(m, "s", [], long) && !VE.editable(m, "s", [], long * "é")
+    @test VE.text_content(long) == (long, false) && VE.text_content(long * "é") == (long, true)
     @test VE.edit_text(:a) == ":a" && VE.edit_text("raw") == "raw" && VE.edit_text('c') == "'c'"
 end
 
@@ -3159,6 +3182,11 @@ end
             VE._shutdown!(ex)
         end
     end
+    # One that can't start leaves nothing behind, nor the one it was to replace.
+    ex = VE.EXPLORER[] = VE._start_explorer(m, 0; port)
+    @test_throws InexactError variable_explorer(m; port, readonly = true, poll_interval = Inf)
+    @test VE.EXPLORER[] === nothing && !isopen(ex.tracker.requests)
+    @test VE._check_port(port) === nothing
     @test_throws ArgumentError variable_explorer(m; port = -1)
     @test_throws ArgumentError variable_explorer(m; port = 65536)
 end
@@ -3367,11 +3395,28 @@ Base.show(io::IO, x::Stuck) = wait(x.until)
     r = ask("set_cell", "v", "row" => 1, "col" => 0, "old" => 1, "value" => "5", "version" => VE.version_of(t, "v"))
     @test !r["ok"] && r["busy"] && m.v == [1, 2] && isempty(srv.undo)
 
+    # An edit that waits for a scan to end doesn't read values if a command has started meanwhile.
+    empty!(threads)
+    Core.eval(m, :(a = $(Shown(() -> push!(threads, Threads.threadid())))))
+    waited, t.isidle = Ref(false), () -> idle[]
+    version = VE.version_of(t, "v")
+    edit = @lock t.scanlock begin
+        task = Threads.@spawn ask("set_cell", "v", "row" => 1, "col" => 0, "old" => 1, "value" => "5", "version" => version)
+        waited[] = timedwait(() -> m.v == [5, 2] && islocked(t.scanlock) && !isempty(t.scanlock.cond_wait.waitq), 30) === :ok
+        idle[] = false
+        task
+    end
+    @test fetch(edit)["ok"] && waited[] && isempty(threads)
+    @test isready(t.requests) && take!(t.requests) === :command      # the scan is made up for
+    idle[] = true
+    @test !VE.scan!(t; full = true).interrupted && !isempty(threads)
+
     # A job that couldn't start doesn't run later.
     ran = Ref(false)
     @test_throws VE.Busy VE.on_main_thread(() -> ran[] = true; isidle = () -> false)
     @test !ran[]
     @test VE.on_main_thread(() -> VE.on_main_thread(() -> 1, 0.01)) == 1
+    @test_throws VE.Busy VE.on_main_thread(() -> VE.on_main_thread(() -> 1; isidle = () -> false))
     @test_throws DivideError VE.on_main_thread(() -> div(1, 0))
 end
 
