@@ -1,5 +1,7 @@
 # VariableExplorer.jl
 
+[![A quick tour of VariableExplorer.jl (video, 36 seconds)](https://adranka.github.io/VariableExplorerMedia/intro.png)](https://adranka.github.io/VariableExplorerMedia/intro.mp4)
+
 [![Stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://adranka.github.io/VariableExplorer.jl/stable/)
 [![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://adranka.github.io/VariableExplorer.jl/dev/)
 [![Build Status](https://github.com/adranka/VariableExplorer.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/adranka/VariableExplorer.jl/actions/workflows/CI.yml?query=branch%3Amain)
