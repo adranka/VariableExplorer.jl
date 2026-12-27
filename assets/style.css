@@ -334,7 +334,7 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
 #scopes button:last-child { border-left: 1px solid var(--border); }
 .tab .tag { font: 11px var(--sans); color: var(--muted); }
 #scopes button[aria-pressed="true"], .info button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
-.info button:hover, .readrows button:hover, .colpager button:not(:disabled):hover { background: var(--bg-hover); }
+.info button:not([aria-pressed="true"]):hover, .readrows button:hover, .colpager button:not(:disabled):hover { background: var(--bg-hover); }
 
 .menu {
   position: fixed;
