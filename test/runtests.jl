@@ -547,6 +547,10 @@ end
     @test VE.editable(m, "v", [], [1, 2]) && !VE.editable(m, "r", [], 1:3)
     @test VE.editable(m, "t", [], t) && !VE.editable(m, "rows", [], [(a = 1,)])
     @test !VE.editable(m, "d", [], Dict(1 => 2))
+    # The text of an editor is sent in full, so not if it is too long to show.
+    long = "é"^VE.MAX_TEXT_CHARS
+    @test VE.editable(m, "s", [], long) && !VE.editable(m, "s", [], long * "é")
+    @test VE.text_content(long) == (long, false) && VE.text_content(long * "é") == (long, true)
     @test VE.edit_text(:a) == ":a" && VE.edit_text("raw") == "raw" && VE.edit_text('c') == "'c'"
 end
 
@@ -3178,6 +3182,11 @@ end
             VE._shutdown!(ex)
         end
     end
+    # One that can't start leaves nothing behind, nor the one it was to replace.
+    ex = VE.EXPLORER[] = VE._start_explorer(m, 0; port)
+    @test_throws InexactError variable_explorer(m; port, readonly = true, poll_interval = Inf)
+    @test VE.EXPLORER[] === nothing && !isopen(ex.tracker.requests)
+    @test VE._check_port(port) === nothing
     @test_throws ArgumentError variable_explorer(m; port = -1)
     @test_throws ArgumentError variable_explorer(m; port = 65536)
 end
@@ -3386,11 +3395,28 @@ Base.show(io::IO, x::Stuck) = wait(x.until)
     r = ask("set_cell", "v", "row" => 1, "col" => 0, "old" => 1, "value" => "5", "version" => VE.version_of(t, "v"))
     @test !r["ok"] && r["busy"] && m.v == [1, 2] && isempty(srv.undo)
 
+    # An edit that waits for a scan to end doesn't read values if a command has started meanwhile.
+    empty!(threads)
+    Core.eval(m, :(a = $(Shown(() -> push!(threads, Threads.threadid())))))
+    waited, t.isidle = Ref(false), () -> idle[]
+    version = VE.version_of(t, "v")
+    edit = @lock t.scanlock begin
+        task = Threads.@spawn ask("set_cell", "v", "row" => 1, "col" => 0, "old" => 1, "value" => "5", "version" => version)
+        waited[] = timedwait(() -> m.v == [5, 2] && islocked(t.scanlock) && !isempty(t.scanlock.cond_wait.waitq), 30) === :ok
+        idle[] = false
+        task
+    end
+    @test fetch(edit)["ok"] && waited[] && isempty(threads)
+    @test isready(t.requests) && take!(t.requests) === :command      # the scan is made up for
+    idle[] = true
+    @test !VE.scan!(t; full = true).interrupted && !isempty(threads)
+
     # A job that couldn't start doesn't run later.
     ran = Ref(false)
     @test_throws VE.Busy VE.on_main_thread(() -> ran[] = true; isidle = () -> false)
     @test !ran[]
     @test VE.on_main_thread(() -> VE.on_main_thread(() -> 1, 0.01)) == 1
+    @test_throws VE.Busy VE.on_main_thread(() -> VE.on_main_thread(() -> 1; isidle = () -> false))
     @test_throws DivideError VE.on_main_thread(() -> div(1, 0))
 end
 

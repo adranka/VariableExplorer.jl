@@ -52,10 +52,14 @@ Run `f` on Julia's first thread and return its result. `isidle()` says whether n
 running. If one is when `f` would start, this throws `Busy`, and `f` won't run any more. If `f`
 runs for more than `timeout` seconds, this throws `TookTooLong`, but `f` goes on.
 
-Within such a job, `f` is simply called.
+Within such a job, `f` is called at once. It can throw `Busy` too, as a command may have started if the
+job has waited for something.
 """
 function on_main_thread(f, timeout::Real = Inf; isidle = () -> true)
-    _on_main() && return f()
+    if _on_main()
+        Base.invokelatest(isidle)::Bool || throw(Busy())
+        return f()
+    end
     job = MainJob(:queued, 0.0, nothing, Timer(JOB_CHECK_INTERVAL), ReentrantLock())
     # Not a `Threads.@spawn` or `@async`: the first can't choose the thread, and the second would
     # keep the calling task on its own.

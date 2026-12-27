@@ -295,6 +295,9 @@ function _truncate(s::AbstractString, n::Integer)
     return String(first(s, n - 1)) * "…"
 end
 
+"Whether the text `s` is too long to show in full."
+_iscut(s::AbstractString) = ncodeunits(s) > MAX_TEXT_CHARS && !isempty(Iterators.drop(s, MAX_TEXT_CHARS))
+
 "The full text shown in a text tab."
 function text_content(@nospecialize(x))
     s = if x isa AbstractString
@@ -306,7 +309,7 @@ function text_content(@nospecialize(x))
             "<error showing value: $(sprint(showerror, err))>"
         end
     end
-    truncated = ncodeunits(s) > MAX_TEXT_CHARS
+    truncated = _iscut(s)
     if truncated
         s = String(first(s, MAX_TEXT_CHARS))
     end

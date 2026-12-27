@@ -89,7 +89,7 @@ A few things to know about editing:
 - Cells are changed in place, so anything else that uses the same array will see the change.
 - What you type is read as a plain value (`2.5`, `missing`, `:name`), it's never run as code.
 - The type of the array stays the same, so you can't put `2.5` in a `Vector{Int}`.
-- Some things can't be edited, such as constants, ranges, and values inside structs and dictionaries.
+- Some things can't be edited, such as constants, ranges, strings of more than 5 million characters, and values inside structs and dictionaries.
 - Cells opened from a selection can be edited like the original, unless the table was sorted or filtered.
 
 Tables can also be sorted by clicking on a column header (Shift+click to sort by more than one), and
