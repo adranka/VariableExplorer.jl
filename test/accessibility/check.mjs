@@ -28,7 +28,7 @@ const focus = (page) => page.evaluate(() => {
   const a = document.activeElement;
   return { tag: a.tagName, role: a.getAttribute('role'), label: a.getAttribute('aria-label') || (document.getElementById(a.getAttribute('aria-labelledby'))?.querySelector('.key') || a).textContent.trim(), row: a.closest('.ag-row')?.getAttribute('row-index') };
 });
-const ready = { a_struct: '.tree', a_dict: '.tree', a_string: '.text' };
+const ready = { a_struct: '.tree', a_dict: '.tree', a_string: '.text', a_drawing: 'img' };
 
 async function open(page, name) {
   await row(page, name).dblclick();
@@ -62,6 +62,10 @@ const views = {
     await body(page).locator('.twisty').nth(1).click();
     await body(page).locator('.node').nth(2).hover();
     await body(page).locator('.node').nth(3).waitFor();
+  },
+  'selected view under the mouse': async (page) => {
+    await open(page, 'a_drawing');
+    await body(page).locator('.info button[aria-pressed="true"]:visible').first().hover();
   },
   'tree with pages': (page) => open(page, 'a_dict'),
   slices: (page) => open(page, 'slices'),
@@ -320,7 +324,7 @@ const keyboard = {
   },
   'filters and messages are announced': async (page) => {
     await page.locator('#filter').fill('a_s');
-    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 9'));
+    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 10'));
     await page.locator('#filter').fill('');
     await open(page, 'a_table');
     await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));
