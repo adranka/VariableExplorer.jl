@@ -21,6 +21,7 @@ makedocs(;
     ),
     pages=[
         "Home" => "index.md",
+        "Accessibility" => "accessibility.md",
         "Custom views for custom types" => "extending.md",
         "Dependence on internals" => "internals.md",
         "Internal design" => "design.md",

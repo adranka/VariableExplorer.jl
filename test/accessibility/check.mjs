@@ -1,0 +1,408 @@
+// Checks the page in a real browser: axe-core on each kind of view in both themes, and that the
+// keyboard reaches what the mouse does. Run it with `npm ci && npx playwright install chromium`, and
+// then `npm run check`, or `npm run check -- tree` for those with that in their name. Automatic checks find only some of the problems: see docs/src/accessibility.md.
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { chromium } from 'playwright';
+
+const axeSource = readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8');
+const root = new URL('../../', import.meta.url).pathname;
+const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
+
+const julia = spawn('julia', [`--project=${root}`, new URL('server.jl', import.meta.url).pathname], { stdio: ['pipe', 'pipe', 'inherit'] });
+const url = await new Promise((resolve, reject) => {
+  createInterface({ input: julia.stdout }).once('line', resolve);
+  julia.once('exit', (code) => reject(new Error(`Julia exited with ${code}`)));
+});
+
+// -- What the checks use
+
+const row = (page, name) => page.locator(`#vargrid .ag-row[row-id="${name}"] .ag-cell`).first();
+const body = (page) => page.locator('.tabbody.active');
+const button = (page, name) => body(page).getByRole('button', { name, exact: true });
+const focus = (page) => page.evaluate(() => {
+  const a = document.activeElement;
+  return { tag: a.tagName, role: a.getAttribute('role'), label: a.getAttribute('aria-label') || (document.getElementById(a.getAttribute('aria-labelledby'))?.querySelector('.key') || a).textContent.trim(), row: a.closest('.ag-row')?.getAttribute('row-index') };
+});
+const ready = { a_struct: '.tree', a_dict: '.tree', a_string: '.text' };
+
+async function open(page, name) {
+  await row(page, name).dblclick();
+  await body(page).locator(ready[name] || '.ag-row .ag-cell').first().waitFor();
+}
+
+async function axe(page, label) {
+  if (!await page.evaluate(() => !!window.axe)) await page.evaluate(axeSource);
+  const found = await page.evaluate((tags) => window.axe.run(document, { runOnly: tags }), TAGS);
+  // An open entry of a tree has the name of its own row, but axe takes all that is inside it as its text.
+  const known = (v, n) => v.id === 'label-content-name-mismatch' && n.html.startsWith('<li role="treeitem"') && n.html.includes('aria-expanded="true"');
+  const violations = found.violations.map((v) => ({ ...v, nodes: v.nodes.filter((n) => !known(v, n)) })).filter((v) => v.nodes.length);
+  assert.equal(violations.length, 0, `${label}:\n${violations.map((v) => `  ${v.id}: ${v.help}\n${v.nodes.slice(0, 5).map((n) => `    ${n.target.join(' ')}: ${(n.any[0] || n.all[0] || n.none[0])?.message}`).join('\n')}`).join('\n')}`);
+}
+
+// Until `check` passes, as the page has to wait for Julia.
+async function until(check) {
+  for (let i = 0; ; i++) {
+    try { return await check(); } catch (err) { if (i > 40) throw err; }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+const focused = (page, want) => until(async () => { const f = await focus(page); assert.partialDeepStrictEqual(f, want); });
+
+// -- The checks
+
+const views = {
+  start: async () => {},
+  tree: async (page) => {
+    await open(page, 'a_struct');
+    await body(page).locator('.twisty').nth(1).click();
+    await body(page).locator('.node').nth(2).hover();
+    await body(page).locator('.node').nth(3).waitFor();
+  },
+  'tree with pages': (page) => open(page, 'a_dict'),
+  slices: (page) => open(page, 'slices'),
+  'wide matrix': (page) => open(page, 'wide'),
+  summary: async (page) => {
+    await open(page, 'a_table');
+    await body(page).locator('.ag-cell[col-id="col:revenue"]').first().click();
+    await button(page, 'Summary').click();
+    await body(page).locator('.summary svg').first().waitFor();
+    for (const s of await body(page).locator('.summary summary').all()) await s.click();
+  },
+  'summary of true values': async (page) => {
+    await open(page, 'bits');
+    await button(page, 'Summary').click();
+    await body(page).locator('.summary svg').first().waitFor();
+    for (const s of await body(page).locator('.summary summary').all()) await s.click();
+  },
+  menu: async (page) => { await open(page, 'a_table'); await body(page).locator('.ag-cell').nth(2).click({ button: 'right' }); await page.locator('.menu').waitFor(); },
+  pivot: async (page) => {
+    await open(page, 'a_table');
+    await button(page, 'Pivot').click();
+    await page.locator('.pivothint').waitFor();
+    await page.locator('.pivotpane .fields input').first().check();
+    await body(page).locator('.ag-row').first().waitFor();
+    await page.getByRole('button', { name: 'Add a field to Filters' }).click();
+    await page.locator('.menu button').first().click();
+    await page.locator('.pivotpane .items li').first().waitFor();
+  },
+  text: (page) => open(page, 'a_string'),
+  editor: async (page) => { await open(page, 'a_string'); await button(page, 'Edit').click(); },
+  error: async (page) => { await page.evaluate(() => toast('It failed', true)); },
+  'split view': async (page) => {
+    await open(page, 'a_string');
+    await open(page, 'a_matrix');
+    await page.locator('.tab.active').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Split right' }).click();
+    await page.locator('#divider').waitFor();
+  },
+  'narrow window': async (page) => {
+    await page.setViewportSize({ width: 320, height: 256 });
+    await open(page, 'a_matrix');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the page scrolls sideways');
+  },
+};
+
+const keyboard = {
+  'the arrow keys work in a tree': async (page) => {
+    await open(page, 'a_struct');
+    await body(page).locator('[role="treeitem"]').first().focus();
+    await page.keyboard.press('ArrowDown');
+    await focused(page, { role: 'treeitem', label: 'inner' });
+    const item = body(page).locator('[role="treeitem"]').nth(1);
+    assert.equal(await item.getAttribute('aria-expanded'), 'false');
+    await page.keyboard.press('ArrowRight');
+    await until(async () => assert.equal(await item.locator('[role="treeitem"]').count(), 2));
+    await page.keyboard.press('ArrowRight');
+    assert.equal((await focus(page)).label, 'a');
+    await page.keyboard.press('ArrowLeft');
+    assert.equal((await focus(page)).label, 'inner');
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await item.getAttribute('aria-expanded'), 'false');
+    await page.keyboard.press('End');
+    assert.equal((await focus(page)).label, 'opts');
+    await page.keyboard.press('Enter');
+    await focused(page, { role: 'tab', label: 'a_struct.opts' });
+  },
+  'a tree has one tab stop, and a menu': async (page) => {
+    await open(page, 'a_struct');
+    assert.equal(await body(page).locator('[role="treeitem"][tabindex="0"]').count(), 1);
+    await body(page).locator('[role="treeitem"]').first().focus();
+    await page.keyboard.press('Shift+F10');
+    await focused(page, { role: 'menuitem', label: 'Open' });
+    await page.keyboard.press('Escape');
+    await focused(page, { role: 'treeitem' });
+  },
+  'a tree keeps the focus when it changes': async (page) => {
+    await open(page, 'a_struct');
+    await body(page).locator('[role="treeitem"]').nth(2).focus();
+    await page.evaluate(() => { const tab = activeTab(); tab.desc = { ...tab.desc, size: 'other' }; tab.markStale(); });
+    await page.waitForTimeout(300);
+    await focused(page, { role: 'treeitem' });
+    assert.equal((await focus(page)).label, 'opts');
+  },
+  'a page of a tree gets the focus': async (page) => {
+    await open(page, 'a_dict');
+    await button(page, 'Next entries').first().focus();
+    await page.keyboard.press('Enter');
+    await until(async () => assert.equal(await page.evaluate(() => Number(document.activeElement.getAttribute('aria-posinset')) - activeTab().desc.pagesize), 1));
+  },
+  'headers have a menu': async (page) => {
+    await open(page, 'a_table');
+    await body(page).locator('.ag-header-cell[role="columnheader"][col-id="col:revenue"]').focus();
+    await page.keyboard.press('Shift+F10');
+    await focused(page, { role: 'menuitem', label: 'Open column in new tab' });
+  },
+  'cells and the list of variables have a menu': async (page) => {
+    await row(page, 'a_matrix').click();
+    await page.keyboard.press('ContextMenu');
+    await focused(page, { role: 'menuitem', label: 'Open' });
+    await page.keyboard.press('Enter');
+    await body(page).locator('.ag-cell').nth(2).click();
+    await page.keyboard.press('Shift+F10');
+    await focused(page, { role: 'menuitem', label: 'Open cell in new tab' });
+    // The menu for the format opens from this one, and gives the focus back to the cell.
+    await page.getByRole('menuitem', { name: 'Number format…' }).press('Enter');
+    await page.keyboard.press('Escape');
+    await until(async () => assert.ok((await focus(page)).row));
+  },
+  'Tab leaves a grid, in both directions': async (page) => {
+    await open(page, 'a_vector');
+    const inCells = () => page.evaluate(() => !!document.activeElement.closest('.tabbody.active .ag-cell'));
+    await body(page).locator('.ag-cell').nth(5).click();
+    assert.ok(await inCells());
+    await page.keyboard.press('Tab');
+    assert.ok(!await inCells());
+    await body(page).locator('.ag-cell').nth(5).click();
+    await page.keyboard.press('Shift+Tab');
+    assert.ok(!await inCells());
+  },
+  'headers are sorted, moved and resized with the keyboard': async (page) => {
+    await open(page, 'a_table');
+    const header = (id) => body(page).locator(`[role="columnheader"][col-id="col:${id}"]`);
+    const at = async () => Number(await header('revenue').getAttribute('aria-colindex'));
+    const width = async () => (await header('revenue').boundingBox()).width;
+    await header('revenue').focus();
+    await page.keyboard.press('Enter');
+    await until(async () => assert.equal(await header('revenue').getAttribute('aria-sort'), 'ascending'));
+    await header('region').focus();
+    await page.keyboard.press('Shift+Enter');
+    await until(async () => assert.equal(await page.evaluate(() => activeTab().view?.sort.length), 2));
+    await header('revenue').focus();
+    const before = await width();
+    await page.keyboard.press('Alt+ArrowRight');
+    await until(async () => assert.ok(await width() > before));
+    const place = await at();
+    await page.keyboard.press('Shift+ArrowRight');
+    await until(async () => assert.equal(await at(), place + 1));
+  },
+  'columns are moved and resized without a drag': async (page) => {
+    await open(page, 'a_table');
+    const pick = (name) => page.getByRole('menuitem', { name, exact: true }).click();
+    const check = async (header) => {
+      const at = async () => Number(await header.getAttribute('aria-colindex'));
+      const width = async () => Math.round((await header.boundingBox()).width);
+      await header.click({ button: 'right' });
+      await pick('Move or resize…');
+      const place = await at();
+      await pick('Move right');
+      await until(async () => assert.equal(await at(), place + 1));
+      await pick('Move left');
+      await until(async () => assert.equal(await at(), place));
+      for (let i = 0; i < 5; i++) await pick('Move left');   // stops at the first place
+      const first = await at();
+      await pick('Move left');
+      assert.equal(await at(), first);
+      const before = await width();
+      await pick('Wider');
+      await pick('Wider');
+      await until(async () => assert.equal(await width(), before + 40));
+      await pick('Narrower');
+      await until(async () => assert.equal(await width(), before + 20));
+      for (let i = 0; i < 30; i++) await pick('Narrower');
+      assert.ok(await width() >= 50);
+      await pick('Fit to contents');
+      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('.menu').count(), 0);
+      return first;
+    };
+    assert.equal(await check(body(page).locator('[role="columnheader"][col-id="col:revenue"]')), 2);   // after the row numbers
+    assert.equal(await check(page.locator('#vargrid [role="columnheader"][col-id="preview"]')), 1);
+    const corner = body(page).locator('[role="columnheader"][col-id="_r"]');
+    const before = (await corner.boundingBox()).width;
+    await corner.click({ button: 'right' });
+    await pick('Resize…');
+    await pick('Wider');
+    await until(async () => assert.equal((await corner.boundingBox()).width, before + 20));
+  },
+  'the arrow keys and Enter get to a filter, and Escape out of it': async (page) => {
+    await open(page, 'a_table');
+    await body(page).locator('.ag-row[row-index="0"] .ag-cell[col-id="col:revenue"]').click();
+    await page.keyboard.press('ArrowUp');
+    await until(async () => assert.ok(await page.evaluate(() => document.activeElement.matches('.ag-floating-filter'))));
+    await page.keyboard.press('Enter');
+    await until(async () => assert.equal((await focus(page)).tag, 'INPUT'));
+    await page.keyboard.press('Escape');
+    await until(async () => assert.ok(await page.evaluate(() => document.activeElement.matches('.ag-floating-filter'))));
+    await page.keyboard.press('ArrowUp');
+    await until(async () => assert.equal((await focus(page)).role, 'columnheader'));
+  },
+  'Tab goes to the next cell while editing': async (page) => {
+    await open(page, 'a_matrix');
+    await body(page).locator('.ag-row[row-index="0"] .ag-cell[col-id="c0"]').click();
+    await page.keyboard.press('Enter');
+    await until(async () => assert.equal((await focus(page)).tag, 'INPUT'));
+    await page.keyboard.press('Tab');
+    await until(async () => assert.equal(await page.evaluate(() => document.activeElement.closest('.tabbody.active .ag-cell')?.getAttribute('col-id')), 'c1'));
+  },
+  'Tab goes from the headers to the cells': async (page) => {
+    await open(page, 'wide');
+    await body(page).locator('[role="columnheader"][col-id="c0"]').focus();
+    await page.keyboard.press('Tab');
+    await until(async () => assert.ok(await page.evaluate(() => !!document.activeElement.closest('.tabbody.active .ag-cell'))));
+  },
+  'Tab gets from one end of the page to the other': async (page) => {
+    await open(page, 'a_vector');
+    await page.locator('#filter').focus();
+    const seen = [];
+    for (let i = 0; i < 30 && seen.at(-1) !== 'Export as CSV…'; i++) {
+      await page.keyboard.press('Tab');
+      seen.push((await focus(page)).label);
+    }
+    assert.ok(seen.includes('a_vector') && seen.at(-1) === 'Export as CSV…', seen.join(' | '));
+  },
+  'the arrow keys go between tabs, and Delete closes one': async (page) => {
+    await open(page, 'a_string');
+    await open(page, 'a_struct');
+    await page.getByRole('tab', { name: 'a_struct' }).focus();
+    await page.keyboard.press('ArrowLeft');
+    await focused(page, { role: 'tab', label: 'a_string' });
+    assert.equal(await page.getByRole('tab', { selected: true }).textContent(), 'a_string');
+    const panel = await page.getByRole('tab', { name: 'a_string' }).getAttribute('aria-controls');
+    assert.ok(await page.locator(`#${panel}`).isVisible());
+    await page.keyboard.press('Shift+F10');
+    await focused(page, { role: 'menuitem', label: 'Move rightCtrl+Shift+PgDn' });
+    await page.keyboard.press('Escape');
+    await focused(page, { role: 'tab' });
+    await page.keyboard.press('Delete');
+    await focused(page, { role: 'tab', label: 'a_struct' });
+    await page.keyboard.press('Delete');
+    await focused(page, { tag: 'INPUT', label: 'Filter variables' });
+  },
+  'the × closes a tab': async (page) => {
+    await open(page, 'a_string');
+    await page.locator('.tab .close').click();
+    assert.equal(await page.getByRole('tab').count(), 0);
+  },
+  'buttons keep the focus when they redraw what they are in': async (page) => {
+    await open(page, 'wide');
+    await button(page, 'Next columns').focus();
+    await page.keyboard.press('Enter');
+    await focused(page, { label: 'Next columns' });
+    await page.keyboard.press('Enter');   // the last page, so there is no next one
+    await focused(page, { label: 'Previous columns' });
+  },
+  'the summary gives the focus back': async (page) => {
+    await open(page, 'a_matrix');
+    await button(page, 'Summary').press('Enter');
+    await button(page, 'Close the summary').press('Enter');
+    await focused(page, { tag: 'BUTTON', label: 'Summary' });
+  },
+  'the editor gives the focus back': async (page) => {
+    await open(page, 'a_string');
+    await button(page, 'Edit').press('Enter');
+    await page.keyboard.press('Escape');
+    await focused(page, { tag: 'BUTTON', label: 'Edit' });
+  },
+  'filters and messages are announced': async (page) => {
+    await page.locator('#filter').fill('a_s');
+    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 9'));
+    await page.locator('#filter').fill('');
+    await open(page, 'a_table');
+    await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));
+    await page.evaluate(() => activeTab().gridApi.setFilterModel({ 'col:region': { filterType: 'text', type: 'equals', filter: 'n' } }));
+    await until(async () => assert.equal(await body(page).locator('.info [role="status"]').textContent(), '10 of 30 rows shown'));
+  },
+  'the theme can be chosen, and is remembered': async (page) => {
+    const look = () => page.evaluate(() => ({
+      page: getComputedStyle(document.body).backgroundColor,
+      grid: getComputedStyle(document.querySelector('#vargrid .ag-row')).color,
+    }));
+    const pick = async (name) => {
+      await page.getByRole('button', { name: 'Theme', exact: true }).press('Enter');
+      await page.getByRole('menuitem', { name }).press('Enter');
+    };
+    const light = await look();
+    await page.emulateMedia({ colorScheme: 'dark' });   // follows the system at first
+    await until(async () => { const l = await look(); assert.ok(l.page !== light.page && l.grid !== light.grid); });
+    const dark = await look();
+    await pick('Light theme');
+    await until(async () => assert.deepEqual(await look(), light));
+    await axe(page, 'light on a dark system');
+    await page.reload();
+    await row(page, 'a_matrix').waitFor();
+    assert.deepEqual(await look(), light);
+    await page.emulateMedia({ colorScheme: 'light' });
+    await pick('Dark theme');
+    await until(async () => assert.deepEqual(await look(), dark));
+    await axe(page, 'dark on a light system');
+    await pick('System theme');
+    await until(async () => assert.deepEqual(await look(), light));
+  },
+  'splitters say where they are, and move without a drag': async (page) => {
+    const splitter = page.locator('#splitter');
+    assert.equal(await splitter.getAttribute('aria-valuenow'), '40');
+    await splitter.focus();
+    await page.keyboard.press('Shift+F10');
+    await page.getByRole('menuitem', { name: 'Larger list' }).press('Enter');
+    assert.equal(await splitter.getAttribute('aria-valuenow'), '50');
+  },
+};
+
+const wanted = process.argv[2] || '';
+const checks = [
+  ...['light', 'dark'].flatMap((colorScheme) => Object.entries(views).map(([name, show]) => ({
+    name: `${name} (${colorScheme})`, colorScheme, run: async (page) => { await show(page); await axe(page, name); },
+  }))),
+  ...Object.entries(keyboard).map(([name, run]) => ({ name, run })),
+].filter((c) => c.name.includes(wanted));
+
+const browser = await chromium.launch();
+let failed = 0;
+
+async function runCheck({ name, colorScheme = 'light', run }) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme, reducedMotion: 'reduce', bypassCSP: true });
+  context.setDefaultTimeout(15000);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(err));
+  try {
+    await page.goto(url);
+    await row(page, 'a_matrix').waitFor().catch((err) => { throw errors[0] || err; });
+    await run(page);
+    assert.deepEqual(errors, []);
+    console.log(`ok    ${name}`);
+  } catch (err) {
+    failed++;
+    console.log(`FAIL  ${name}\n${err.message}`);
+  } finally {
+    await context.close();
+  }
+}
+
+// If the page doesn't even start, say why once, instead of waiting for each check to time out.
+await runCheck({ name: 'the page starts', run: async () => {} });
+if (failed) checks.length = 0;
+
+// A few at a time.
+const queue = [...checks];
+await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await runCheck(queue.shift()); }));
+await browser.close();
+julia.removeAllListeners('exit');
+julia.stdin.end();
+console.log(failed ? `${failed} checks failed` : `All ${checks.length} checks passed`);
+process.exitCode = failed ? 1 : 0;

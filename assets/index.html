@@ -7,6 +7,7 @@
 <title>Variable Explorer</title>
 <link rel="icon" href="logo.ico">
 <link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
 <script src="vendor/ag-grid-community.min.js"></script>
 </head>
 <body>
@@ -16,13 +17,16 @@
       <h1>Workspace <span id="module" class="muted"></span></h1>
       <span id="scopes" class="switch" role="group" aria-label="Variables to list" hidden></span>
       <span id="status" class="status" role="status"></span>
+      <button id="themebtn" title="Light or dark theme" aria-label="Theme" aria-haspopup="menu">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></svg>
+      </button>
       <button id="layoutbtn" title="Where the list of variables is" aria-label="Layout" aria-haspopup="menu">
         <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 3.5h12v9H2zM6.5 3.5v9" fill="none" stroke="currentColor"/></svg>
       </button>
     </header>
     <div class="toolbar">
       <input id="filter" type="search" placeholder="Filter variables" aria-label="Filter variables" spellcheck="false">
-      <span id="count" class="muted"></span>
+      <span id="count" class="muted" role="status"></span>
       <button id="save" title="Save all these variables to a JLD2 file">Save…</button>
       <button id="load" title="Load the variables of a JLD2 file" hidden>Load…</button>
       <button id="fix" hidden>Fix types</button>
@@ -30,15 +34,16 @@
     </div>
     <div id="vargrid" class="grid"></div>
   </section>
-  <div id="splitter" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize the list of variables" title="Drag to resize, double-click to reset, right-click to move the list"></div>
+  <div id="splitter" role="separator" aria-orientation="vertical" tabindex="0" aria-valuemin="10" aria-valuemax="80" aria-valuenow="40" aria-label="Resize the list of variables" title="Drag to resize, double-click to reset, right-click to move the list"></div>
   <section id="detail" aria-label="Variable contents">
     <div id="empty" class="empty">
-      <p>Double-click a variable to see all of it.</p>
+      <p>Double-click a variable, or press Enter on it, to see all of it.</p>
       <p class="muted">The list updates after every REPL command.</p>
     </div>
   </section>
 </main>
-<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<div id="toast" class="toast" hidden></div>
+<div id="announcer" class="offscreen" role="status"></div>
 <script src="pivot.js"></script>
 <script src="select.js"></script>
 <script src="app.js"></script>

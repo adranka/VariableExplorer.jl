@@ -6,3 +6,4 @@
 /docs/build/
 /docs/src/assets/
 .vscode/
+/test/accessibility/node_modules/
