@@ -327,6 +327,32 @@ const keyboard = {
     await page.evaluate(() => activeTab().gridApi.setFilterModel({ 'col:region': { filterType: 'text', type: 'equals', filter: 'n' } }));
     await until(async () => assert.equal(await body(page).locator('.info [role="status"]').textContent(), '10 of 30 rows shown'));
   },
+  'the theme can be chosen, and is remembered': async (page) => {
+    const look = () => page.evaluate(() => ({
+      page: getComputedStyle(document.body).backgroundColor,
+      grid: getComputedStyle(document.querySelector('#vargrid .ag-row')).color,
+    }));
+    const pick = async (name) => {
+      await page.getByRole('button', { name: 'Theme', exact: true }).press('Enter');
+      await page.getByRole('menuitem', { name }).press('Enter');
+    };
+    const light = await look();
+    await page.emulateMedia({ colorScheme: 'dark' });   // follows the system at first
+    await until(async () => { const l = await look(); assert.ok(l.page !== light.page && l.grid !== light.grid); });
+    const dark = await look();
+    await pick('Light theme');
+    await until(async () => assert.deepEqual(await look(), light));
+    await axe(page, 'light on a dark system');
+    await page.reload();
+    await row(page, 'a_matrix').waitFor();
+    assert.deepEqual(await look(), light);
+    await page.emulateMedia({ colorScheme: 'light' });
+    await pick('Dark theme');
+    await until(async () => assert.deepEqual(await look(), dark));
+    await axe(page, 'dark on a light system');
+    await pick('System theme');
+    await until(async () => assert.deepEqual(await look(), light));
+  },
   'splitters say where they are, and move without a drag': async (page) => {
     const splitter = page.locator('#splitter');
     assert.equal(await splitter.getAttribute('aria-valuenow'), '40');
@@ -356,7 +382,7 @@ async function runCheck({ name, colorScheme = 'light', run }) {
   page.on('pageerror', (err) => errors.push(err));
   try {
     await page.goto(url);
-    await row(page, 'a_matrix').waitFor();
+    await row(page, 'a_matrix').waitFor().catch((err) => { throw errors[0] || err; });
     await run(page);
     assert.deepEqual(errors, []);
     console.log(`ok    ${name}`);
@@ -368,11 +394,15 @@ async function runCheck({ name, colorScheme = 'light', run }) {
   }
 }
 
+// If the page doesn't even start, say why once, instead of waiting for each check to time out.
+await runCheck({ name: 'the page starts', run: async () => {} });
+if (failed) checks.length = 0;
+
 // A few at a time.
 const queue = [...checks];
 await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await runCheck(queue.shift()); }));
 await browser.close();
 julia.removeAllListeners('exit');
 julia.stdin.end();
-console.log(failed ? `${failed} of ${checks.length} checks failed` : `All ${checks.length} checks passed`);
+console.log(failed ? `${failed} checks failed` : `All ${checks.length} checks passed`);
 process.exitCode = failed ? 1 : 0;

@@ -150,20 +150,26 @@ let lastId = 0;
 function newId() { return `ve-${++lastId}`; }
 
 // ---------------------------------------------------------------------------
-// Grid theme, following the system's light or dark setting
+// Grid theme, light or dark as the rest of the page (see theme.js)
 
-const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 const grids = new Set();
 
 function gridTheme() {
   return agGrid.themeQuartz
-    .withPart(darkQuery.matches ? agGrid.colorSchemeDark : agGrid.colorSchemeLight)
+    .withPart(isDark() ? agGrid.colorSchemeDark : agGrid.colorSchemeLight)
     .withParams({ fontSize: 13, headerFontSize: 13, spacing: 5, wrapperBorderRadius: 0, wrapperBorder: false, inputBorder: { color: 'var(--control-border)' } });
 }
 
-darkQuery.addEventListener('change', () => {
+function updateGridThemes() {
   for (const api of grids) if (!api.isDestroyed()) api.setGridOption('theme', gridTheme());
-});
+}
+
+systemDark.addEventListener('change', updateGridThemes);
+
+document.getElementById('themebtn').addEventListener('click', (e) => showMenu(below(e.currentTarget), Object.entries(THEMES).map(([to, label]) => ({
+  label: `${to === theme ? '✓ ' : ''}${label}`,
+  action: () => { setTheme(to); updateGridThemes(); },
+}))));
 
 // `label` is the name of the grid for screen readers.
 function createGrid(el, label, options) {
