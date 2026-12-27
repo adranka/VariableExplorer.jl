@@ -22,3 +22,12 @@ updates:
       julia-dependencies:
         patterns:
           - "*"
+  # The browser and axe-core of the accessibility checks
+  - package-ecosystem: "npm"
+    directory: "/test/accessibility"
+    schedule:
+      interval: "weekly"
+    groups:
+      accessibility-checks:
+        patterns:
+          - "*"
