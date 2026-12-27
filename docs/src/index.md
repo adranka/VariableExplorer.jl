@@ -22,6 +22,17 @@ Here's a few more videos which showcase some more features:
 - [Saving and loading](https://adranka.github.io/VariableExplorerMedia/sessions.mp4): pick up where you left off in a new session
 - [Changing the layout](https://adranka.github.io/VariableExplorerMedia/layouts.mp4): move the list of variables, and arrange tabs and panes
 
+## Installation
+
+VariableExplorer isn't in Julia's General registry yet, so install it from GitHub:
+
+```julia
+using Pkg
+Pkg.add(url = "https://github.com/adranka/VariableExplorer.jl")
+```
+
+Requires Julia 1.12 or later.
+
 ## Usage
 
 !!! tip "Running Asynchronously"

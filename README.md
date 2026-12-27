@@ -13,6 +13,15 @@ Double-click a variable to open a tab with all of it.
 
 Requires Julia 1.12 or later.
 
+## Installation
+
+VariableExplorer isn't in Julia's General registry yet, so install it from GitHub:
+
+```julia
+using Pkg
+Pkg.add(url = "https://github.com/adranka/VariableExplorer.jl")
+```
+
 ## Usage
 
 ```julia
