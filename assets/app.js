@@ -848,6 +848,26 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+// Docstrings come as HTML that Julia made of their Markdown, but a package can also write its own.
+// So only these elements are kept, without their attributes, and of others the text inside.
+const DOC_TAGS = new Set(['P', 'PRE', 'CODE', 'UL', 'OL', 'LI', 'EM', 'STRONG', 'BLOCKQUOTE', 'HR', 'BR', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'DIV', 'SUP', 'SUB']);
+
+function docNodes(parent) {
+  return [...parent.childNodes].flatMap((n) => {
+    if (n.nodeType === Node.TEXT_NODE) return [n.data];
+    if (n.nodeType !== Node.ELEMENT_NODE || n.matches('script, style, template')) return [];
+    const tag = n.tagName, inside = docNodes(n);
+    // Below the headings of the panel.
+    if (/^H[1-6]$/.test(tag)) return [el(`h${Math.min(6, Number(tag[1]) + 3)}`, {}, ...inside)];
+    // Links to other docstrings (`@ref`) lead nowhere here.
+    if (tag === 'A' && /^https?:/i.test(n.getAttribute('href') || '')) return [el('a', { href: n.getAttribute('href'), target: '_blank', rel: 'noopener noreferrer' }, ...inside)];
+    if (tag === 'IMG') return [n.getAttribute('alt') || ''];
+    if (!DOC_TAGS.has(tag)) return inside;
+    const kind = ['admonition', 'admonition-title'].find((c) => n.classList.contains(c));
+    return [el(tag.toLowerCase(), kind ? { class: kind } : {}, ...inside)];
+  });
+}
+
 class Tab {
   // `source`, the path and title of a table, makes this the tab of its pivot table.
   constructor(key, ref, path, title, source = null) {
@@ -920,11 +940,14 @@ class Tab {
     this.viewSwitch = el('span', { class: 'switch', role: 'group', 'aria-label': 'Show as', hidden: '' }, ...this.viewBtns);
     this.sectionSwitch = el('span', { class: 'switch', role: 'group', 'aria-label': 'Section', hidden: '' });
     const copyBtn = el('button', { title: 'Copy all of it to the clipboard', onclick: () => copyValue(this.target()) }, 'Copy');
+    // Not for a pivot table, which has a pane there already.
+    this.docsBtn = source ? null : el('button', { title: 'Show the docstrings of the variable and its type', 'aria-expanded': 'false', onclick: () => this.toggleDocs() }, 'Docs');
+    this.docs = null;            // the pane with the docstrings, if it is open
     const juliaBtn = el('button', { title: 'Copy Julia code that rebuilds it, to paste into the REPL', onclick: () => copyValue(this.target(), 'julia') }, 'Copy as Julia');
     this.body = el('div', { class: 'tabbody', id: bodyId, role: 'tabpanel', 'aria-labelledby': tabId },
       el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl, this.viewEl,
-        el('span', { class: 'actions' }, this.sectionSwitch, this.viewSwitch, this.sizeBtn, this.undoBtn, this.summaryBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn)),
-      this.banner, source ? el('div', { class: 'pivotrow' }, this.content, this.pivot.el) : this.content);
+        el('span', { class: 'actions' }, this.sectionSwitch, this.viewSwitch, this.sizeBtn, this.undoBtn, this.summaryBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn, this.docsBtn)),
+      this.banner, this.row = el('div', { class: 'tabrow' }, this.content, source ? this.pivot.el : null));
     this.pane.bodies.append(this.body);
     this.load();
   }
@@ -1055,6 +1078,7 @@ class Tab {
       const d = await request('describe', { ...this.ref, path: this.path, from: this.pageStart(this.path) });
       if (this.closed) return;
       this.setGone(false);
+      this.loadDocs();
       if (section !== this.section) return;   // the user switched meanwhile, which loads the other one
       const sections = this.pivot ? [] : d.sections || [];
       if (section !== null && !sections.includes(section)) {   // the variable is something else now
@@ -1918,6 +1942,50 @@ class Tab {
     else if (r.kind === 'category') this.panel.append(el('p', { class: 'muted' }, 'Every value is different.'));
     for (const n of this.panel.querySelectorAll('details')) n.open = open.includes(n.dataset.table);
     this.panel.scrollTop = scroll;
+  }
+
+  toggleDocs() {
+    if (this.docs) { this.closeDocs(); return; }
+    this.docsShown = null;
+    this.docs = el('aside', { class: 'docs', 'aria-label': 'Documentation' },
+      el('header', {}, el('h2', {}, 'Documentation'),
+        el('button', { title: 'Close the documentation', 'aria-label': 'Close the documentation', onclick: () => this.closeDocs() }, '×')),
+      el('div', { class: 'docstrings' }, el('p', { class: 'muted' }, 'Loading…')));
+    this.row.append(this.docs);
+    this.docsBtn.setAttribute('aria-expanded', 'true');
+    this.loadDocs();
+  }
+
+  closeDocs() {
+    const focused = this.docs.contains(document.activeElement);
+    this.docs.remove();
+    this.docs = null;
+    this.docsBtn.setAttribute('aria-expanded', 'false');
+    if (focused) this.docsBtn.focus();
+  }
+
+  // Also each time the tab loads, as the variable may have another type by then.
+  async loadDocs() {
+    const pane = this.docs;
+    if (!pane) return;
+    const turn = this.docsTurn = (this.docsTurn || 0) + 1;
+    let docs, error;
+    try {
+      docs = await request('docs', { ...this.ref, path: this.rootPath });
+    } catch (err) {
+      if (this.docsShown) return;   // keep what is there
+      error = err.busy ? 'Julia is running a command. The documentation loads when it finishes.' : err.message;
+      if (err.busy) this.stale = true;
+    }
+    if (turn !== this.docsTurn || pane !== this.docs) return;
+    const box = pane.querySelector('.docstrings');
+    if (error) { box.replaceChildren(el('p', { class: 'muted' }, error)); return; }
+    const shown = JSON.stringify(docs);
+    if (shown === this.docsShown) return;   // so that it stays scrolled where it is
+    this.docsShown = shown;
+    box.replaceChildren(...docs.map((d) => el('section', {}, el('h3', {}, d.title),
+      ...(d.html == null ? [el('pre', {}, d.text)] : docNodes(new DOMParser().parseFromString(d.html, 'text/html').body)))));
+    pane.scrollTop = 0;
   }
 
   columnPager(d, c0, c1) {

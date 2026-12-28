@@ -852,6 +852,9 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
     elseif type == "children"
         name, path, x = _target(srv, msg)
         return _mark_fields!(children(x, Int(get(msg, "from", 0))), srv, name, path, x)
+    elseif type == "docs"
+        name, path, _ = _target(srv, msg)
+        return documentation(srv, name, path)
     elseif type == "read_rows"
         # It may use up the rows, which the program may still need.
         _check_prompt(srv)

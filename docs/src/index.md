@@ -114,6 +114,9 @@ When right clicking on the _actual_ variable it depends on the type:
   that part, change how numbers are displayed, or see a summary with plots of the column
 - If you select several cells first (drag, or Shift+click), you can open just those in a new tab
 
+Click **Docs** to see what a variable is: its own docstring if it has one, and below it that of its type, as
+`?` in the REPL would show it. If the type has no docstring, you'll see its fields and supertypes instead.
+
 The list of variables can be on the left, right, top or bottom. To move it, click the button in its top right
 corner, or right click the divider next to it. Drag the divider to resize the list, or double click it to
 reset the size. The window remembers this the next time you open it.

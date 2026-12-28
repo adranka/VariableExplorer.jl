@@ -9,6 +9,17 @@ Core.eval(m, quote
         a::Int
         tags::Vector{String}
     end
+    """
+    An outer struct, with an [`Inner`](@ref) and [a link](https://julialang.org).
+
+    # Examples
+    ```julia
+    Outer("run", inner, opts)
+    ```
+
+    !!! note
+        A note.
+    """
     struct Outer
         name::String
         inner::Inner
@@ -27,6 +38,7 @@ Core.eval(m, quote
     end
     Base.show(io::IO, ::MIME"image/svg+xml", d::Drawing) = print(io, "<svg xmlns='http://www.w3.org/2000/svg' width='$(d.width)' height='50'><rect width='40' height='40'/></svg>")
     a_drawing = Drawing(100)
+    "The struct of this run."
     a_struct = Outer("run", Inner(3, ["x", "y"]), Dict{Symbol,Any}(:lr => 0.1, :layers => [1, 2, 3]))
     a_model = Model(Settings(0.5, "first", 7))
     a_dict = Dict("k$i" => i for i in 1:1200)

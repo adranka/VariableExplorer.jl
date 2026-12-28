@@ -486,14 +486,32 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
   border-radius: 4px;
 }
 
+/* Docstrings */
+.docs { flex: none; width: 420px; max-width: 50%; overflow: auto; padding: 10px 14px; border-left: 1px solid var(--border); overflow-wrap: anywhere; }
+.docs h2 { font-family: var(--sans); }
+.docs h3 { margin: 12px 0 6px; font: 600 14px var(--mono); }
+.docs section + section { margin-top: 16px; border-top: 1px solid var(--border); }
+.docs :is(h4, h5, h6) { margin: 14px 0 4px; font-size: 13px; }
+.docs :is(p, ul, ol, blockquote) { margin: 6px 0; }
+.docs :is(ul, ol) { padding-left: 20px; }
+.docs :is(pre, code) { font: 12px/1.5 var(--mono); background: var(--bg-pane); border-radius: 3px; }
+.docs code { padding: 1px 3px; }
+.docs pre { margin: 8px 0; padding: 8px 10px; white-space: pre-wrap; }
+.docs pre code { padding: 0; }
+.docs a { color: var(--accent); }
+.docs table { border-collapse: collapse; }
+.docs :is(th, td) { padding: 3px 8px; border: 1px solid var(--border); text-align: left; }
+.docs .admonition { margin: 10px 0; padding: 2px 10px; border-left: 3px solid var(--accent); }
+.docs .admonition-title { font-weight: 600; }
+
 /* Column summary: statistics and quick plots */
 .gridrow { flex: 1; min-height: 0; display: flex; }
 .gridrow > .grid { min-width: 0; }
 .summary { flex: none; width: 320px; max-width: 50%; overflow: auto; padding: 10px 14px; border-left: 1px solid var(--border); position: relative; }
-.summary header { display: flex; align-items: baseline; gap: 8px; }
-.summary h2 { margin: 0; font: 600 13px var(--mono); overflow-wrap: anywhere; }
+.summary header, .docs header { display: flex; align-items: baseline; gap: 8px; }
+.summary h2, .docs h2 { margin: 0; font: 600 13px var(--mono); overflow-wrap: anywhere; }
 .summary h3 { margin: 16px 0 4px; font-size: 12px; font-weight: 600; }
-.summary header button { flex: none; min-width: 24px; min-height: 24px; margin-left: auto; border: none; background: transparent; color: var(--muted); font: inherit; font-size: 16px; cursor: pointer; }
+.summary header button, .docs header button { flex: none; min-width: 24px; min-height: 24px; margin-left: auto; border: none; background: transparent; color: var(--muted); font: inherit; font-size: 16px; cursor: pointer; }
 .summary p { margin: 4px 0; }
 .summary table { width: 100%; border-collapse: collapse; }
 .summary th { text-align: left; font-weight: 400; color: var(--muted); padding: 2px 8px 2px 0; }
@@ -519,8 +537,8 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
 .charttip span { color: var(--muted); }
 
 /* Pivot tables */
-.pivotrow { flex: 1; min-height: 0; display: flex; }
-.pivotrow > .content { min-width: 0; }
+.tabrow { flex: 1; min-height: 0; display: flex; }
+.tabrow > .content { min-width: 0; }
 .pivothint { margin: auto; text-align: center; padding: 20px; }
 .pivothint p { margin: 2px; }
 .pivot-total { font-weight: 600; background: var(--bg-pane); }
@@ -563,8 +581,8 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
 /* A narrow window, or one that is zoomed in: panes go below what they are beside, and what doesn't fit
    can be scrolled to. The list of variables is moved by app.js. */
 @media (max-width: 640px) {
-  .gridrow, .pivotrow { flex-direction: column; }
-  .gridrow > .summary, .pivotrow > .pivotpane { width: auto; max-width: none; max-height: 50%; border-left: none; border-top: 1px solid var(--border); }
+  .gridrow, .tabrow { flex-direction: column; }
+  .gridrow > .summary, .tabrow > .pivotpane, .tabrow > .docs { width: auto; max-width: none; max-height: 50%; border-left: none; border-top: 1px solid var(--border); }
   .toolbar { flex-wrap: wrap; }
   .toolbar input[type="search"] { flex-basis: 120px; }
   #layout[data-side] > #workspace { min-height: 200px; }

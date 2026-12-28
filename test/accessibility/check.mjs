@@ -106,6 +106,11 @@ const views = {
     await page.locator('.menu button').first().click();
     await page.locator('.pivotpane .items li').first().waitFor();
   },
+  docs: async (page) => {
+    await open(page, 'a_struct');
+    await button(page, 'Docs').click();
+    await body(page).locator('.docs .admonition').waitFor();
+  },
   text: (page) => open(page, 'a_string'),
   editor: async (page) => { await open(page, 'a_string'); await button(page, 'Edit').click(); },
   error: async (page) => { await page.evaluate(() => toast('It failed', true)); },
@@ -331,11 +336,11 @@ const keyboard = {
     await open(page, 'a_vector');
     await page.locator('#filter').focus();
     const seen = [];
-    for (let i = 0; i < 30 && seen.at(-1) !== 'Export as CSV…'; i++) {
+    for (let i = 0; i < 30 && seen.at(-1) !== 'Docs'; i++) {
       await page.keyboard.press('Tab');
       seen.push((await focus(page)).label);
     }
-    assert.ok(seen.includes('a_vector') && seen.at(-1) === 'Export as CSV…', seen.join(' | '));
+    assert.ok(seen.includes('a_vector') && seen.at(-1) === 'Docs', seen.join(' | '));
   },
   'the arrow keys go between tabs, and Delete closes one': async (page) => {
     await open(page, 'a_string');
@@ -444,6 +449,34 @@ const keyboard = {
     await button(page, 'Summary').press('Enter');
     await button(page, 'Close the summary').press('Enter');
     await focused(page, { tag: 'BUTTON', label: 'Summary' });
+  },
+  'the docs show the variable, then its type': async (page) => {
+    const titles = (want) => until(async () => assert.deepEqual(await body(page).locator('.docs h3').allTextContents(), want));
+    await open(page, 'a_struct');
+    await button(page, 'Docs').press('Enter');
+    await titles(['a_struct', 'Outer']);
+    assert.equal(await button(page, 'Docs').getAttribute('aria-expanded'), 'true');
+    assert.match(await body(page).locator('.docs section').first().textContent(), /The struct of this run/);
+    // Only links to web pages are links.
+    assert.deepEqual(await body(page).locator('.docs a').evaluateAll((as) => as.map((a) => a.href)), ['https://julialang.org/']);
+    await button(page, 'Close the documentation').press('Enter');
+    await focused(page, { tag: 'BUTTON', label: 'Docs' });
+    assert.equal(await body(page).locator('.docs').count(), 0);
+    // Beside a grid and its summary.
+    await open(page, 'a_table');
+    await button(page, 'Docs').click();
+    await titles(['NamedTuple']);
+    await body(page).locator('.ag-cell[col-id="col:revenue"]').first().click();
+    await button(page, 'Summary').click();
+    await body(page).locator('.summary svg').first().waitFor();
+    assert.ok((await body(page).locator('.grid').boundingBox()).width > 100);
+  },
+  'docs can only have harmless HTML': async (page) => {
+    const html = await page.evaluate(() => {
+      const doc = '<p onclick="x()" style="color:red">a <b>b</b><script>x()</scr' + 'ipt><a href="javascript:x()">c</a><img src="http://x.test/y.png" alt="d"><iframe src="/"></iframe></p><h1 id="toast">e</h1><form action="/"><input>f</form>';
+      return el('div', {}, ...docNodes(new DOMParser().parseFromString(doc, 'text/html').body)).innerHTML;
+    });
+    assert.equal(html, '<p>a bcd</p><h4>e</h4>f');
   },
   'the editor gives the focus back': async (page) => {
     await open(page, 'a_string');

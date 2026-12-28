@@ -70,6 +70,7 @@ function _workload(m::Module)
     slice("cube", "path" => [Dict("s" => [1, 1, 1], "r" => 1, "c" => 2)])
     ask("children", "dict")
     ask("children", "tuple")
+    ask("docs", "dict")
 
     for name in ("table", "gappy")
         slice(name)

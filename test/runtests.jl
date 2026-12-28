@@ -1044,6 +1044,46 @@ end
 
 juliacode(x) = sprint(VE.write_julia, x)
 
+"A documented type."
+struct Documented{T}
+    a::T
+end
+struct Undocumented
+    b::Int
+end
+
+@testset "docstrings of a variable and its type" begin
+    m = Module(:DocsTest)
+    Core.eval(m, quote
+        "The **own** docstring."
+        a = $(Documented(1))
+        b = $(Documented(Undocumented(2)))
+        t = (x = [1, 2], y = [3, 4])
+        fs = Any[sin, Int, x -> x]
+    end)
+    srv, ask, _ = asker(m)
+    titles(name, more...) = [d["title"] for d in ask("docs", name, more...)]
+    own, type = ask("docs", "a")
+    @test own["title"] == "a" && occursin("The <strong>own</strong> docstring.", own["html"])
+    @test type["title"] == "Documented" && occursin("A documented type.", type["html"])
+    @test titles("b") == ["Documented"]
+    # Inside a variable, whose docstring isn't about that. A type without one has a summary.
+    @test titles("a", "path" => [Dict("f" => 1)]) == ["Int64"]
+    undocumented = only(ask("docs", "b", "path" => [Dict("f" => 1)]))
+    @test undocumented["title"] == "Undocumented" && occursin("No documentation found", undocumented["html"]) && occursin("b ::", undocumented["html"])
+    # Functions and types say what they are themselves.
+    @test titles("fs", "path" => [Dict("i" => 1)]) == ["sin"] && titles("fs", "path" => [Dict("i" => 2)]) == ["Int64"]
+    @test length(titles("fs", "path" => [Dict("i" => 3)])) == 1
+    # A type that only says how something is shown isn't explained.
+    layout = Dict("rows" => [Dict("col" => "x")], "columns" => [], "values" => [], "filters" => [])
+    @test VE._resolve(srv, Core.eval(m, :t), [Dict("p" => layout)]) isa VE.PivotTable
+    @test titles("t", "path" => [Dict("p" => layout)]) == ["NamedTuple"]
+    @test haskey(VE._docentry("x", Docs.Text("plain")), "html") || VE._docentry("x", Docs.Text("plain"))["text"] == "plain"
+    # A debugger's locals have none of their own.
+    srv.session = VE.DebugSession("here", m, (name, value) -> true, () -> true)
+    @test titles("a") == ["Documented"]
+end
+
 @testset "opening a row source doesn't use it up" begin
     m = Module(:ReadOnceTest)
     Core.eval(m, :(c = $(Cursor(3)); nested = (c = $(Cursor(2)), n = 1)))
