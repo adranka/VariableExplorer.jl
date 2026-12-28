@@ -309,10 +309,13 @@ function initVariableList() {
     defaultColDef: { resizable: true, sortable: true },
     getRowId: (p) => p.data.name,
     rowSelection: { mode: 'singleRow', checkboxes: false, enableClickSelection: true },
+    // A double click starts with a click, whose temporary tab it then keeps.
+    onRowClicked: (e) => openTab(varRef(e.data.name), [], e.data.name, true),
     onRowDoubleClicked: (e) => openTab(varRef(e.data.name), [], e.data.name),
     onCellKeyDown: (e) => {
       if (!e.data) return;
       if (e.event.key === 'Enter') openTab(varRef(e.data.name), [], e.data.name);
+      else if (e.event.key === ' ') openTab(varRef(e.data.name), [], e.data.name, true);
       else if (isCopyKey(e.event)) { e.event.preventDefault(); copyValue(varTarget(e.data.name)); }
       else if (isCopyKey(e.event, true)) { e.event.preventDefault(); copyValue(varTarget(e.data.name), 'julia'); }
     },
@@ -600,6 +603,7 @@ function splitWith(tab, down) {
 function moveToPane(tab, pane, next = null) {
   const from = tab.pane;
   if (from === pane) return;
+  tab.setTemporary(false);   // the other pane may have one already
   const neighbour = tab.neighbour();
   // Elements lose their scroll position when they move in the document.
   const scrolled = [...tab.body.querySelectorAll('*')].filter((n) => n.scrollTop || n.scrollLeft).map((n) => [n, n.scrollTop, n.scrollLeft]);
@@ -625,14 +629,20 @@ function removePane(pane) {
 
 function tabKey(ref, path) { return ref.scope + '\u0000' + ref.name + '\u0000' + JSON.stringify(path); }
 
-function openTab(ref, path, title) {
+// A `temporary` tab takes the place of the pane's last one, unless that was kept. Opening its value
+// in the usual way keeps it.
+function openTab(ref, path, title, temporary = false) {
   const key = tabKey(ref, path);
-  let tab = tabs.get(key);
+  let tab = tabs.get(key), replaced = null;
   if (!tab) {
+    if (temporary) replaced = [...tabs.values()].find((t) => t.temporary && t.pane === focusedPane);
     tab = new Tab(key, ref, path, title);
     tabs.set(key, tab);
-  }
+    tab.setTemporary(temporary);
+    if (replaced) moveTab(tab, replaced.button);
+  } else if (!temporary) tab.setTemporary(false);
   activateTab(key);
+  if (replaced) closeTab(replaced.key);   // after the new one opened, as a pane without tabs goes away
   announce(`Opened ${title}`);
 }
 
@@ -694,6 +704,7 @@ function showTabMenu(tab, ev) {
   const left = all.slice(0, all.indexOf(tab)), right = all.slice(all.indexOf(tab) + 1);
   const move = (next) => () => { moveTab(tab, next); tab.button.scrollIntoView({ block: 'nearest', inline: 'nearest' }); };
   showMenu(ev, [
+    ...(tab.temporary ? [{ label: 'Keep open', action: () => tab.setTemporary(false) }] : []),
     ...(left.length ? [{ label: 'Move left', hint: 'Ctrl+Shift+PgUp', action: move(tab.button.previousElementSibling) }] : []),
     ...(right.length ? [{ label: 'Move right', hint: 'Ctrl+Shift+PgDn', action: move(tab.button.nextElementSibling?.nextElementSibling ?? null) }] : []),
     ...(canSplit() ? [
@@ -860,6 +871,8 @@ class Tab {
     this.colKeys = {};           // the keys of the columns on this page, by column
     this.title = title;
     this.active = false;
+    this.temporary = false;      // whether the next variable that is clicked takes its place
+    this.closed = false;
     this.stale = false;
     this.loading = false;
     this.desc = null;
@@ -884,6 +897,7 @@ class Tab {
       if (e.target.classList.contains('close')) closeTab(key);
       else activateTab(key);
     });
+    this.button.addEventListener('dblclick', (e) => { if (!e.target.classList.contains('close')) this.setTemporary(false); });
     this.button.addEventListener('pointerdown', (e) => startTabDrag(this, e));
     this.button.addEventListener('contextmenu', (e) => showTabMenu(this, e));
     this.button.addEventListener('auxclick', (e) => { if (e.button === 1) closeTab(key); });
@@ -1010,12 +1024,27 @@ class Tab {
   setGone(gone) {
     this.gone = gone;
     this.button.classList.toggle('gone', gone);
-    if (gone) this.tabEl.setAttribute('aria-description', this.banner.textContent);
-    else this.tabEl.removeAttribute('aria-description');
     this.banner.hidden = !gone;
+    this.describeTab();
+  }
+
+  setTemporary(on) {
+    if (on === this.temporary) return;
+    this.temporary = on;
+    this.button.classList.toggle('temporary', on);
+    this.tabEl.title = on ? `${this.rootTitle} (temporary, double-click to keep it open)` : this.rootTitle;
+    this.describeTab();
+  }
+
+  // Say what the look of the tab shows.
+  describeTab() {
+    const text = [this.temporary && 'Temporary tab.', this.gone && this.banner.textContent].filter(Boolean).join(' ');
+    if (text) this.tabEl.setAttribute('aria-description', text);
+    else this.tabEl.removeAttribute('aria-description');
   }
 
   async load() {
+    if (this.closed) return;
     if (this.loading) { this.reloadAfter = true; return; }
     this.loading = true;
     this.stale = false;
@@ -1024,6 +1053,7 @@ class Tab {
     try {
       if (this.pivot) await this.pivot.loadFields();
       const d = await request('describe', { ...this.ref, path: this.path, from: this.pageStart(this.path) });
+      if (this.closed) return;
       this.setGone(false);
       if (section !== this.section) return;   // the user switched meanwhile, which loads the other one
       const sections = this.pivot ? [] : d.sections || [];
@@ -1043,6 +1073,7 @@ class Tab {
       // Not what was asked for last, if the user switched views meanwhile.
       else if (asTable === this.asTable) this.render(d, redrawTree);
     } catch (err) {
+      if (this.closed) return;
       this.redrawTree ||= redrawTree;
       if (err.gone) this.setGone(true);
       else if (err.busy) {
@@ -1266,6 +1297,7 @@ class Tab {
     const d = this.desc;
     if (!d || !d.editable || d.kind !== 'text' || this.editing) return;
     this.editing = true;
+    this.setTemporary(false);
     this.editBtn.hidden = true;
     const multiline = d.editkind === 'string';
     const input = multiline
@@ -1326,6 +1358,7 @@ class Tab {
     if (!li) return;
     if (!d.editable || d.kind !== 'text') { toast(`${title} can't be edited`, true); this.markStale(true); return; }
     this.editing = true;
+    this.setTemporary(false);
     const multiline = /[\r\n]/.test(d.edittext);
     const input = el(multiline ? 'textarea' : 'input', {
       class: 'fieldeditor', spellcheck: 'false', 'aria-label': `New value of ${title}`,
@@ -1719,7 +1752,7 @@ class Tab {
       readOnlyEdit: true,
       // What the user saw when they started typing. Julia refuses the edit if the cell
       // holds something else by now.
-      onCellEditingStarted: (e) => { this.editedValue = e.value; this.editedPath = this.gridPath(); },
+      onCellEditingStarted: (e) => { this.setTemporary(false); this.editedValue = e.value; this.editedPath = this.gridPath(); },
       onCellEditRequest: (e) => this.editCell(e, colIndex, rowfirst, isTable),
       stopEditingWhenCellsLoseFocus: true,
       onCellKeyDown: (e) => {
@@ -2100,6 +2133,7 @@ class Tab {
   }
 
   destroy() {
+    this.closed = true;
     this.clear();
     this.button.remove();
     this.body.remove();

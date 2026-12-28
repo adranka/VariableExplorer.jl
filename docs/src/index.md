@@ -6,7 +6,7 @@ CurrentModule = VariableExplorer
 
 A variable explorer for the Julia REPL, in the style of Matlab and Spyder. It opens a window that lists your
 variables with their type, size and a preview, and updates after every command.
-Double-click a variable to open a tab with all of it.
+Click a variable to see all of it, or double-click it to keep its tab open.
 
 ```@raw html
 <video controls muted playsinline preload="metadata" style="width: 100%" src="https://adranka.github.io/VariableExplorerMedia/intro.mp4">
@@ -83,7 +83,10 @@ VariableExplorer.explorer_url()    # open this on the other device
 
 ### Viewing and Editing Variables
 
-Double click on any variable in the list to view it. Each variable will be in its own tab.
+Click on any variable in the list to view it. This opens a temporary tab, with its name in italics, and the
+next variable you click takes its place. To keep a tab open, double click the variable or the tab, or right click
+the tab and choose **Keep open**. Editing the variable or moving its tab to another pane keeps it too.
+
 Depending on the variable type, it could be editable as well. With arrays for example, one
 can edit each element individually.
 
@@ -98,6 +101,7 @@ When you right click on the variable in the list, you can decide to:
 - Or save the variable to a JLD2 file
 
 When right clicking the variable tabs, you'll be able to:
+- keep it open, if it's temporary,
 - close it,
 - close all,
 - close all to the left (or right)

@@ -12,7 +12,7 @@
 #
 #     julia --project=demo --threads=auto,2 -i demo/supported_types_demo.jl
 #
-# Double-click a variable in the window to open it. The comments say what to try.
+# Click a variable in the window to see it, or double-click it to keep its tab open. The comments say what to try.
 
 using VariableExplorer
 

@@ -355,6 +355,77 @@ const keyboard = {
     await page.keyboard.press('Delete');
     await focused(page, { tag: 'INPUT', label: 'Filter variables' });
   },
+  'a click opens a temporary tab, which the next one replaces': async (page) => {
+    const names = async (want) => until(async () => assert.deepEqual(await page.locator('.tab .label').allTextContents(), want));
+    const temporary = async (want) => until(async () => assert.deepEqual(await page.locator('.tab.temporary .label').allTextContents(), want));
+    const click = (name) => row(page, name).click();
+    await click('a_string');
+    await names(['a_string']);
+    await temporary(['a_string']);
+    assert.equal(await page.locator('.tab .label').evaluate((n) => getComputedStyle(n).fontStyle), 'italic');
+    assert.equal(await page.getByRole('tab').getAttribute('aria-description'), 'Temporary tab.');
+    await click('a_struct');
+    await body(page).locator('.tree').waitFor();
+    await names(['a_struct']);
+    // A double click keeps it, on the variable or on the tab.
+    await row(page, 'a_struct').dblclick();
+    await temporary([]);
+    await click('a_matrix');
+    await names(['a_struct', 'a_matrix']);
+    await page.getByRole('tab', { name: 'a_matrix' }).dblclick();
+    await temporary([]);
+    assert.equal(await page.getByRole('tab', { name: 'a_matrix' }).getAttribute('aria-description'), null);
+    // One that is open is shown, and stays as it is.
+    await click('a_struct');
+    await names(['a_struct', 'a_matrix']);
+    await until(async () => assert.equal(await page.getByRole('tab', { selected: true }).textContent(), 'a_struct'));
+    await temporary([]);
+    // With the keyboard: the focus stays in the list.
+    await click('a_dict');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press(' ');
+    await until(async () => assert.equal(await page.locator('.tab.temporary').count(), 1));
+    assert.notEqual(await page.locator('.tab.temporary .label').textContent(), 'a_dict');
+    assert.ok(await page.evaluate(() => !!document.activeElement.closest('#vargrid')));
+    await page.keyboard.press('Enter');
+    await temporary([]);
+    await page.getByRole('tab', { selected: true }).press('Delete');
+    // The menu, an edit and the other pane keep it.
+    await click('a_dict');
+    await page.getByRole('tab', { name: 'a_dict' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Keep open' }).click();
+    await temporary([]);
+    await click('a_string');
+    await button(page, 'Edit').click();
+    await temporary([]);
+    await page.keyboard.press('Escape');
+    await click('a_vector');
+    await body(page).locator('.ag-cell[col-id="c0"]').first().dblclick();
+    await temporary([]);
+    await page.keyboard.press('Escape');
+    await click('wide');
+    await page.getByRole('tab', { name: 'wide' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Split right' }).click();
+    await page.locator('#divider').waitFor();
+    await temporary([]);
+    // Each pane has its own, and a pane with nothing else stays.
+    await click('bits');
+    await temporary(['bits']);
+    await page.locator('.tab', { hasText: 'wide' }).locator('.close').click();
+    await temporary(['bits']);
+    await click('slices');
+    await names(['a_struct', 'a_matrix', 'a_dict', 'a_string', 'a_vector', 'slices']);
+    assert.equal(await page.locator('.pane').count(), 2);
+  },
+  'variables clicked quickly leave one tab': async (page) => {
+    const count = await page.evaluate(async () => {
+      for (const name of ['a_table', 'a_matrix', 'a_struct', 'wide', 'a_vector']) openTab(varRef(name), [], name, true);
+      await new Promise((r) => setTimeout(r, 500));
+      return document.querySelectorAll('.tabbody').length;
+    });
+    assert.equal(count, 1);
+    await body(page).locator('.ag-row .ag-cell').first().waitFor();
+  },
   'the × closes a tab': async (page) => {
     await open(page, 'a_string');
     await page.locator('.tab .close').click();
