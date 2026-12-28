@@ -3283,6 +3283,70 @@ end
         write(keyboard, "(repltest_v[1] = 7; error())\n")
         @test until(() -> commands() == ncommands + 1) && preview(:repltest_v) == "[7, 6]" && VE.repl_idle()
 
+        # While a program shows a menu, values can be read but not edited.
+        srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+        ask(type; more...) = VE.handle_message(srv, JSON.json(Dict("type" => type, "name" => "repltest_v", (String(k) => v for (k, v) in more)...)))
+        edit() = ask("set_cell"; row = 1, col = 0, old = "7", value = "9", version = VE.version_of(t, "repltest_v"))
+        value() = Base.invokelatest(getglobal, Main, :repltest_v)
+        @test ask("describe")["data"]["editable"] && !VE.at_prompt()
+        gate = Base.Event()
+        Core.eval(Main, :(repltest_gate = $gate))
+        keys = Pipe()
+        oldstdin = stdin
+        redirect_stdin(keys)
+        try
+            menu = REPL.TerminalMenus.RadioMenu(["add", "wait", "quit"])
+            terminal = REPL.Terminals.TTYTerminal("dumb", stdin, devnull, devnull)
+            Core.eval(Main, quote
+                function repltest_menu()
+                    while true
+                        choice = $(REPL.TerminalMenus.request)($terminal, $menu; suppress_output = true)
+                        choice == 1 ? (repltest_v[1] += 1) : choice == 2 ? wait(repltest_gate) : return
+                    end
+                end
+            end)
+            ncommands = commands()
+            write(keyboard, "repltest_menu()\n")
+            @test until(VE.at_prompt) && !VE.repl_idle() && VE.julia_idle()
+            @test until(() -> commands() > ncommands)
+            r = ask("describe")
+            @test r["ok"] && !r["data"]["editable"]
+            r = edit()
+            @test !r["ok"] && !r["busy"] && occursin("read-only", r["error"]) && value() == [7, 6]
+            @test occursin("read-only", ask("undo"; path = [])["error"])
+            @test_throws VE.EditError VE._check_writable(srv)
+            # Each choice shows up, also one made in place that takes no time.
+            for k in 8:10
+                write(keys, "\r")
+                @test until(() -> preview(:repltest_v) == "[$k, 6]")
+            end
+            # What the program does between two menus is a command like any other.
+            write(keys, "\e[B\r")
+            @test until(() -> !isempty(gate.notify.waitq)) && !VE.at_prompt() && !VE.julia_idle()
+            @test ask("describe")["busy"]
+            notify(gate)
+            @test until(VE.at_prompt) && until(() -> ask("describe")["ok"])
+            # Another task that waits for a key doesn't mean that the command does.
+            write(keys, "\e[B\e[B\r")
+            @test until(VE.repl_idle) && !VE.at_prompt()
+            gate = Base.Event()
+            Core.eval(Main, :(repltest_gate = $gate))
+            write(keyboard, "repltest_reader = @async read(stdin, Char); wait(repltest_gate)\n")
+            @test until(() -> !isempty(stdin.cond.waitq) && !isempty(gate.notify.waitq)) && !VE.at_prompt() && !VE.julia_idle()
+            notify(gate)
+            write(keys, "x")
+            @test until(VE.repl_idle) && until(() -> ask("describe")["ok"]) && ask("describe")["data"]["editable"]
+        finally
+            notify(gate)
+            redirect_stdin(oldstdin)
+            close(keys)
+        end
+        # However many windows connect during a command, asking for a scan never waits.
+        full = VE.Tracker(Module())
+        asked = Threads.@spawn foreach(_ -> VE.request_scan(full, :command), 1:100)
+        @test until(() -> istaskdone(asked))
+        VE.stop!(full)
+
         loops = copy(t.tasks)
         VE.stop!(t)
         @test until(() -> all(istaskdone, loops))

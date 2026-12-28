@@ -36,6 +36,7 @@ These have no test against the real thing, or fail without an error:
 |:--|:--|:--|:--|
 | `_repl_backend` in `src/tracker.jl` | `Base.active_repl_backend` | No REPL is found: the hook isn't installed in the running one, and values are read during commands | yes |
 | `repl_idle` in `src/tracker.jl` | The backend's fields `in_eval` and `repl_channel`, and the `cond_take.waitq` of a `Channel`: tasks that wait to take from it | The error is caught and the REPL counts as idle, so values are read during commands | yes |
+| `prompting`, `_wait_for_input` in `src/tracker.jl` | The backend's field `in_eval`, the field `queue` of a `Task`, and the fields `cond` of `stdin` and `waitq` of a condition: whether the command's task waits for the keyboard | The error is caught and nothing can be opened while a program shows a menu, as during any command | yes |
 | `install_hook!`, `remove_hook!` in `src/tracker.jl` | The backend's field `ast_transforms` | `variable_explorer()` throws | yes |
 | The same | `REPL.repl_ast_transforms`, which the REPL copies when it starts | The same, but only when called before the REPL starts, as from `startup.jl` | yes |
 

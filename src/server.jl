@@ -10,7 +10,8 @@
 # they were made against and are refused if the variable has changed since. `set_cell` also
 # carries the value the window showed, which must still be there. While the REPL runs a
 # command, requests that read a value are refused with `busy`; the `update` that follows
-# the command tells the window to ask again.
+# the command tells the window to ask again. While a command waits for input, as a menu does,
+# values can be read but not edited.
 #
 # Copying and exporting go over plain HTTP instead (`/data`), so that a big value can be
 # downloaded without passing through a WebSocket message. So do saving and loading
@@ -380,7 +381,7 @@ end
 
 # Rebinding a debugger's copy of a local variable wouldn't change the program's own.
 # Nor can a variable be set to a new value of what is only shown in its place (see `showas`).
-_editable(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && editable(srv.tracker.mod, name, path, x) &&
+_editable(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && !srv.tracker.isprompt() && editable(srv.tracker.mod, name, path, x) &&
     !any(s -> haskey(s, "section"), path) && !_incopy(srv, name, path) &&
     (_viewkind(x) !== :text || (srv.session === nothing && _showsitself(srv, name)))
 
@@ -568,10 +569,24 @@ function _view_rows(srv::ExplorerServer, name, path, x, cols, msg)
 end
 
 "Called right before a value is changed, as a command may have started since the request did."
-_check_idle(srv::ExplorerServer) = srv.tracker.isidle() || throw(Busy())
+function _check_idle(srv::ExplorerServer)
+    srv.tracker.isidle() || throw(Busy())
+    _check_prompt(srv)
+    return
+end
+
+"A program that waits for input is halfway, and may rely on its variables staying as they are."
+_check_prompt(srv::ExplorerServer) =
+    srv.tracker.isprompt() && throw(EditError("a program is waiting for input in the REPL. Variables are read-only until it ends."))
+
+function _check_writable(srv::ExplorerServer)
+    srv.readonly && throw(EditError("the explorer is read-only"))
+    _check_prompt(srv)
+    return
+end
 
 function _check_edit(srv::ExplorerServer, name, msg)
-    srv.readonly && throw(EditError("the explorer is read-only"))
+    _check_writable(srv)
     v = get(msg, "version", nothing)
     v == version_of(srv.tracker, name) ||
         throw(EditError("`$name` changed since this tab loaded it. The tab now shows its new value."))
@@ -612,7 +627,7 @@ _undo_count(srv::ExplorerServer, name, tab) =
 
 "Undo the last edit made in a tab. An edit that can't be undone is dropped."
 function _undo!(srv::ExplorerServer, name::String, tab::String, from = nothing)
-    srv.readonly && throw(EditError("the explorer is read-only"))
+    _check_writable(srv)
     _check_idle(srv)
     e = @lock srv.lock begin
         i = findlast(e -> e.name == name && e.tab == tab, srv.undo)
@@ -724,6 +739,8 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         name, path, x = _target(srv, msg)
         return children(x, Int(get(msg, "from", 0)))
     elseif type == "read_rows"
+        # It may use up the rows, which the program may still need.
+        _check_prompt(srv)
         name, path, x = _target(srv, msg)
         read_rows!(srv, name, x)
         return nothing
