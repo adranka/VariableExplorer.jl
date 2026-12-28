@@ -104,6 +104,10 @@ const views = {
     await page.getByRole('menuitem', { name: 'Split right' }).click();
     await page.locator('#divider').waitFor();
   },
+  'refresh tooltip': async (page) => {
+    await page.locator('#refresh').hover();
+    await page.locator('#refreshtip').waitFor();
+  },
   'narrow window': async (page) => {
     await page.setViewportSize({ width: 320, height: 256 });
     await open(page, 'a_matrix');
@@ -330,6 +334,38 @@ const keyboard = {
     await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));
     await page.evaluate(() => activeTab().gridApi.setFilterModel({ 'col:region': { filterType: 'text', type: 'equals', filter: 'n' } }));
     await until(async () => assert.equal(await body(page).locator('.info [role="status"]').textContent(), '10 of 30 rows shown'));
+  },
+  'the variables are refreshed, and a tooltip says when': async (page) => {
+    const refresh = page.getByRole('button', { name: 'Refresh variables', exact: true });
+    const tip = page.getByRole('tooltip');
+    const box = await refresh.boundingBox();
+    assert.ok(box.width >= 24 && box.height >= 24, 'the button is too small');
+    // With the keyboard it shows at once, and Escape hides it but leaves the focus.
+    await page.locator('#filter').focus();
+    for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+Tab');
+    await focused(page, { tag: 'BUTTON', label: 'Refresh variables' });
+    await tip.waitFor();
+    assert.match(await tip.textContent(), /Last refreshed: .*\d/);
+    assert.equal(await refresh.getAttribute('aria-describedby'), await tip.getAttribute('id'));
+    await page.keyboard.press('Escape');
+    assert.ok(!await tip.isVisible());
+    await focused(page, { tag: 'BUTTON', label: 'Refresh variables' });
+    const before = await page.evaluate(() => scopes[''].refreshed);
+    await page.keyboard.press('Enter');
+    await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Refreshed the variables'));
+    assert.ok(await page.evaluate(() => scopes[''].refreshed) > before);
+    await focused(page, { tag: 'BUTTON', label: 'Refresh variables' });
+    // With the mouse, it stays while the mouse goes on to it. After another day it has the date.
+    await page.locator('#filter').click();
+    await page.evaluate(() => { scopes[''].refreshed = new Date(2020, 4, 17, 12).getTime(); });
+    await refresh.hover();
+    await tip.waitFor();
+    assert.match(await tip.textContent(), /2020/);
+    await tip.hover();
+    await page.waitForTimeout(400);
+    assert.ok(await tip.isVisible());
+    await page.locator('#filter').hover();
+    await tip.waitFor({ state: 'hidden' });
   },
   'the theme can be chosen, and is remembered': async (page) => {
     const look = () => page.evaluate(() => ({

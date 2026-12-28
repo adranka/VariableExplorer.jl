@@ -67,7 +67,8 @@ function debugger_ran(; ended::Bool = false)
 end
 
 function locals_message(child)
-    return Dict{String,Any}("type" => "locals", "title" => child.session.title, "vars" => snapshot(child.tracker))
+    return Dict{String,Any}("type" => "locals", "title" => child.session.title, "vars" => snapshot(child.tracker),
+        "refreshed" => refreshed_at(child.tracker))
 end
 
 "Called before each scan. Returns `true` if values may have changed, as after a command."

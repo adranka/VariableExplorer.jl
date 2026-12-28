@@ -29,8 +29,8 @@ Core.eval(m, quote
     a_table = (region = repeat(["n", "s", "e"], 10), revenue = collect(1.0:30.0), n = [i % 5 == 0 ? missing : i for i in 1:30], day = [$(Date(2026)) for _ in 1:30])
     a_string = "Hello"
 end)
-srv = VE.start_server(VE.Tracker(m; isidle = () -> true))
-println(VE.server_url(srv))
+ex = VE._start_explorer(m, 0, false, nothing, VE.Tracker(m; isidle = () -> true))
+println(VE.server_url(ex.server))
 flush(stdout)
 read(stdin)   # until the check closes it
-VE.stop_server(srv)
+VE._shutdown!(ex)

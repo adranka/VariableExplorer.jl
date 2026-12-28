@@ -20,7 +20,7 @@ using LinearAlgebra: AbstractQ, Adjoint, BunchKaufman, Cholesky, CholeskyPivoted
     Hessenberg, LDLt, LQ, LU, QR, QRCompactWY, QRPivoted, SVD, Schur, SymTridiagonal, Transpose, issuccess
 using Statistics: mean, median!, quantile, std
 
-export variable_explorer, close_variable_explorer
+export variable_explorer, close_variable_explorer, refresh_explorer
 
 # What other packages can add methods to, to say how their types are shown.
 public viewkind, preview, sizestring, showvariable, showcode, showas, sections
@@ -143,6 +143,31 @@ function close_variable_explorer()
         _shutdown!(ex)
         EXPLORER[] = nothing
     end
+    return nothing
+end
+
+"""
+    refresh_explorer()
+
+Read all variables again, and update the list and the open tabs. The refresh button of the window does
+the same.
+
+This happens by itself after every REPL command. Use it when something else has changed what is
+_inside_ a variable, such as a background task that ran `v[1] = 99`. The task can also call it itself:
+
+```julia
+@async begin
+    fill_in!(results)
+    refresh_explorer()
+end
+```
+
+It returns at once, and does nothing if the explorer isn't open. Values can't be read while a command is
+running, so the refresh then waits until the command ends, or asks for input.
+"""
+function refresh_explorer()
+    ex = EXPLORER[]
+    ex === nothing || request_scan(ex.tracker, :command)
     return nothing
 end
 

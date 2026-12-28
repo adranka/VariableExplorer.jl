@@ -35,12 +35,13 @@ mutable struct Tracker
     shown::Any                   # (name, value) -> Bool: which variables to track
     sync::Any                    # (kind) -> Bool: called before each scan (see `sync!`)
     plutorun::Any                # the last run of a Pluto notebook that was seen
+    refreshed::Float64           # when the last complete full scan began, or 0. Guarded by `lock`
 end
 
 function Tracker(mod::Module; onchange = (args...) -> nothing, isactive = () -> true, isidle = julia_idle,
         isprompt = isidle === julia_idle ? at_prompt : () -> false, shown = (name, value) -> true)
     return Tracker(mod, ReentrantLock(), ReentrantLock(), Dict{Symbol,VarEntry}(), 1, 0,
-        Channel{Symbol}(64), onchange, isactive, isidle, isprompt, nothing, Task[], nothing, Channel{Nothing}(1), shown, kind -> false, nothing)
+        Channel{Symbol}(64), onchange, isactive, isidle, isprompt, nothing, Task[], nothing, Channel{Nothing}(1), shown, kind -> false, nothing, 0.0)
 end
 
 function fingerprint(@nospecialize(x))
@@ -131,6 +132,7 @@ this returns: the caller must then ask for another one.
 """
 function scan!(t::Tracker; full::Bool = false, command::Bool = false)
     @lock t.scanlock begin
+        began = time()
         added = Dict{String,Any}[]
         changed = Dict{String,Any}[]
         removed = String[]
@@ -182,6 +184,7 @@ function scan!(t::Tracker; full::Bool = false, command::Bool = false)
                 end
             end
             command && (t.commands += 1)
+            full && !interrupted && (t.refreshed = began)
         end
         if command || !isempty(added) || !isempty(changed) || !isempty(removed)
             try
@@ -199,6 +202,12 @@ function snapshot(t::Tracker)
     infos = @lock t.lock [copy(e.info) for e in values(t.vars)]
     sort!(infos; by = i -> lowercase(i["name"]))
     return infos
+end
+
+"When all values were last read, in milliseconds since 1970 as JavaScript counts, or `nothing`. A timed scan reads only some."
+function refreshed_at(t::Tracker)
+    at = @lock t.lock t.refreshed
+    return at == 0 ? nothing : round(Int, 1000 * at)
 end
 
 "The current value of a tracked variable, or `nothing` if it is gone."

@@ -23,6 +23,7 @@ function connect() {
   ws.onclose = () => {
     for (const p of pending.values()) p.reject(new Error('disconnected'));
     pending.clear();
+    endRefresh();
     setStatus('Disconnected from Julia. Reconnecting…', true);
     setTimeout(connect, 1500);
   };
@@ -85,7 +86,7 @@ function handleMessage(msg) {
       if (logging) sendLog();
       else unlogged.length = 0;
       document.getElementById('load').hidden = READONLY;
-      setVariables('', msg.module, msg.vars);
+      setVariables('', msg.module, msg.vars, msg.refreshed);
       setStandins(msg.standins);
       if (msg.locals) startLocals(msg.locals);
       else endLocals(0);
@@ -101,6 +102,7 @@ function handleMessage(msg) {
       break;
     case 'update':
       applyUpdate(msg);
+      if (msg.command && !msg.scope && endRefresh()) toast('Refreshed the variables');
       break;
     case 'edited':
       for (const tab of tabs.values()) if (tab.editId !== msg.from) tab.markStale();
@@ -343,8 +345,8 @@ function initVariableList() {
   });
 }
 
-function setVariables(scope, title, list) {
-  scopes[scope] = { title, vars: new Map(list.map((v) => [v.name, v])) };
+function setVariables(scope, title, list, refreshed) {
+  scopes[scope] = { title, vars: new Map(list.map((v) => [v.name, v])), refreshed };
   if (scope === shownScope) showScope(scope);
   drawScopeSwitch();
   for (const tab of tabs.values()) {
@@ -362,6 +364,7 @@ function showScope(scope) {
   load.disabled = !!scope;
   load.title = scope ? `Go to ${scopes[''].title} to load variables` : 'Load the variables of a JLD2 file';
   updateCount();
+  drawRefreshed();
   drawScopeSwitch();
 }
 
@@ -382,7 +385,7 @@ function drawScopeSwitch() {
 
 function startLocals(msg) {
   clearTimeout(localsTimer);
-  setVariables('locals', msg.title, msg.vars);
+  setVariables('locals', msg.title, msg.vars, msg.refreshed);
   if (followLocals) showScope('locals');
 }
 
@@ -401,6 +404,8 @@ function applyUpdate(msg) {
   const scope = msg.scope || '';
   if (!scopes[scope]) return;
   const { vars } = scopes[scope];
+  scopes[scope].refreshed = msg.refreshed;
+  drawRefreshed();
   const add = [], update = [], remove = [];
   for (const v of [...msg.added, ...msg.changed]) {
     (vars.has(v.name) ? update : add).push(v);
@@ -432,6 +437,73 @@ function updateCount() {
   const total = scopes[shownScope].vars.size;
   setText(document.getElementById('count'), shown === total ? `${total} variable${total === 1 ? '' : 's'}` : `${shown} of ${total}`);
 }
+
+// ---------------------------------------------------------------------------
+// Refreshing by hand, for what a background task changed inside a variable
+
+let refreshDone = null;   // called when the refresh that the user asked for has ended
+
+// Returns whether there was one.
+function endRefresh() {
+  const done = refreshDone;
+  refreshDone = null;
+  done?.();
+  return !!done;
+}
+
+async function refresh() {
+  // Before asking, as the update may come before the answer.
+  refreshDone ??= working('Refreshing the variables…');
+  try {
+    const { busy } = await request('refresh', {});
+    if (busy && endRefresh()) toast('Julia is running a command. The variables refresh when it finishes.');
+  } catch (err) {
+    endRefresh();
+    toast(err.message === 'not connected' || err.message === 'disconnected' ? 'Not connected to Julia, so the variables can\'t be refreshed.' : err.message, true);
+  }
+}
+
+// When all values of the variables listed were last read. The timed checks in between only see
+// variables that were set to something else, so they don't count.
+function drawRefreshed() {
+  const { refreshed } = scopes[shownScope];
+  let when = 'not yet';
+  if (refreshed) {
+    const at = new Date(refreshed);
+    const today = at.toDateString() === new Date().toDateString();
+    when = today ? at.toLocaleTimeString() : at.toLocaleString();
+  }
+  setText(document.getElementById('refreshtip'), `Refresh variables. Last refreshed: ${when}`);
+}
+
+// A tooltip that, unlike a `title`, also shows when the keyboard gets to `button`. As WCAG 1.4.13 asks,
+// Escape hides it, and it stays while the mouse is on it.
+function initTooltip(button, tip, draw) {
+  let timer = null;
+  const later = (f, ms) => { clearTimeout(timer); timer = setTimeout(f, ms); };
+  const hide = () => { clearTimeout(timer); tip.hidden = true; };
+  const show = () => {
+    clearTimeout(timer);
+    draw();
+    tip.hidden = false;
+    const b = button.getBoundingClientRect(), t = tip.getBoundingClientRect();
+    tip.style.left = `${Math.max(8, Math.min(b.left, document.documentElement.clientWidth - t.width - 8))}px`;
+    tip.style.top = `${b.bottom + t.height + 4 > innerHeight ? Math.max(0, b.top - t.height - 4) : b.bottom + 4}px`;
+  };
+  const leave = () => later(() => { if (!button.matches(':focus-visible')) hide(); }, 200);
+  button.addEventListener('pointerenter', () => later(show, 300));
+  button.addEventListener('pointerleave', leave);
+  tip.addEventListener('pointerenter', () => clearTimeout(timer));
+  tip.addEventListener('pointerleave', leave);
+  button.addEventListener('focus', () => { if (button.matches(':focus-visible')) show(); });
+  button.addEventListener('blur', hide);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hide(); }, true);
+  window.addEventListener('resize', hide);
+  window.addEventListener('scroll', hide, true);
+}
+
+document.getElementById('refresh').addEventListener('click', refresh);
+initTooltip(document.getElementById('refresh'), document.getElementById('refreshtip'), drawRefreshed);
 
 // ---------------------------------------------------------------------------
 // Tabs

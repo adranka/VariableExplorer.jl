@@ -21,12 +21,15 @@ So Julia only sends what changed, and the window asks for the rest when it needs
 
 ## Finding changes: the tracker
 
-This is in `src/tracker.jl`. There are two ways it finds changes:
+This is in `src/tracker.jl`. There are three ways it finds changes:
 - **After each command** - A hook in the REPL adds a call at the start of every command. This signals a
   task that waits for the REPL to be idle again, and then asks for a full scan. A full scan
   recomputes all the previews, so it can see changes _inside_ a variable.
 - **Every `poll_interval` seconds** - This is for changes that didn't come from the REPL. It's a much
   cheaper scan that only compares the identity, type and size of each variable.
+- **When asked to** - `refresh_explorer()` and the refresh button ask for the same scan as after a command.
+  The time that the button's tooltip shows is that of the last full scan, as the timed ones don't see
+  everything.
 
 Every variable has a version number that goes up when it changes. Nothing is scanned if there's no
 window connected.

@@ -277,6 +277,7 @@ function on_tracker_change(srv::ExplorerServer, added, changed, removed, command
         "changed" => changed,
         "removed" => removed,
         "command" => command,
+        "refreshed" => refreshed_at(srv.tracker),
         "scope" => srv.session === nothing ? "" : "locals",
     ))
     prune_standins!(srv) && broadcast_message(srv, standins_message(srv))
@@ -292,6 +293,7 @@ function hello_message(srv::ExplorerServer)
         "readonly" => srv.readonly,
         "debug" => _islogging(),
         "vars" => snapshot(srv.tracker),
+        "refreshed" => refreshed_at(srv.tracker),
         "standins" => standin_names(srv),
         "locals" => (child = srv.locals; child === nothing ? nothing : locals_message(child)),
     )
@@ -403,7 +405,7 @@ end
 "The types of messages that change a value."
 const EDITS = ("set_cell", "set_value", "undo")
 "Those that read no value, so they are answered at any time."
-const VALUELESS = ("list", "log")
+const VALUELESS = ("list", "log", "refresh")
 
 "The message as a dictionary, or `nothing` if it isn't one."
 function _parse_message(raw)
@@ -653,6 +655,11 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         # An error in the page, or one that it showed.
         @debug "In the window" exception = _truncate(string(get(msg, "text", "")), 5000)
         return nothing
+    elseif type == "refresh"
+        # The `update` that follows says when it is done.
+        busy = !srv.tracker.isidle()
+        _request_rescan(srv)
+        return Dict{String,Any}("busy" => busy)
     end
     return with_values(() -> _dispatch(srv, type, msg), srv)
 end

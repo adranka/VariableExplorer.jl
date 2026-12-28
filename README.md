@@ -44,6 +44,9 @@ There's also a few keyword arguments you can pass into `variable_explorer`:
 - `poll_interval = 0.5` - How often in seconds the explorer checks for variable changes that didn't come from the REPL.
 - `debug = false` - If set to `true` will print debug messages to a log file. You can also set this variable to a path and debug messages will be printed there.
 
+If a background task changed something inside a variable, press the refresh button or call `refresh_explorer()`
+to see it.
+
 You can programmatically close the variable explorer by calling `close_variable_explorer()`
 
 If running in the browser, you can call `VariableExplorer.explorer_url()` to get the URL of

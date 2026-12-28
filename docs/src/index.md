@@ -55,6 +55,10 @@ There's also a few keyword arguments you can pass into `variable_explorer`:
 - `poll_interval = 0.5` - How often in seconds the explorer checks for variable changes that didn't come from the REPL.
 - `debug = false` - If set to `true` will print debug messages to a log file. You can also set this variable to a path and debug messages will be printed there.
 
+The list updates by itself after every REPL command. If a background task changed something inside a
+variable, press the refresh button at the top of the list or call `refresh_explorer()`. The task can call it too, when it's
+done. Hover over the button, or go to it with Tab, to see when the variables were last refreshed.
+
 You can programmatically close the variable explorer by calling `close_variable_explorer()`
 
 If running in the browser, you can call `VariableExplorer.explorer_url()` to get the URL of
@@ -208,7 +212,7 @@ One should be able to run the variable explorer when debugging - either through 
 - While a program waits for input in the REPL (e.g. a `REPL.TerminalMenus` menu or `readline()`), you can open variables but not edit them. Only variables of the module are listed, not the local variables of the program.
 - If a type takes long to show, its preview is left out of the list. The value still loads when you open it.
 - With two interactive threads, the REPL still waits while a value is being read (e.g. when exporting a large table).
-- If a background task changes something _inside_ a variable (e.g. `v[1] = 99`), it will only show up after the next REPL command.
+- If a background task changes something _inside_ a variable (e.g. `v[1] = 99`), it will only show up after the next REPL command, or when you [refresh](@ref refresh_explorer).
 - Changing `poll_interval` while the explorer is running does nothing. Call `close_variable_explorer()` first.
 - A `BigInt` or `BigFloat` with more than 100,000 digits is shown as its length, such as `<BigInt, about 9.5 million digits>` (10,000 in the list, in cells and inside other values). Copying it still gives all of them.
 - For very large data, summaries of more than 10 million rows are estimated, and more than 5 million cells can't be copied (export them instead).

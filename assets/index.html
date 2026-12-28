@@ -17,6 +17,9 @@
       <h1>Workspace <span id="module" class="muted"></span></h1>
       <span id="scopes" class="switch" role="group" aria-label="Variables to list" hidden></span>
       <span id="status" class="status" role="status"></span>
+      <button id="refresh" aria-label="Refresh variables" aria-describedby="refreshtip">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6L13 6M13 2.5V6H9.5" fill="none" stroke="currentColor"/></svg>
+      </button>
       <button id="themebtn" title="Light or dark theme" aria-label="Theme" aria-haspopup="menu">
         <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></svg>
       </button>
@@ -43,6 +46,7 @@
   </section>
 </main>
 <div id="toast" class="toast" hidden></div>
+<div id="refreshtip" class="tip" role="tooltip" hidden></div>
 <div id="announcer" class="offscreen" role="status"></div>
 <script src="pivot.js"></script>
 <script src="select.js"></script>

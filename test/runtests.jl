@@ -3094,6 +3094,51 @@ end
     @test !ispath(folder)
 end
 
+@testset "refreshing by hand" begin
+    @test refresh_explorer() === nothing          # it isn't open
+    m = Module(:RefreshTest)
+    Core.eval(m, :(v = [1, 2]; long = collect(1:1000)))
+    # A timed scan reads only some of the values, so it doesn't count.
+    t = VE.Tracker(m; isidle = () -> true)
+    VE.scan!(t)
+    @test VE.refreshed_at(t) === nothing
+    VE.scan!(t; full = true)
+    @test abs(VE.refreshed_at(t) / 1000 - time()) < 60
+
+    idle = Ref(true)
+    ex = VE.EXPLORER[] = VE._start_explorer(m, 0, false, nothing, VE.Tracker(m; isidle = () -> idle[]))      # without timed scans
+    try
+        HTTP.WebSockets.open("ws://127.0.0.1:$(ex.server.port)/ws?token=$(ex.server.token)"; headers = ["Origin" => "http://127.0.0.1:$(ex.server.port)"]) do ws
+            next_of_type(type) = (while true; msg = JSON.parse(HTTP.WebSockets.receive(ws)); msg["type"] == type && return msg; end)
+            # An earlier scan may still be on its way.
+            next_update(check) = (while true; u = next_of_type("update"); check(u) && return u; end)
+            shows(text) = u -> any(v -> startswith(v["preview"], text), u["changed"])
+            ask() = (HTTP.WebSockets.send(ws, JSON.json(Dict("id" => 1, "type" => "refresh"))); next_of_type("reply"))
+            @test haskey(next_of_type("hello"), "refreshed")
+            # A task changes the value itself, which has the same identity and size.
+            asked = 1000 * time() - 1
+            fetch(Threads.@spawn (m.v[1] = -5; refresh_explorer()))
+            u = next_update(shows("[-5, 2]"))
+            @test u["command"] && u["refreshed"] >= asked
+            # Without a change in the list there is an update too, so that the tabs load again.
+            m.long[500] = 0
+            asked = 1000 * time() - 1
+            refresh_explorer()
+            @test isempty(next_update(u -> u["command"] && u["refreshed"] >= asked)["changed"])
+            # The button. During a command it waits for the end.
+            idle[] = false
+            m.v[1] = -6
+            r = ask()
+            @test r["ok"] && r["data"]["busy"] && startswith(ex.tracker.vars[:v].info["preview"], "[-5, 2]")
+            idle[] = true
+            @test next_update(shows("[-6, 2]"))["command"]
+            @test !ask()["data"]["busy"]
+        end
+    finally
+        close_variable_explorer()
+    end
+end
+
 @testset "log of debug mode" begin
     m = Module(:LogTest)
     Core.eval(m, :(v = [1, 2, 3]; bad = $(BadMethods(1))))
