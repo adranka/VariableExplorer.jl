@@ -9,6 +9,7 @@ import Infiltrator
 import LabelledArrays
 import LinearAlgebra
 import NamedArrays
+import Observables
 import CategoricalArrays
 import DataStructures
 import Dictionaries
@@ -1455,6 +1456,61 @@ end
     y[777], y[55_555] = 50, NaN
     a, b = VE.thin_line(x, y)
     @test length(a) < 6000 && issorted(a) && maximum(filter(isfinite, b)) == 50 && any(isnan, b) && (first(a), last(a)) == (1, 100_000)
+end
+
+@testset "observables" begin
+    x = Observables.Observable([1, 2, 3])
+    doubled = map(v -> 2v, x)
+    seen = Ref(0)
+    count_calls(v) = (seen[] += 1)
+    Observables.on(count_calls, x; priority = 10)
+    Observables.on(println, doubled)
+    Observables.onany((a, b) -> nothing, x, doubled)
+    info = VE.listinfo(x)
+    @test info["preview"] == "[1, 2, 3]" && info["size"] == "3" && info["type"] == "Observable{Vector{Int64}}"
+    @test sectionnames(x) == ["Value", "Listeners"] && sectionnames(doubled) == ["Value", "Listeners", "Inputs"]
+    @test sectionvalue(x, "Value") === x[] && sectionvalue(doubled, "Value") == [2, 4, 6]
+    rows = sectionrows(x, "Listeners")
+    @test [r[1:2] for r in rows] == [[10, "calls count_calls"], [0, "updates an Observable{Vector{Int64}}, now [2, 4, 6]"], [0, "calls an anonymous function"]]
+    @test all(r -> occursin(r"^runtests\.jl:\d+$", r[3]), rows)
+    @test first(sectionrows(doubled, "Listeners"))[2] == "calls println"
+    @test [r[1:2] for r in sectionrows(doubled, "Inputs")] == [["Observable{Vector{Int64}}", "[1, 2, 3]"]]
+    @test seen[] == 0                                   # looking at it runs nothing
+
+    # Without a value, with one of any type, and what isn't a function.
+    unset = Observables.Observable{Vector{Int}}()
+    @test VE.listinfo(unset)["preview"] == "#undef" && sectionnames(unset) == ["Listeners"] && isempty(sectionrows(unset, "Listeners"))
+    @test VE.fingerprint(unset) == VE.fingerprint(unset)
+    any_value = Observables.Observable{Any}(nothing)
+    @test sectionvalue(any_value, "Value") === nothing && VE.preview(any_value) == "nothing"
+    copy(any_value)
+    @test sectionrows(any_value, "Listeners") == [[0, "updates an Observable{Any}, now nothing", ""]]
+    @test sectionvalue(Observables.Observable{Any}(sin), "Value") === sin
+
+    # A timed scan notices a new value, and the tabs then show it. Nothing inside can be edited.
+    m = Module(:ObservableTest)
+    Core.eval(m, :(x = $x; plain = (a = [1, 2],)))
+    t = VE.Tracker(m; isidle = () -> true)
+    srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    t.onchange = (a, c, r, cmd) -> VE.on_tracker_change(srv, a, c, r, cmd)
+    ask(type; more...) = VE.handle_message(srv, JSON.json(Dict("type" => type, "name" => "x", (String(k) => v for (k, v) in more)...)))
+    VE.scan!(t; full = true)
+    value = [Dict("section" => "Value")]
+    d = ask("describe"; path = value)["data"]
+    @test d["kind"] == "grid" && !d["editable"] && d["sections"] == ["Value", "Listeners"] && d["sectionplain"] == "Fields"
+    @test isempty(VE.scan!(t).changed)
+    x[] = [7, 8, 9, 10]
+    @test only(VE.scan!(t).changed)["preview"] == "[7, 8, 9, 10]"
+    @test ask("slice"; path = value, r0 = 0, r1 = 4, c0 = 0, c1 = 1)["data"]["rows"] == [[7], [8], [9], [10]]
+    x[] = [7, 8, 9, 11]                                 # as many
+    @test length(VE.scan!(t).changed) == 1
+    field = [Dict("f" => findfirst(==(:val), fieldnames(typeof(x))))]
+    for path in (value, field)
+        @test !ask("describe"; path)["data"]["editable"]
+        r = ask("set_cell"; path, row = 1, col = 0, old = 7, value = "0", version = VE.version_of(t, "x"))
+        @test !r["ok"] && occursin("can't be edited", r["error"]) && x[][1] == 7
+    end
+    @test ask("describe"; name = "plain", path = [Dict("f" => 1)])["data"]["editable"]
 end
 
 @testset "graphs" begin

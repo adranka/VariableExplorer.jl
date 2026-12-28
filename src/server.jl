@@ -384,7 +384,7 @@ end
 # Rebinding a debugger's copy of a local variable wouldn't change the program's own.
 # Nor can a variable be set to a new value of what is only shown in its place (see `showas`).
 _editable(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && !srv.tracker.isprompt() && editable(srv.tracker.mod, name, path, x) &&
-    !any(s -> haskey(s, "section"), path) && !_incopy(srv, name, path) &&
+    !any(s -> haskey(s, "section"), path) && !_incopy(srv, name, path) && !_isheld(srv, name, path) &&
     (_viewkind(x) !== :text || (srv.session === nothing && _showsitself(srv, name)))
 
 "Whether `path` leads through a column that its table made for us, so that an edit would be lost."
@@ -394,6 +394,15 @@ function _incopy(srv::ExplorerServer, name, path)
         col isa AbstractString || return false
         t = _resolve(srv, something(lookup(srv.tracker, name)), path[1:k-1])
         return !_columnar(t) || _column(t, col) !== _column(t, col)
+    end
+end
+
+"Whether `path` leads through a field of a container such as an `Observable`, which wouldn't know of an edit."
+function _isheld(srv::ExplorerServer, name, path)
+    return any(eachindex(path)) do k
+        haskey(path[k], "f") || return false
+        t = _resolve(srv, something(lookup(srv.tracker, name)), path[1:k-1])
+        return _orusual(heldvalue, Any, t) !== t
     end
 end
 

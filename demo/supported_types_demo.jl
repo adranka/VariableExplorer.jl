@@ -273,6 +273,12 @@ ode_solution = solve(ode_problem, Tsit5())                     # try the plot
 ode_ensemble = solve(EnsembleProblem(ode_problem; prob_func = (prob, context) -> remake(prob; u0 = [context.sim_id / 2, 1.0])), Tsit5(); trajectories = 10)
 
 # ---------------------------------------------------------------------------
+# Observables. Set `observable_points[] = rand(20, 2)`, and see both change.
+
+observable_points = CairoMakie.Observable(rand(10, 2))
+observable_means = map(points -> sum(points; dims = 1) ./ size(points, 1), observable_points)
+
+# ---------------------------------------------------------------------------
 # Your own types. `Track` is shown as the table that `showas` returns.
 
 struct Track

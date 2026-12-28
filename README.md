@@ -75,6 +75,7 @@ There are also some [minor caveats](https://adranka.github.io/VariableExplorer.j
 | Images (matrices of colors from Colors.jl) | The image, or its colors |
 | Regressions (GLM.jl, MixedModels.jl, FixedEffectModels.jl and others that use StatsAPI.jl) | Tables of the coefficients, the fit and the residuals |
 | Graphs (Graphs.jl) | Tables of the edges and vertices, or the adjacency matrix |
+| Observables (Observables.jl, also as part of Makie.jl) | The value it holds, and tables of its listeners and of the observables it is computed from. Read-only |
 | Distributions (Distributions.jl) | A plot of the density, or tables of statistics and quantiles |
 | Benchmarks (BenchmarkTools.jl) | Tables of the statistics and samples, and a plot of the distribution of the times |
 | Optimization models (JuMP.jl) | Tables of the solution, variables and constraints |

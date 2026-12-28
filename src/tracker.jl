@@ -44,7 +44,21 @@ function Tracker(mod::Module; onchange = (args...) -> nothing, isactive = () -> 
         Channel{Symbol}(64), onchange, isactive, isidle, isprompt, nothing, Task[], nothing, Channel{Nothing}(1), shown, kind -> false, nothing, 0.0)
 end
 
+"""
+    heldvalue(x)
+
+The value that `x` holds and that can be replaced by another, as in an `Observable`, or `x` itself if it isn't such a
+container. A timed scan then notices when it is replaced. What is inside can't be edited through `x`.
+"""
+heldvalue(@nospecialize(x)) = x
+
 function fingerprint(@nospecialize(x))
+    held = _orusual(heldvalue, Any, x)
+    fp = _fingerprint(x)
+    return held === x ? fp : (fp, _fingerprint(held))
+end
+
+function _fingerprint(@nospecialize(x))
     shape = try
         if x isa AbstractArray
             size(x)

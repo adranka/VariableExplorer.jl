@@ -173,6 +173,7 @@ A few things to be aware of:
 | Images (matrices of colors from Colors.jl) | The image, or its colors |
 | Regressions (GLM.jl, MixedModels.jl, FixedEffectModels.jl and others that use StatsAPI.jl) | Tables of the coefficients, the fit and the residuals |
 | Graphs (Graphs.jl) | Tables of the edges and vertices, or the adjacency matrix |
+| Observables (Observables.jl, also as part of Makie.jl) | The value it holds, and tables of its listeners and of the observables it is computed from. Read-only |
 | Distributions (Distributions.jl) | A plot of the density, or tables of statistics and quantiles |
 | Benchmarks (BenchmarkTools.jl) | Tables of the statistics and samples, and a plot of the distribution of the times |
 | Optimization models (JuMP.jl) | Tables of the solution, variables and constraints |
@@ -213,6 +214,7 @@ One should be able to run the variable explorer when debugging - either through 
 - If a type takes long to show, its preview is left out of the list. The value still loads when you open it.
 - With two interactive threads, the REPL still waits while a value is being read (e.g. when exporting a large table).
 - If a background task changes something _inside_ a variable (e.g. `v[1] = 99`), it will only show up after the next REPL command, or when you [refresh](@ref refresh_explorer).
+- The value of an observable can't be edited, as setting it would run its listeners. A new value (`x[] = 5`) shows up by itself, also from a background task, but a change inside it (`x[][1] = 5`) doesn't.
 - Changing `poll_interval` while the explorer is running does nothing. Call `close_variable_explorer()` first.
 - A `BigInt` or `BigFloat` with more than 100,000 digits is shown as its length, such as `<BigInt, about 9.5 million digits>` (10,000 in the list, in cells and inside other values). Copying it still gives all of them.
 - For very large data, summaries of more than 10 million rows are estimated, and more than 5 million cells can't be copied (export them instead).
