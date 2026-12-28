@@ -113,7 +113,7 @@ GPU, distributed and disk arrays are very slow to read one element at a time. Th
 ## Editing
 
 The window could be showing an old value by the time you edit it. To avoid overwriting something you
-haven't seen, each edit of a cell includes the version of the variable and the value that was shown. If
+haven't seen, each edit of a cell or field includes the version of the variable and the value that was shown. If
 either doesn't match, the edit is refused and the tab shows the new value.
 
 After an edit, all the other tabs are updated too, since they could be showing the same array. See

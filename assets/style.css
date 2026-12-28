@@ -327,6 +327,19 @@ pre.text.nowrap { white-space: pre; word-break: normal; }
 .node .twisty { line-height: 24px; min-height: 24px; color: var(--muted); cursor: pointer; text-align: center; user-select: none; }
 .node .key { font-weight: 600; white-space: nowrap; }
 .node .val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node .fieldeditor {
+  min-height: 24px;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 1px 6px;
+  border: 1px solid var(--control-border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+.node textarea.fieldeditor { height: 8em; resize: vertical; }
 .node .val .t { color: var(--muted); margin-right: 8px; }
 details.repr { border-bottom: 1px solid var(--border); flex: none; max-height: 40%; overflow: auto; }
 details.repr summary { padding: 6px 12px; cursor: pointer; color: var(--muted); }

@@ -100,7 +100,7 @@ function sync_locals!(srv, kind::Symbol = :poll)
         tracker = Tracker(s.mod; shown = s.shown, isidle = srv.tracker.isidle, isprompt = srv.tracker.isprompt)
         # So that no version of a variable is used again at the next stop.
         tracker.nextversion = old === nothing ? srv.localsversion : old.tracker.nextversion
-        child = ExplorerServer(srv.http, srv.port, srv.token, tracker, srv.clients, srv.lock, Dict{String,Any}(), srv.readonly, CellEdit[])
+        child = ExplorerServer(srv.http, srv.port, srv.token, tracker, srv.clients, srv.lock, Dict{String,Any}(), srv.readonly, Edit[])
         child.session = s
         s.seen = s.revision
         r = Base.invokelatest(scan!, tracker; full = true)

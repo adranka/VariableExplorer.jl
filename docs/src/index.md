@@ -106,13 +106,16 @@ To move or resize a column, drag its header or the edge of it, or right click it
 Everything can also be done with the [keyboard](accessibility.md).
 
 To edit, double click a cell (or just start typing on it) and press Enter. Ctrl+Z undoes it. For a
-variable with a single value, like a number or a string, click **Edit** in its tab instead.
+variable with a single value, like a number or a string, click **Edit** in its tab instead. For a field of a
+mutable struct, right click it and choose **Edit value**, or press F2.
 
 A few things to know about editing:
 - Cells are changed in place, so anything else that uses the same array will see the change.
 - What you type is read as a plain value (`2.5`, `missing`, `:name`), it's never run as code.
 - The type of the array stays the same, so you can't put `2.5` in a `Vector{Int}`.
-- Some things can't be edited, such as constants, ranges, strings of more than 5 million characters, and values inside structs and dictionaries.
+- Fields are set like `x.field = value` does. If the type defines its own `setproperty!`, that is what runs, so it can refuse a value or change other fields too. Undo only puts back the field you edited.
+- Only fields with a single value can be edited, like numbers, strings and dates. `const` fields can't be, nor those of structs in a set.
+- Some other things can't be edited either, such as constants, ranges, strings of more than 5 million characters, fields of immutable structs, and the values of dictionaries. An array inside any of these can still be opened and edited.
 - Cells opened from a selection can be edited like the original, unless the table was sorted or filtered.
 
 Tables can also be sorted by clicking on a column header (Shift+click to sort by more than one), and

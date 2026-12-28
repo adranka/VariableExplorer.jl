@@ -2657,6 +2657,124 @@ end
     end
 end
 
+@testset "editing fields of mutable structs" begin
+    m = Module(:FieldTest)
+    Core.eval(m, quote
+        using Dates, Observables
+        mutable struct Settings
+            rate::Float64
+            const id::Int
+            @atomic count::Int
+            label::String
+            maybe::Union{Nothing,Int}
+            any::Any
+            day::Date
+            unset::Vector{Int}
+            Settings() = new(0.5, 1, 2, "a", nothing, 1, Date(2024))
+        end
+        mutable struct Checked
+            n::Int
+            twice::Int
+        end
+        function Base.setproperty!(c::Checked, name::Symbol, v)
+            name === :n || error("only n can be set")
+            v >= 0 || error("must not be negative")
+            setfield!(c, :twice, 2v)
+            return setfield!(c, :n, v)
+        end
+        mutable struct Hidden
+            x::Int
+        end
+        Base.propertynames(::Hidden) = (:y,)
+        struct Frozen
+            n::Int
+            inner::Settings
+        end
+        s = Settings()
+        deep = Dict("k" => [Frozen(1, s)])
+        checked = Checked(1, 2)
+        hidden = Hidden(1)
+        set = Set([s])
+        obs = Observable(s)
+        job = Task(() -> 1)
+    end)
+    t = VE.Tracker(m; isidle = () -> true)
+    srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.Edit[])
+    VE.scan!(t; full = true)
+    ask(type, name, path; more...) = VE.handle_message(srv, JSON.json(Dict("type" => type, "name" => name, "path" => path, (String(k) => v for (k, v) in more)...)))
+    at(T, field) = Dict("f" => Base.fieldindex(T, field))
+    function set(name, path, text; tab = path[1:end-1], old = ask("describe", name, path)["data"]["edittext"])
+        return ask("set_field", name, path; value = text, old, tab, version = VE.version_of(t, name))
+    end
+    S = m.Settings
+    marked(name, path = []) = [c["label"] for c in ask("children", name, path)["data"]["children"] if get(c, "editable", false)]
+
+    @test marked("s") == ["rate", "count", "label", "maybe", "any", "day"]
+    @test [c["label"] for c in ask("describe", "s", [])["data"]["children"] if get(c, "editable", false)] == marked("s")
+    r = set("s", [at(S, :rate)], "2")
+    @test r["ok"] && r["data"]["value"] == 2 && r["data"]["undo"] == 1 && m.s.rate === 2.0
+    @test set("s", [at(S, :count)], "5")["ok"] && (@atomic m.s.count) == 5
+    @test set("s", [at(S, :label)], "nothing\n b ")["ok"] && m.s.label == "nothing\n b "
+    @test set("s", [at(S, :maybe)], "3")["ok"] && m.s.maybe === 3
+    @test set("s", [at(S, :maybe)], "nothing")["ok"] && m.s.maybe === nothing
+    @test set("s", [at(S, :day)], "2024-02-03")["ok"] && m.s.day == Date(2024, 2, 3)
+    @test occursin("isn't a valid", set("s", [at(S, :rate)], "1 + 1")["error"]) && m.s.rate == 2
+
+    # A field of any type keeps the type of its value if it can, and only takes literals.
+    @test set("s", [at(S, :any)], "2")["ok"] && m.s.any === 2
+    @test set("s", [at(S, :any)], "2.5")["ok"] && m.s.any === 2.5
+    @test !set("s", [at(S, :any)], "exit()")["ok"] && m.s.any === 2.5
+    @test set("s", [at(S, :any)], "\"7\"")["ok"] && m.s.any == "7"
+    @test set("s", [at(S, :any)], "8")["ok"] && m.s.any == "8"
+    m.s.any = :a
+    @test set("s", [at(S, :any)], "b")["ok"] && m.s.any === :b
+    m.s.any = Date(2024)
+    @test set("s", [at(S, :any)], "2025-01-01")["ok"] && m.s.any === Date(2025)
+
+    # Refused: a field that changed meanwhile, `const`, `#undef`, and what isn't a field.
+    old = ask("describe", "s", [at(S, :rate)])["data"]["edittext"]
+    m.s.rate = 9
+    @test occursin("changed since", set("s", [at(S, :rate)], "1"; old)["error"]) && m.s.rate == 9
+    @test !set("s", [at(S, :id)], "4"; old = "1")["ok"] && m.s.id == 1
+    @test !ask("describe", "s", [at(S, :id)])["data"]["editable"]
+    @test !set("s", [Dict("f" => 99)], "4"; old = "1")["ok"]
+    @test !set("s", [], "4"; tab = [], old = "1")["ok"]
+
+    # Inside other values, also immutable ones, but not in a set or an observable.
+    frozen = [Dict("k" => VE._keyid(m.deep, "k")), Dict("a" => [1])]
+    @test isempty(marked("deep", frozen)) && !set("deep", [frozen; Dict("f" => 1)], "4"; old = "1")["ok"]
+    @test marked("deep", [frozen; Dict("f" => 2)]) == marked("s")
+    @test set("deep", [frozen; Dict("f" => 2); at(S, :rate)], "0.1")["ok"] && m.s.rate == 0.1
+    element = [Dict("e" => VE._keyid(m.set, m.s))]
+    @test isempty(marked("set", element)) && !set("set", [element; at(S, :rate)], "1"; old = "0.1")["ok"]
+    for path in ([Dict("section" => "Value")], [at(typeof(m.obs), :val)])
+        @test isempty(marked("obs", path)) && !set("obs", [path; at(S, :rate)], "1"; old = "0.1")["ok"]
+    end
+    @test isempty(marked("obs")) && isempty(marked("job")) && isempty(marked("hidden"))
+    @test m.s.rate == 0.1
+
+    # A type can check what is set.
+    @test set("checked", [Dict("f" => 1)], "4")["ok"] && (m.checked.n, m.checked.twice) == (4, 8)
+    @test occursin("must not be negative", set("checked", [Dict("f" => 1)], "-1")["error"]) && m.checked.n == 4
+    @test occursin("only n can be set", set("checked", [Dict("f" => 2)], "1")["error"])
+
+    # Undoing.
+    r = ask("undo", "checked", [])["data"]
+    @test r["field"] == "n" && r["value"] == 1 && r["undo"] == 0 && (m.checked.n, m.checked.twice) == (1, 2)
+    set("checked", [Dict("f" => 1)], "4")
+    m.checked.n = 5
+    @test occursin("field changed", ask("undo", "checked", [])["error"]) && m.checked.n == 5
+    inner = [frozen; Dict("f" => 2)]
+    @test ask("undo", "deep", inner)["ok"] && m.s.rate == 9
+    set("deep", [inner; at(S, :rate)], "0.1")
+    m.deep["k"][1] = m.Frozen(1, m.Settings())
+    m.deep["k"][1].inner.rate = 0.1
+    @test occursin("struct was replaced", ask("undo", "deep", inner)["error"]) && m.deep["k"][1].inner.rate == 0.1
+
+    srv.readonly = true
+    @test isempty(marked("s")) && occursin("read-only", set("s", [at(S, :rate)], "1"; old = "0.1")["error"])
+end
+
 @testset "nothing is read while a command runs" begin
     m = Module(:BusyTest)
     Core.eval(m, :(v = [1, 2]))

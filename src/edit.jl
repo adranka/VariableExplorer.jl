@@ -2,7 +2,8 @@
 #
 # A cell of a vector, matrix or table column is set in place, so every reference to the
 # same array sees the change. A top-level number, string, symbol or character variable
-# is rebound, as if you had typed `x = …` in the REPL.
+# is rebound, as if you had typed `x = …` in the REPL. A field of a mutable struct is set as by
+# `x.field = …`, so a type's own `setproperty!` can check or refuse the value.
 #
 # What the user types is parsed as a literal (`2.5`, `missing`, `:sym`, `"text"`) and
 # never evaluated, so the window can't run code. Types with a `tryparse` method, such as
@@ -26,9 +27,30 @@ function editable(mod::Module, name::AbstractString, path, @nospecialize(x))
     kind === :grid && return !((x isa FinitePart ? x.array : x) isa AbstractRange) && (!isremote(x) || canstore(x))
     kind === :table && return _columnar(x)
     if kind === :text
-        return isempty(path) && (x isa SCALAR_TYPES || _istextual(x)) && !_lossytext(x) && !_cuttext(x) && !_toolong(x, MAX_TEXT_DIGITS) && !isconst(mod, Symbol(name))
+        return isempty(path) && _typeable(x) && !isconst(mod, Symbol(name))
     end
     return false
+end
+
+"Whether `x` is a single value that can be typed, and that the window shows in full."
+_typeable(@nospecialize(x)) = (x isa SCALAR_TYPES || _istextual(x)) && !_lossytext(x) && !_cuttext(x) && !_toolong(x, MAX_TEXT_DIGITS)
+
+"Whether `x` is a mutable struct that is shown as its fields. Those of Julia's own objects, such as a `Task`, are left alone."
+_hasfields(@nospecialize(x)) = ismutable(x) && !(x isa Union{AbstractDict,AbstractSet}) && parentmodule(typeof(x)) !== Core && _viewkind(x) === :tree
+
+"Whether field `i` of the mutable struct `x` holds a value that can be typed, and `x.field = …` is what sets it."
+function editable_field(@nospecialize(x), i::Integer)
+    T = typeof(x)
+    1 <= i <= fieldcount(T) && !isconst(T, Int(i)) && isdefined(x, Int(i)) || return false
+    v = getfield(x, Int(i))
+    _viewkind(v) === :text && _typeable(v) && _showas(v) === v || return false
+    name = fieldname(T, Int(i))
+    return try
+        # A type can have properties other than its fields.
+        name in propertynames(x) && getproperty(x, name) === v
+    catch
+        false
+    end
 end
 
 # Only a table that keeps its own columns can be edited: the columns of a vector of rows
@@ -221,6 +243,19 @@ struct CellEdit
     new::Any
 end
 
+"An edit of a field of a mutable struct that can be undone. `path` leads to the field."
+struct FieldEdit
+    name::String
+    tab::String
+    root::UInt
+    path::Any
+    object::WeakRef  # the struct, to notice that another took its place
+    old::Any
+    new::Any
+end
+
+const Edit = Union{CellEdit,FieldEdit}
+
 "The value of a cell as `Some(value)`, or `nothing` if it is `#undef`."
 function cell_content(@nospecialize(x), row::Integer, col::Integer)
     a, idx = _cell_location(x, row, col)
@@ -239,6 +274,13 @@ function undo_cell!(@nospecialize(x), e::CellEdit)
         throw(EditError("can't undo: the cell changed after the edit"))
     _store!(a, something(e.old), idx)
     return something(readcell(a, idx...))
+end
+
+"Put back the value that field `i` of `x` had before the edit `e`, and return it. Refused as for a cell."
+function undo_field!(@nospecialize(x), i::Int, e::FieldEdit)
+    x === e.object.value || throw(EditError("can't undo: the struct was replaced after the edit"))
+    isdefined(x, i) && isequal(getfield(x, i), e.new) || throw(EditError("can't undo: the field changed after the edit"))
+    return _store_field!(x, i, e.old)
 end
 
 "The array that stores a cell, and the cell's index in it."
@@ -308,4 +350,47 @@ function set_variable!(mod::Module, name::AbstractString, @nospecialize(x), text
         throw(EditError("can't change `$name`: " * sprint(showerror, err)))
     end
     return v
+end
+
+"""
+    set_field!(x, i, text) -> new value
+
+Set field `i` of the mutable struct `x` to the value `text` stands for, as `x.field = …` would.
+"""
+set_field!(@nospecialize(x), i::Int, text::AbstractString) = _store_field!(x, i, _parse_field(fieldtype(typeof(x), i), getfield(x, i), text))
+
+# `T` is the type of the field and `v` its value. A field that can hold several types keeps the
+# type of its value if the text fits that, as in `_edittype`.
+function _parse_field(T::Type, @nospecialize(v), text::AbstractString)
+    u = _columnunit(typeof(v))
+    u === nothing || return _parse_with_unit(u, T, text)
+    (isconcretetype(_plaintype(T)) || v === missing || v === nothing) && return parse_value(T, text)
+    v isa AbstractString && return _convert(T, String(text), text)
+    S = Union{typeof(v),typeintersect(T, Union{Missing,Nothing})}
+    v isa Number || return parse_value(S, text)
+    try
+        return parse_value(S, text)
+    catch err
+        err isa EditError || rethrow()
+        t = strip(text)
+        lit = _literal(t)
+        lit === _NOT_LITERAL && rethrow()
+        return _convert(T, lit, t)
+    end
+end
+
+function _store_field!(@nospecialize(x), i::Int, @nospecialize(v))
+    name = fieldname(typeof(x), i)
+    try
+        try
+            setproperty!(x, name, v)
+        catch err
+            # An atomic field has to be set as by `@atomic x.field = v`.
+            err isa ConcurrencyViolationError || rethrow()
+            setproperty!(x, name, v, :sequentially_consistent)
+        end
+    catch err
+        throw(EditError("can't change `$name`: " * sprint(showerror, err)))
+    end
+    return getfield(x, i)
 end

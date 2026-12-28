@@ -6,9 +6,9 @@
 # Messages from the window are JSON objects with an `id`, a `type`, a variable `name`
 # and a `path` to a value inside it; each gets a reply with the same `id`. The server
 # also pushes `update` messages when variables change. Replies carry the variable's
-# `version`; `set_cell` and `set_value` messages, which edit a value, carry the version
-# they were made against and are refused if the variable has changed since. `set_cell` also
-# carries the value the window showed, which must still be there. While the REPL runs a
+# `version`; `set_cell`, `set_field` and `set_value` messages, which edit a value, carry the version
+# they were made against and are refused if the variable has changed since. The first two also
+# carry the value the window showed, which must still be there. While the REPL runs a
 # command, requests that read a value are refused with `busy`; the `update` that follows
 # the command tells the window to ask again. While a command waits for input, as a menu does,
 # values can be read but not edited.
@@ -63,7 +63,7 @@ mutable struct ExplorerServer
     lock::ReentrantLock
     tablecache::Dict{String,Any}
     readonly::Bool
-    undo::Vector{CellEdit}       # oldest first
+    undo::Vector{Edit}           # oldest first
     synclock::ReentrantLock      # guards the fields below
     locals::Union{Nothing,ExplorerServer}       # for the variables where a debugger has stopped
     localsversion::Int           # the next version number for those variables
@@ -80,7 +80,7 @@ const PROTOCOL_VERSION = 1
 
 function start_server(tracker::Tracker; port::Integer = 0, readonly::Bool = false)
     token = Random.randstring(Random.RandomDevice(), 32)
-    srv = ExplorerServer(nothing, 0, token, tracker, Client[], ReentrantLock(), Dict{String,Any}(), readonly, CellEdit[])
+    srv = ExplorerServer(nothing, 0, token, tracker, Client[], ReentrantLock(), Dict{String,Any}(), readonly, Edit[])
     srv.http = HTTP.listen!("127.0.0.1", port) do stream
         handle_stream(srv, stream)
     end
@@ -387,6 +387,33 @@ _editable(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && 
     !any(s -> haskey(s, "section"), path) && !_incopy(srv, name, path) && !_isheld(srv, name, path) &&
     (_viewkind(x) !== :text || (srv.session === nothing && _showsitself(srv, name)))
 
+"""
+Whether the fields of `x`, found at `path`, can be edited, apart from what `editable_field` says of each.
+Not in a set, which finds its elements by a hash that may depend on the fields, nor if `x` is made anew
+each time it is shown, as the edit would be lost.
+"""
+_editable_fields(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && !srv.tracker.isprompt() && _hasfields(x) &&
+    !any(s -> haskey(s, "section") || haskey(s, "e"), path) && !_incopy(srv, name, path) && !_isheld(srv, name, Any[path; Dict("f" => 1)]) &&
+    _resolve(srv, something(lookup(srv.tracker, name)), path) === x
+
+"The struct and the number of the field that `path` leads to, or `nothing` if it isn't one that can be edited."
+function _edited_field(srv::ExplorerServer, name, path)
+    !isempty(path) && haskey(last(path), "f") || return nothing
+    x = _resolve(srv, something(lookup(srv.tracker, name)), path[1:end-1])
+    i = Int(last(path)["f"])::Int
+    return _editable_fields(srv, name, path[1:end-1], x) && editable_field(x, i) ? (x, i) : nothing
+end
+
+"Say in `d`, which has a page of the entries of `x`, which of them are fields that can be edited."
+function _mark_fields!(d, srv::ExplorerServer, name, path, @nospecialize(x))
+    haskey(d, "children") && _editable_fields(srv, name, path, x) || return d
+    for child in d["children"]
+        step = child["step"]
+        step !== nothing && haskey(step, "f") && editable_field(x, step["f"]) && (child["editable"] = true)
+    end
+    return d
+end
+
 "Whether `path` leads through a column that its table made for us, so that an edit would be lost."
 function _incopy(srv::ExplorerServer, name, path)
     return any(eachindex(path)) do k
@@ -412,7 +439,7 @@ function _showsitself(srv::ExplorerServer, name)
 end
 
 "The types of messages that change a value."
-const EDITS = ("set_cell", "set_value", "undo")
+const EDITS = ("set_cell", "set_field", "set_value", "undo")
 "Those that read no value, so they are answered at any time."
 const VALUELESS = ("list", "log", "refresh")
 
@@ -625,7 +652,7 @@ function _rescan(srv::ExplorerServer)
     return
 end
 
-function _record_edit(srv::ExplorerServer, e::CellEdit)
+function _record_edit(srv::ExplorerServer, e::Edit)
     @lock srv.lock begin
         push!(srv.undo, e)
         length(srv.undo) > MAX_UNDO && popfirst!(srv.undo)
@@ -649,6 +676,13 @@ function _undo!(srv::ExplorerServer, name::String, tab::String, from = nothing)
     found === nothing && throw(VariableGone(name))
     root = something(found)
     objectid(root) == e.root || throw(EditError("can't undo: `$name` was replaced after the edit"))
+    if e isa FieldEdit
+        x = _resolve(srv, root, e.path[1:end-1])
+        i = Int(last(e.path)["f"])::Int
+        v = undo_field!(x, i, e)
+        reply = _after_edit(srv, name, cellvalue(v), from)
+        return merge!(reply, Dict{String,Any}("path" => e.path, "field" => string(fieldname(typeof(x), i)), "undo" => _undo_count(srv, name, tab)))
+    end
     x = _resolve(srv, root, e.path)
     v = undo_cell!(x, e)
     reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, e.row, e.col)), v), from)
@@ -688,7 +722,8 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         d["version"] = version_of(srv.tracker, name)
         d["undo"] = _undo_count(srv, name, JSON.json(path))
         # Not if it is shown in another way than it should be.
-        d["editable"] = d["kind"] == string(_viewkind(x)) && _editable(srv, name, path, x)
+        d["editable"] = d["kind"] == string(_viewkind(x)) && (_editable(srv, name, path, x) || _edited_field(srv, name, path) !== nothing)
+        _mark_fields!(d, srv, name, path, x)
         if d["editable"] && d["kind"] == "text"
             d["edittext"] = edit_text(x)
             d["example"] = x isa SCALAR_TYPES ? "Type a value, such as 2.5, :name or missing." : "Type a value, such as $(edit_text(x))."
@@ -753,7 +788,7 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         return Dict{String,Any}("filename" => export_filename(title, x), "dir" => pwd())
     elseif type == "children"
         name, path, x = _target(srv, msg)
-        return children(x, Int(get(msg, "from", 0)))
+        return _mark_fields!(children(x, Int(get(msg, "from", 0))), srv, name, path, x)
     elseif type == "read_rows"
         # It may use up the rows, which the program may still need.
         _check_prompt(srv)
@@ -777,8 +812,26 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, row, col)), v), get(msg, "from", nothing))
         reply["undo"] = _undo_count(srv, name, tab)
         return reply
+    elseif type == "set_field"
+        # name, the path of a field of a mutable struct, the typed value, the version and the text (`old`)
+        # that the editor started with, and the path of the tab.
+        name, path, _ = _target(srv, msg)
+        _check_edit(srv, name, msg)
+        found = _edited_field(srv, name, path)
+        found === nothing && throw(EditError("this part of `$name` can't be edited"))
+        x, i = found[1], found[2]::Int
+        old = getfield(x, i)
+        edit_text(old) == get(msg, "old", nothing) || throw(EditError("this field changed since this tab loaded it. The tab now shows its new value."))
+        root = objectid(something(lookup(srv.tracker, name)))
+        _check_idle(srv)
+        v = set_field!(x, i, string(msg["value"]))
+        tab = JSON.json(get(msg, "tab", path))
+        _record_edit(srv, FieldEdit(name, tab, root, path, WeakRef(x), old, v))
+        reply = _after_edit(srv, name, cellvalue(v), get(msg, "from", nothing))
+        reply["undo"] = _undo_count(srv, name, tab)
+        return reply
     elseif type == "undo"
-        # name and the path of the tab whose last cell edit to undo.
+        # name and the path of the tab whose last edit of a cell or field to undo.
         return _undo!(srv, string(msg["name"]), JSON.json(something(get(msg, "path", nothing), Any[])), get(msg, "from", nothing))
     elseif type == "set_value"
         # Rebinds a top-level scalar variable: name, the typed value and the version.

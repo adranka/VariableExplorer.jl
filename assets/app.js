@@ -105,7 +105,7 @@ function handleMessage(msg) {
       if (msg.command && !msg.scope && endRefresh()) toast('Refreshed the variables');
       break;
     case 'edited':
-      for (const tab of tabs.values()) if (tab.editId !== msg.from) tab.markStale();
+      for (const tab of tabs.values()) if (tab.editId !== msg.from) tab.markStale(true);
       break;
   }
 }
@@ -898,7 +898,7 @@ class Tab {
     this.exportBtn = el('button', { title: 'Save to a file', onclick: () => exportValue(this.target()) }, 'Export…');
     this.summaryBtn = el('button', { title: 'Statistics and plots of a column', 'aria-expanded': 'false', hidden: '', onclick: () => this.toggleSummary() }, 'Summary');
     this.pivotBtn = el('button', { title: 'Summarize this table in a pivot table', hidden: '', onclick: () => openPivot(this.ref, this.path, this.title) }, 'Pivot');
-    this.undoBtn = el('button', { title: 'Undo the last cell edit in this tab (Ctrl+Z)', hidden: '', onclick: () => this.undo() }, 'Undo');
+    this.undoBtn = el('button', { title: 'Undo the last edit in this tab (Ctrl+Z)', hidden: '', onclick: () => this.undo() }, 'Undo');
     this.editBtn = el('button', { title: 'Change the value', hidden: '', onclick: () => this.startEdit() }, 'Edit');
     this.sizeBtn = el('button', { title: 'Show the picture at its own size, instead of fitting it to the tab', hidden: '', onclick: () => this.toggleSize() }, 'Actual size');
     this.viewBtns = [['Array', false], ['Table', true]]
@@ -999,8 +999,11 @@ class Tab {
     if (on && this.stale) this.load();
   }
 
-  markStale() {
+  // `edited` says that a value was edited, maybe inside an open entry of a tree, which the description
+  // of the tree doesn't show.
+  markStale(edited = false) {
     this.stale = true;
+    if (edited) this.redrawTree = true;
     if (this.active) this.load();
   }
 
@@ -1016,7 +1019,8 @@ class Tab {
     if (this.loading) { this.reloadAfter = true; return; }
     this.loading = true;
     this.stale = false;
-    const { asTable, section } = this;
+    const { asTable, section, redrawTree } = this;
+    this.redrawTree = false;
     try {
       if (this.pivot) await this.pivot.loadFields();
       const d = await request('describe', { ...this.ref, path: this.path, from: this.pageStart(this.path) });
@@ -1037,8 +1041,9 @@ class Tab {
       // also if the variable was something else before.
       else if (d.opentable && !this.asTable && !this.pickedView && (!this.desc || (d.plainview && !this.desc.tableview))) this.showAsTable(true);
       // Not what was asked for last, if the user switched views meanwhile.
-      else if (asTable === this.asTable) this.render(d);
+      else if (asTable === this.asTable) this.render(d, redrawTree);
     } catch (err) {
+      this.redrawTree ||= redrawTree;
       if (err.gone) this.setGone(true);
       else if (err.busy) {
         // The update after the command loads the tab again.
@@ -1067,15 +1072,16 @@ class Tab {
     }
   }
 
-  render(d) {
+  render(d, redrawTree = false) {
     // Don't throw away what the user is typing. If the value changed meanwhile, saving
     // is refused because the version is old, and the tab then reloads.
-    if (this.editing) return;
+    if (this.editing) { this.redrawTree ||= redrawTree; return; }
     const prev = this.desc;
     this.applySlice(d);
     // Nothing to redraw if only the version moved (for example after an in-place edit
     // the text view can't see), unless it is a grid, whose rows may have changed.
-    if (prev && d.kind !== 'grid' && d.kind !== 'table' && sameDescription(prev, d)) {
+    const redraw = d.kind === 'tree' && redrawTree && this.expanded.size > 0;
+    if (prev && !redraw && d.kind !== 'grid' && d.kind !== 'table' && sameDescription(prev, d)) {
       this.desc = d;
       return;
     }
@@ -1255,7 +1261,7 @@ class Tab {
     this.sizeBtn.setAttribute('aria-pressed', String(this.actualSize));
   }
 
-  // Edit a number, string, symbol or character variable. Julia rebinds it.
+  // Edit a number, string, symbol or character variable, which Julia rebinds, or a field that holds one.
   startEdit() {
     const d = this.desc;
     if (!d || !d.editable || d.kind !== 'text' || this.editing) return;
@@ -1274,7 +1280,8 @@ class Tab {
     };
     const save = async () => {
       try {
-        await request('set_value', { ...this.ref, value: input.value, version: d.version, from: this.editId });
+        if (this.path.length) await this.setField(this.path, d, input.value);
+        else await request('set_value', { ...this.ref, value: input.value, version: d.version, from: this.editId });
         toast(`Changed ${this.title}`);
         done();
       } catch (err) {
@@ -1295,6 +1302,72 @@ class Tab {
     this.content.append(bar, input);
     input.focus();
     if (!multiline) input.select();
+  }
+
+  // Set the field of a mutable struct at `path`, which `d` described when the edit started.
+  setField(path, d, value) {
+    this.redrawTree = true;   // before Julia sends an `update`, so that the tree is drawn again only once
+    return request('set_field', { ...this.ref, path, tab: this.path, value, old: d.edittext, version: d.version, from: this.editId });
+  }
+
+  // Edit a field in its entry `li` of the tree. As in a grid, leaving the editor saves too.
+  async editField(li, path, title) {
+    if (this.editing) return;
+    let d;
+    try {
+      d = await request('describe', { ...this.ref, path });
+    } catch (err) {
+      toast(err.message, true);
+      return;
+    }
+    if (this.editing || !this.tree) return;
+    // The tree may have been drawn again meanwhile.
+    if (!this.tree.contains(li)) li = [...this.tree.querySelectorAll('[role="treeitem"]')].find((n) => n.dataset.entry === li.dataset.entry);
+    if (!li) return;
+    if (!d.editable || d.kind !== 'text') { toast(`${title} can't be edited`, true); this.markStale(true); return; }
+    this.editing = true;
+    const multiline = /[\r\n]/.test(d.edittext);
+    const input = el(multiline ? 'textarea' : 'input', {
+      class: 'fieldeditor', spellcheck: 'false', 'aria-label': `New value of ${title}`,
+      title: `${multiline ? 'Ctrl+Enter' : 'Enter'} to save, Esc to cancel${d.editkind === 'string' ? '. The text is saved as typed, without quotes.' : ''}`,
+    });
+    input.value = d.edittext;
+    const start = input.value;   // an <input> or <textarea> changes some line breaks
+    const val = li.querySelector('.val');
+    let state = 'open';
+    const close = () => {
+      if (state === 'closed') return;
+      state = 'closed';
+      this.editing = false;
+      const focused = document.activeElement === input;
+      input.replaceWith(val);
+      if (focused) li.focus({ preventScroll: true });
+      this.markStale();   // also what changed while the tab waited for the edit to end
+    };
+    const save = async (leaving = false) => {
+      if (state !== 'open') return;
+      if (input.value === start) { close(); return; }
+      state = 'saving';
+      try {
+        await this.setField(path, d, input.value);
+        toast(`Changed ${title}`);
+        close();
+      } catch (err) {
+        toast(err.message, true);
+        state = 'open';
+        if (leaving || document.activeElement !== input || /changed since/.test(err.message)) close();
+      }
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); if (state === 'open') close(); }
+      else if (e.key === 'Enter' && (!multiline || e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); }
+    });
+    // Not if the window itself is left, as the focus is then still here.
+    input.addEventListener('blur', () => { if (document.activeElement !== input) save(true); });
+    for (const type of ['dblclick', 'contextmenu']) input.addEventListener(type, (e) => e.stopPropagation());
+    val.replaceWith(input);
+    input.focus();
+    input.select();
   }
 
   // The path and title of the value in a grid cell, to open it in its own tab:
@@ -1412,14 +1485,20 @@ class Tab {
     }
   }
 
-  // Undo the last cell edit made in this tab, and show the cell.
+  // Undo the last edit made in this tab, and show the cell.
   async undo() {
     let res;
+    this.redrawTree = true;   // as in `setField`
     try {
       res = await request('undo', { ...this.ref, path: this.path, from: this.editId });
     } catch (err) {
       toast(err.message, true);
       if (!err.busy) this.markStale();   // the edit was dropped, so the button may go
+      return;
+    }
+    if (res.field !== undefined) {
+      this.markStale();
+      toast(`Undid the edit of ${res.field}: back to ${res.value === '' ? 'empty text' : res.value}`);
       return;
     }
     const d = this.desc;
@@ -1905,6 +1984,7 @@ class Tab {
       ArrowLeft: () => { if (open === 'true') twisty.click(); else go(parent); },
       ' ': () => { if (open) twisty.click(); },
       Enter: () => item.querySelector('.node').dispatchEvent(new MouseEvent('dblclick')),
+      F2: () => item.editField?.(),
     };
     if (!Object.hasOwn(keys, e.key)) return;
     e.preventDefault();
@@ -1969,13 +2049,15 @@ class Tab {
     });
     const path = child.step ? [...parentPath, child.step] : null;
     const title = child.step ? childTitle(parentTitle, child) : parentTitle;
+    const editable = path && child.editable && !READONLY;
     const twisty = el('span', { class: 'twisty', 'aria-hidden': 'true' }, child.expandable ? '▸' : '');
-    const row = el('div', { id, class: 'node', title: path ? 'Double-click to open in a tab' : '' },
+    const row = el('div', { id, class: 'node', title: path ? `Double-click to open in a tab${editable ? ', F2 to edit' : ''}` : '' },
       twisty,
       el('span', { class: 'key' }, child.label), ' ',
       el('span', { class: 'val' }, el('span', { class: 't' }, type), ' ', child.preview));
     li.append(row);
     if (child.expandable && path) li.setAttribute('aria-expanded', 'false');
+    if (editable) li.editField = () => this.editField(li, path, title);
     let expanded = false, sub = null;
     const pathKey = path ? JSON.stringify(path) : null;
     const toggle = async () => {
@@ -2004,6 +2086,7 @@ class Tab {
       const t = { ref: this.ref, path, title };
       showMenu(e, [
         { label: 'Open', action: () => openTab(this.ref, path, title) },
+        ...(editable ? [{ label: 'Edit value', hint: 'F2', action: li.editField }] : []),
         { label: 'Copy', action: () => copyValue(t) },
         { label: 'Copy as Julia code', action: () => copyValue(t, 'julia') },
         { label: exportLabel(child.tabular), action: () => exportValue(t) },

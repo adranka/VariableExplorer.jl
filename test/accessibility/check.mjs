@@ -28,11 +28,18 @@ const focus = (page) => page.evaluate(() => {
   const a = document.activeElement;
   return { tag: a.tagName, role: a.getAttribute('role'), label: a.getAttribute('aria-label') || (document.getElementById(a.getAttribute('aria-labelledby'))?.querySelector('.key') || a).textContent.trim(), row: a.closest('.ag-row')?.getAttribute('row-index') };
 });
-const ready = { a_struct: '.tree', a_dict: '.tree', a_string: '.text', a_drawing: 'img' };
+const ready = { a_struct: '.tree', a_model: '.tree', a_dict: '.tree', a_string: '.text', a_drawing: 'img' };
 
 async function open(page, name) {
   await row(page, name).dblclick();
   await body(page).locator(ready[name] || '.ag-row .ag-cell').first().waitFor();
+}
+
+// The mutable struct inside `a_model`, with the focus on its first field.
+async function openSettings(page) {
+  await open(page, 'a_model');
+  await body(page).locator('.twisty').first().click();
+  await body(page).locator('[role="treeitem"] [role="treeitem"]').first().focus();
 }
 
 async function axe(page, label) {
@@ -62,6 +69,11 @@ const views = {
     await body(page).locator('.twisty').nth(1).click();
     await body(page).locator('.node').nth(2).hover();
     await body(page).locator('.node').nth(3).waitFor();
+  },
+  'tree editor': async (page) => {
+    await openSettings(page);
+    await page.keyboard.press('F2');
+    await body(page).locator('.fieldeditor').waitFor();
   },
   'selected view under the mouse': async (page) => {
     await open(page, 'a_drawing');
@@ -135,6 +147,48 @@ const keyboard = {
     assert.equal((await focus(page)).label, 'opts');
     await page.keyboard.press('Enter');
     await focused(page, { role: 'tab', label: 'a_struct.opts' });
+  },
+  'a field is edited in a tree': async (page) => {
+    await openSettings(page);
+    const editor = body(page).locator('.fieldeditor');
+    const shows = (text) => until(async () => assert.ok((await body(page).locator('[role="treeitem"] [role="treeitem"] .val').first().textContent()).endsWith(text)));
+    const edit = async (text) => { await page.keyboard.press('F2'); await editor.waitFor(); await page.keyboard.type(text); };
+    await edit('0.25');
+    await page.keyboard.press('Escape');
+    await focused(page, { role: 'treeitem', label: 'rate' });
+    await shows(' 0.5');
+    await edit('oops');
+    await page.keyboard.press('Enter');
+    await until(async () => assert.match(await page.locator('body').textContent(), /isn't a valid/));
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('0.25');
+    await page.keyboard.press('Enter');
+    await shows(' 0.25');
+    await focused(page, { role: 'treeitem', label: 'rate' });
+    await page.keyboard.press('Control+z');
+    await shows(' 0.5');
+    // Leaving the editor saves, as in a grid.
+    await edit('0.75');
+    await page.locator('#filter').focus();
+    await shows(' 0.75');
+    await button(page, 'Undo').click();
+    await shows(' 0.5');
+    // The `const` field has neither the key nor the menu item.
+    await body(page).locator('[role="treeitem"] [role="treeitem"]').nth(2).focus();
+    await page.keyboard.press('F2');
+    await page.keyboard.press('Shift+F10');
+    await page.locator('.menu').waitFor();
+    assert.equal(await page.getByRole('menuitem', { name: 'Edit value' }).count() + await editor.count(), 0);
+    await page.keyboard.press('Escape');
+    // In a tab of its own.
+    await body(page).locator('[role="treeitem"] [role="treeitem"]').nth(1).focus();
+    await page.keyboard.press('Enter');
+    await button(page, 'Edit').click();
+    await body(page).locator('textarea.editor').fill('second');
+    await button(page, 'Save').click();
+    await until(async () => assert.match(await body(page).locator('.text').textContent(), /second/));
+    await button(page, 'Undo').click();
+    await until(async () => assert.match(await body(page).locator('.text').textContent(), /first/));
   },
   'a tree has one tab stop, and a menu': async (page) => {
     await open(page, 'a_struct');
@@ -328,7 +382,7 @@ const keyboard = {
   },
   'filters and messages are announced': async (page) => {
     await page.locator('#filter').fill('a_s');
-    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 10'));
+    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 11'));
     await page.locator('#filter').fill('');
     await open(page, 'a_table');
     await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));

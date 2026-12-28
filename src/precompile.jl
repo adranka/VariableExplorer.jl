@@ -49,7 +49,7 @@ end
 
 "Ask for what the window shows of each variable in `m`, and return the replies."
 function _workload(m::Module)
-    srv = ExplorerServer(nothing, 0, "", Tracker(m; isidle = () -> true), Client[], ReentrantLock(), Dict{String,Any}(), false, CellEdit[])
+    srv = ExplorerServer(nothing, 0, "", Tracker(m; isidle = () -> true), Client[], ReentrantLock(), Dict{String,Any}(), false, Edit[])
     replies = Dict{String,Any}[]
     function ask(type, name, more...)
         reply = handle_message(srv, JSON.json(Dict{String,Any}("type" => type, "name" => name, more...)))
