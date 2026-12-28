@@ -1,7 +1,8 @@
 # A local HTTP and WebSocket server that the window talks to.
 #
-# It listens on 127.0.0.1 only, on a random port unless one is chosen, and every request must carry a random
-# token, so other web pages and other users of the machine can't read the variables.
+# It listens on 127.0.0.1 only unless another `host` is chosen, on a random port unless one is chosen, and
+# every request must carry a random token, so other web pages, other users of the machine and other
+# devices can't read the variables.
 #
 # Messages from the window are JSON objects with an `id`, a `type`, a variable `name`
 # and a `path` to a value inside it; each gets a reply with the same `id`. The server
@@ -71,28 +72,33 @@ mutable struct ExplorerServer
     saved::Union{Nothing,Tuple{String,String}}  # guarded by `lock`: id and path of a file to download
     standins::Vector{StandIns}   # guarded by `lock`
     readrows::Vector{ReadRows}   # guarded by `lock`
+    host::Sockets.IPAddr         # the address it listens on
 end
 
+const LOOPBACK = Sockets.IPv4("127.0.0.1")
+
 ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo) =
-    ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo, ReentrantLock(), nothing, 1, nothing, nothing, StandIns[], ReadRows[])
+    ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo, ReentrantLock(), nothing, 1, nothing, nothing, StandIns[], ReadRows[], LOOPBACK)
 
 const PROTOCOL_VERSION = 1
 
-function start_server(tracker::Tracker; port::Integer = 0, readonly::Bool = false)
+function start_server(tracker::Tracker; port::Integer = 0, readonly::Bool = false, host::Sockets.IPAddr = LOOPBACK)
     token = Random.randstring(Random.RandomDevice(), 32)
     srv = ExplorerServer(nothing, 0, token, tracker, Client[], ReentrantLock(), Dict{String,Any}(), readonly, Edit[])
-    srv.http = HTTP.listen!("127.0.0.1", port) do stream
+    srv.host = host
+    srv.http = HTTP.listen!(string(host), port) do stream
         handle_stream(srv, stream)
     end
     srv.port = HTTP.port(srv.http)
     return srv
 end
 
-# Throw an error if the server couldn't listen on `port`.
-function _check_port(port::Integer)
+# Throw an error if the server couldn't listen on `port` of `host`.
+function _check_port(port::Integer, host::Sockets.IPAddr = LOOPBACK)
     http = try
-        HTTP.listen!(_ -> nothing, "127.0.0.1", port)
+        HTTP.listen!(_ -> nothing, string(host), port)
     catch err
+        host == LOOPBACK || error("VariableExplorer can't listen on $host$(port == 0 ? "" : ", port $port"). The address must be one of this computer, or 0.0.0.0 for all of them, and the port free. ($(sprint(showerror, err)))")
         error("VariableExplorer can't use port $port, maybe because another program does. Choose another one, or leave out `port` to use any free one. ($(sprint(showerror, err)))")
     end
     HTTP.forceclose(http)
@@ -113,7 +119,52 @@ function stop_server(srv::ExplorerServer)
     return
 end
 
-server_url(srv::ExplorerServer) = "http://127.0.0.1:$(srv.port)/?token=$(srv.token)"
+"The IP address that `host`, a name or an address, stands for."
+_hostaddress(host::Sockets.IPAddr) = host
+function _hostaddress(host::AbstractString)
+    host == "localhost" && return LOOPBACK      # it can also stand for ::1
+    ip = _parse_ip(host)
+    ip === nothing || return ip
+    return try
+        Sockets.getaddrinfo(String(host))
+    catch
+        throw(ArgumentError("`host` must be an address of this computer, such as \"127.0.0.1\", or \"0.0.0.0\" for all of them, not $(repr(host))"))
+    end
+end
+
+function _parse_ip(s::AbstractString)
+    return try
+        parse(Sockets.IPAddr, s)
+    catch
+        nothing
+    end
+end
+
+_isloopback(ip::Sockets.IPv4) = ip.host >> 24 == 127
+_isloopback(ip::Sockets.IPv6) = ip == Sockets.IPv6(1)
+"Whether `ip` stands for all addresses of this computer."
+_isany(ip::Sockets.IPAddr) = iszero(ip.host)
+
+"The address of the page on this computer."
+function server_url(srv::ExplorerServer)
+    ip = !_isany(srv.host) ? srv.host : srv.host isa Sockets.IPv4 ? LOOPBACK : Sockets.IPv6(1)
+    return _url(srv, ip)
+end
+
+"The address of the page on other devices too, if they can reach it."
+function shared_url(srv::ExplorerServer)
+    _isany(srv.host) || return server_url(srv)
+    ips = try
+        filter(ip -> !_isloopback(ip) && !Sockets.islinklocaladdr(ip), Sockets.getipaddrs(typeof(srv.host)))
+    catch
+        Sockets.IPAddr[]
+    end
+    return isempty(ips) ? server_url(srv) : _url(srv, first(ips))
+end
+
+_url(srv::ExplorerServer, ip) = "http://$(_urlhost(ip)):$(srv.port)/?token=$(srv.token)"
+_urlhost(ip::Sockets.IPv4) = string(ip)
+_urlhost(ip::Sockets.IPv6) = "[$ip]"
 
 hasclients(srv::ExplorerServer) = @lock srv.lock !isempty(srv.clients)
 
@@ -146,8 +197,19 @@ function _token_ok(srv::ExplorerServer, given)
     return acc == 0x00
 end
 
-_allowed_hosts(srv) = ("127.0.0.1:$(srv.port)", "localhost:$(srv.port)")
-_allowed_origins(srv) = ("http://127.0.0.1:$(srv.port)", "http://localhost:$(srv.port)")
+"""
+Whether a request may be for `given`, its `Host`. A page that uses DNS rebinding sends the name of its own
+site. So if other devices can connect, any IP address is fine, and only names of this computer are.
+"""
+function _host_ok(srv::ExplorerServer, given::AbstractString)
+    suffix = ":$(srv.port)"
+    # A browser leaves out the usual port.
+    name = endswith(given, suffix) ? chopsuffix(given, suffix) : srv.port == 80 ? given : return false
+    name in ("127.0.0.1", "localhost", _urlhost(srv.host)) && return true
+    _isloopback(srv.host) && return false
+    lowercase(name) in (lowercase(gethostname()), lowercase(gethostname()) * ".local") && return true
+    return _parse_ip(startswith(name, '[') && endswith(name, ']') ? name[2:end-1] : name) !== nothing
+end
 
 function _respond(stream, status::Integer, body; contenttype = "text/plain; charset=utf-8")
     HTTP.setstatus(stream, status)
@@ -162,7 +224,8 @@ end
 function handle_stream(srv::ExplorerServer, stream)
     req = stream.message
     # Refusing other Host names stops DNS-rebinding pages from reaching the server.
-    if !(HTTP.header(req, "Host", "") in _allowed_hosts(srv))
+    host = HTTP.header(req, "Host", "")
+    if !_host_ok(srv, host)
         return _respond(stream, 403, "Forbidden")
     end
     uri = HTTP.URI(req.target)
@@ -171,7 +234,7 @@ function handle_stream(srv::ExplorerServer, stream)
     if path == "/ws"
         HTTP.WebSockets.isupgrade(req) || return _respond(stream, 400, "Expected a WebSocket")
         _token_ok(srv, get(query, "token", nothing)) || return _respond(stream, 403, "Forbidden")
-        HTTP.WebSockets.upgrade(stream; check_origin = (r, origin) -> origin in _allowed_origins(srv)) do ws
+        HTTP.WebSockets.upgrade(stream; check_origin = (r, origin) -> origin == "http://$host") do ws
             session(srv, ws)
         end
     elseif path == "/" || path == "/index.html"

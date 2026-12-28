@@ -39,6 +39,7 @@ Optionally you can pass in any module as the first argument. By default `Main` i
 
 There's also a few keyword arguments you can pass into `variable_explorer`:
 - `browser = false` - If set to `true` it will open a browser instead of an Electron app.
+- `host = "127.0.0.1"` - The address to listen on. By default only your own computer can connect. See [Using another device](https://adranka.github.io/VariableExplorer.jl/dev/#Using-another-device) to change that.
 - `port = 0` - Defaults to a free port the system picks or on `port` if given. Errors if another program is using that port.
 - `readonly = false` - If set to `true` the variables will not be editable in the variable explorer.
 - `poll_interval = 0.5` - How often in seconds the explorer checks for variable changes that didn't come from the REPL.

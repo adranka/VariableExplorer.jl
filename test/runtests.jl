@@ -3410,6 +3410,45 @@ end
     @test_throws ArgumentError variable_explorer(m; port = 65536)
 end
 
+@testset "listening for other devices" begin
+    m = Module(:HostTest)
+    status(srv, host) = HTTP.get(VE.server_url(srv); headers = ["Host" => host], status_exception = false).status
+    @test VE._hostaddress("localhost") == VE._hostaddress("127.0.0.1") == VE.LOOPBACK
+    @test_throws ArgumentError VE._hostaddress("not a host")
+    @test_throws "can't listen on 192.0.2.1" VE._check_port(0, VE._hostaddress("192.0.2.1"))      # an address of no computer
+
+    srv = VE.start_server(VE.Tracker(m))
+    try
+        @test VE.shared_url(srv) == VE.server_url(srv)
+        @test status(srv, "localhost:$(srv.port)") == 200
+        @test status(srv, "192.168.1.5:$(srv.port)") == status(srv, "$(gethostname()):$(srv.port)") == 403
+    finally
+        VE.stop_server(srv)
+    end
+
+    srv = VE.start_server(VE.Tracker(m); host = VE._hostaddress("0.0.0.0"))
+    try
+        @test startswith(VE.server_url(srv), "http://127.0.0.1:") && HTTP.get(VE.server_url(srv)).status == 200
+        shared = VE.shared_url(srv)
+        @test !occursin("0.0.0.0", shared) && HTTP.get(shared).status == 200
+        for host in ("192.168.1.5", "[fe80::1]", gethostname(), "localhost")
+            @test status(srv, "$host:$(srv.port)") == 200
+        end
+        for host in ("evil.example:$(srv.port)", "192.168.1.5", "192.168.1.5:1")
+            @test status(srv, host) == 403
+        end
+        @test !VE._host_ok(srv, "") && !VE._host_ok(srv, ":$(srv.port)")
+        base = first(split(shared, "/?"))
+        @test HTTP.get("$base/?token=wrong"; status_exception = false).status == 403
+        ws = "$(replace(base, "http" => "ws"))/ws?token=$(srv.token)"
+        @test HTTP.WebSockets.open(s -> JSON.parse(HTTP.WebSockets.receive(s))["type"], ws; headers = ["Origin" => base]) == "hello"
+        @test_throws Exception HTTP.WebSockets.open(s -> nothing, ws; headers = ["Origin" => "http://192.0.2.1:$(srv.port)"])
+    finally
+        VE.stop_server(srv)
+    end
+    @test VE._url(srv, Sockets.IPv6(1)) == "http://[::1]:$(srv.port)/?token=$(srv.token)"
+end
+
 @testset "REPL hook" begin
     m = Module(:HookTest)
     t = VE.Tracker(m)

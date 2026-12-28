@@ -50,6 +50,7 @@ Optionally you can pass in any module as the first argument. By default `Main` i
 
 There's also a few keyword arguments you can pass into `variable_explorer`:
 - `browser = false` - If set to `true` it will open a browser instead of an Electron app.
+- `host = "127.0.0.1"` - The address to listen on. By default only your own computer can connect. See [Using another device](@ref "Using another device") to change that.
 - `port = 0` - Defaults to a free port the system picks or on `port` if given. Errors if another program is using that port.
 - `readonly = false` - If set to `true` the variables will not be editable in the variable explorer.
 - `poll_interval = 0.5` - How often in seconds the explorer checks for variable changes that didn't come from the REPL.
@@ -63,6 +64,22 @@ You can programmatically close the variable explorer by calling `close_variable_
 
 If running in the browser, you can call `VariableExplorer.explorer_url()` to get the URL of
 the explorer.
+
+### Using another device
+
+To see your variables on another device in the same network, like a tablet, listen on all addresses of your
+computer:
+
+```julia
+variable_explorer(host = "0.0.0.0", port = 8080, readonly = true)
+VariableExplorer.explorer_url()    # open this on the other device
+```
+
+- Anyone who has the URL can see your variables. Without `readonly = true` they can also change them and load files into your session, which can run code.
+- The connection isn't encrypted, so only do this on a network you trust. On any other, leave `host` as it is and use an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 yourcomputer`), then open the URL on the other device.
+- The URL changes each time the explorer starts, as it has a new access token.
+- If the page doesn't load, your firewall may be blocking the port. If your computer is on several networks, the URL may have the address of the wrong one.
+- Images can't be copied to the clipboard on the other device, but they can be exported.
 
 ### Viewing and Editing Variables
 
@@ -222,4 +239,4 @@ One should be able to run the variable explorer when debugging - either through 
 - A `BigInt` or `BigFloat` with more than 100,000 digits is shown as its length, such as `<BigInt, about 9.5 million digits>` (10,000 in the list, in cells and inside other values). Copying it still gives all of them.
 - For very large data, summaries of more than 10 million rows are estimated, and more than 5 million cells can't be copied (export them instead).
 - For arrays stored on disk, anything that needs to read more than 256 MiB at once (e.g. sorting) is refused.
-- `VariableExplorer.explorer_url()` has an access token in it, so don't share it.
+- `VariableExplorer.explorer_url()` has an access token in it, so only share it with someone who may see your variables.

@@ -2358,6 +2358,7 @@ async function copyValue(t, mode = 'copy') {
   try {
     const res = await fetch(dataUrl(t, mode));
     if (res.ok && res.headers.get('Content-Type') === 'image/png') {
+      if (!navigator.clipboard) throw new Error('The browser only copies images on the computer that Julia runs on. Export it instead.');
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': await res.blob() })]);
       toast(`Copied ${t.title} as an image`);
       return;

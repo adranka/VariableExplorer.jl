@@ -85,10 +85,11 @@ Some tables, such as database cursors, can be read only once. Nothing reads thei
 ### Security
 
 The server gives access to all your variables, so:
-- It only listens on `127.0.0.1`, meaning other computers can't connect to it.
+- It only listens on `127.0.0.1` unless `host` says otherwise, meaning other computers can't connect to it.
 - Every request for data needs a random token, which is new each time the explorer starts. This keeps
   out other users of the same computer.
-- It checks the `Host` and `Origin` of requests, so other web pages in your browser can't use it.
+- It checks the `Host` and `Origin` of requests, so other web pages in your browser can't use it. With another
+  `host`, that can be any IP address or the name of the computer, but not the name of a web site.
 - Whatever you type in a cell is read as a plain value, and never run as code.
 
 ## The window
