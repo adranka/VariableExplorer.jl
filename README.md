@@ -109,6 +109,7 @@ way you'd like, see [Custom views for custom types](https://adranka.github.io/Va
 ## More documentation
 
 - [Full documentation](https://adranka.github.io/VariableExplorer.jl/dev/)
+- [Changelog](CHANGELOG.md)
 - [Custom views for custom types](https://adranka.github.io/VariableExplorer.jl/dev/extending/)
 - [Dependence on Julia and other package internals](https://adranka.github.io/VariableExplorer.jl/dev/internals/)
 - [VariableExplorer internal design](https://adranka.github.io/VariableExplorer.jl/dev/design/)
