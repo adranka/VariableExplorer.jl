@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- The window opens with the size it had when it was last closed ([#42]).
+
+### Fixed
+
+- Arrays whose elements can't be set, such as a `LogRange`, `codeunits(s)` or a view of a range, are no longer offered for editing.
+- Fields of Julia's own objects, such as locks, channels and IO buffers, can no longer be edited, as that could block or crash Julia. A `Ref` or `Threads.Atomic` still can.
+
 ## [1.1.0] - 2026-12-28
 
 ### Added
@@ -14,7 +25,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `variable_explorer(host = "0.0.0.0")` lets you use the explorer from another device. By default, still only your own computer can connect ([#40]).
 - `refresh_explorer()` and a refresh button read all variables again, for when a background task changed what is inside one ([#40]).
 - Variables can be opened, but not edited, while a program shows a menu or waits for input in the REPL ([#40]).
-- The window opens with the size it had when it was last closed ([#42]).
 
 ### Changed
 
@@ -29,6 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Initial release.
 
+[Unreleased]: https://github.com/adranka/VariableExplorer.jl/compare/v1.1.0...HEAD
 [1.1.0]: https://github.com/adranka/VariableExplorer.jl/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/adranka/VariableExplorer.jl/releases/tag/v1.0.0
 [#38]: https://github.com/adranka/VariableExplorer.jl/issues/38

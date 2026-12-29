@@ -24,7 +24,7 @@ the user edit it.
 """
 function editable(mod::Module, name::AbstractString, path, @nospecialize(x))
     kind = _viewkind(x)
-    kind === :grid && return !((x isa FinitePart ? x.array : x) isa AbstractRange) && (!isremote(x) || canstore(x))
+    kind === :grid && return isremote(x) ? canstore(x) : _hassetindex(x isa FinitePart ? x.array : x)
     kind === :table && return _columnar(x)
     if kind === :text
         return isempty(path) && _typeable(x) && !isconst(mod, Symbol(name))
@@ -32,11 +32,40 @@ function editable(mod::Module, name::AbstractString, path, @nospecialize(x))
     return false
 end
 
+"""
+Whether elements of `x` can be set: its type has a `setindex!` method, and so does that of the array it
+wraps. Without one, as for a range, the method for any `AbstractArray` is found, which only throws.
+"""
+function _hassetindex(x::AbstractArray)
+    T = typeof(x)
+    fallback = which(setindex!, Tuple{AbstractArray,Any,Vararg{Any}})
+    own = any((ntuple(_ -> Int, ndims(x)), (Int,))) do I
+        try
+            which(setindex!, Tuple{T,eltype(T),I...}) !== fallback
+        catch
+            true        # ambiguous, so there are others
+        end
+    end
+    own || return false
+    p = parent(x)
+    return !(p isa AbstractArray) || typeof(p) === T || _hassetindex(p)
+end
+
 "Whether `x` is a single value that can be typed, and that the window shows in full."
 _typeable(@nospecialize(x)) = (x isa SCALAR_TYPES || _istextual(x)) && !_lossytext(x) && !_cuttext(x) && !_toolong(x, MAX_TEXT_DIGITS)
 
-"Whether `x` is a mutable struct that is shown as its fields. Those of Julia's own objects, such as a `Task`, are left alone."
-_hasfields(@nospecialize(x)) = ismutable(x) && !(x isa Union{AbstractDict,AbstractSet}) && parentmodule(typeof(x)) !== Core && _viewkind(x) === :tree
+"""
+Whether `x` is a mutable struct that is shown as its fields. Those of Julia's own objects are left alone,
+except for a `Ref` or `Atomic`: a changed field of a lock or an `IOBuffer` can block or crash Julia.
+"""
+_hasfields(@nospecialize(x)) = ismutable(x) && !(x isa Union{AbstractDict,AbstractSet}) &&
+    (x isa Union{Ref,Threads.Atomic} || !_isjulias(typeof(x))) && _viewkind(x) === :tree
+
+"Whether the type `T` is defined by Julia itself or its standard library."
+function _isjulias(T::Type)
+    m = Base.moduleroot(parentmodule(T))
+    return m === Core || m === Base || isdir(joinpath(Sys.STDLIB, String(nameof(m))))
+end
 
 "Whether field `i` of the mutable struct `x` holds a value that can be typed, and `x.field = …` is what sets it."
 function editable_field(@nospecialize(x), i::Integer)
