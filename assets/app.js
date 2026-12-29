@@ -1339,6 +1339,7 @@ class Tab {
   startEdit() {
     const d = this.desc;
     if (!d || !d.editable || d.kind !== 'text' || this.editing) return;
+    if (d.choices) { this.pickValue(this.editBtn, d, this.path, this.title); return; }
     this.editing = true;
     this.setTemporary(false);
     this.editBtn.hidden = true;
@@ -1379,6 +1380,28 @@ class Tab {
     if (!multiline) input.select();
   }
 
+  // Pick the value of an enum, which `d` describes, from a menu below `anchor`.
+  pickValue(anchor, d, path, title) {
+    this.setTemporary(false);
+    const pick = async (value) => {
+      if (value === d.edittext) return;
+      try {
+        if (path.length) await this.setField(path, d, value);
+        else await request('set_value', { ...this.ref, value, version: d.version, from: this.editId });
+        toast(`Changed ${title}`);
+      } catch (err) {
+        toast(err.message, true);
+      }
+      this.edited = true;
+      this.markStale();
+    };
+    const r = anchor.getBoundingClientRect();
+    showMenu({ clientX: r.left, clientY: r.bottom, preventDefault() {} }, d.choices.map((value) => {
+      const current = value === d.edittext;
+      return { label: `${current ? '✓ ' : ''}${value}`, focus: current, action: () => pick(value) };
+    }));
+  }
+
   // Set the field of a mutable struct at `path`, which `d` described when the edit started.
   setField(path, d, value) {
     this.redrawTree = true;   // before Julia sends an `update`, so that the tree is drawn again only once
@@ -1400,6 +1423,7 @@ class Tab {
     if (!this.tree.contains(li)) li = [...this.tree.querySelectorAll('[role="treeitem"]')].find((n) => n.dataset.entry === li.dataset.entry);
     if (!li) return;
     if (!d.editable || d.kind !== 'text') { toast(`${title} can't be edited`, true); this.markStale(true); return; }
+    if (d.choices) { this.pickValue(li.querySelector('.val'), d, path, title); return; }
     this.editing = true;
     this.setTemporary(false);
     const multiline = /[\r\n]/.test(d.edittext);
@@ -2706,7 +2730,7 @@ function showWork() {
 }
 
 // A small right-click menu. AG Grid's own context menu is in its paid edition. An item with `stay`
-// leaves it open.
+// leaves it open, and one with `focus` has the focus at first instead of the first one.
 let menuEl = null;
 
 function closeMenu() {
@@ -2736,6 +2760,11 @@ function showMenu(ev, items) {
     if (e.key === 'ArrowDown') { e.preventDefault(); buttons[(i + 1) % buttons.length].focus(); }
     if (e.key === 'ArrowUp') { e.preventDefault(); buttons[(i - 1 + buttons.length) % buttons.length].focus(); }
     if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); buttons[e.key === 'Home' ? 0 : buttons.length - 1].focus(); }
+    // A letter goes to the next item that starts with it.
+    if (e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const starts = (b) => b.textContent.replace('✓ ', '').toLowerCase().startsWith(e.key.toLowerCase());
+      [...buttons.slice(i + 1), ...buttons.slice(0, i + 1)].find(starts)?.focus();
+    }
     if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); closeMenu(); if (returnFocus) returnFocus.focus(); }
   });
   // Where the key that opened the menu sends its own event too, once the menu has the focus.
@@ -2744,7 +2773,7 @@ function showMenu(ev, items) {
   const r = menuEl.getBoundingClientRect();
   menuEl.style.left = `${Math.max(0, Math.min(ev.clientX, innerWidth - r.width - 4))}px`;
   menuEl.style.top = `${Math.max(0, Math.min(ev.clientY, innerHeight - r.height - 4))}px`;
-  menuEl.querySelector('button').focus();
+  menuEl.querySelectorAll('button')[Math.max(0, items.findIndex((it) => it.focus))].focus();
 }
 
 // Shift+F10 and the menu key open the menu of what has the focus. Not all systems do this themselves,

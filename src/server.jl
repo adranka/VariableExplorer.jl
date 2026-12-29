@@ -785,12 +785,15 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         d["version"] = version_of(srv.tracker, name)
         d["undo"] = _undo_count(srv, name, JSON.json(path))
         # Not if it is shown in another way than it should be.
-        d["editable"] = d["kind"] == string(_viewkind(x)) && (_editable(srv, name, path, x) || _edited_field(srv, name, path) !== nothing)
+        field = _edited_field(srv, name, path)
+        d["editable"] = d["kind"] == string(_viewkind(x)) && (_editable(srv, name, path, x) || field !== nothing)
         _mark_fields!(d, srv, name, path, x)
         if d["editable"] && d["kind"] == "text"
             d["edittext"] = edit_text(x)
             d["example"] = x isa SCALAR_TYPES ? "Type a value, such as 2.5, :name or missing." : "Type a value, such as $(edit_text(x))."
             d["editkind"] = x isa AbstractString ? "string" : "line"
+            texts = _valuechoices(field === nothing ? typeof(x) : fieldtype(typeof(field[1]), field[2]), x)
+            texts === nothing || (d["choices"] = texts)
         end
         return d
     elseif type == "slice"

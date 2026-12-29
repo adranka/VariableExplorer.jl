@@ -208,6 +208,9 @@ keyed_dimensional = DimArray(rand(5, 4, 6), (X(10:10:50), Y([:a, :b, :c, :d]), T
 
 sparse_random = sprand(1_000, 1_000, 0.002)              # opens with its stored values
 sparse_tridiagonal = spdiagm(-1 => fill(-1.0, 29), 0 => fill(2.0, 30), 1 => fill(-1.0, 29))
+@enum Priority low_priority normal_priority high_priority
+enums = rand([low_priority, normal_priority, high_priority], 100)      # double click a cell to pick another
+enum_value = normal_priority
 categories = categorical(rand(["low", "mid", "high"], 100); levels = ["low", "mid", "high"], ordered = true)
 units_speeds = round.(30 .* rand(100); digits = 2) .* u"m/s"
 offset_vector = OffsetArray([i^2 for i in -5:5], -5:5)        # indices -5 to 5

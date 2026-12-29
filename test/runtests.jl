@@ -2015,6 +2015,60 @@ end
     @test ask("slice", "t", "path" => [Dict("p" => layout)])["rows"][1:2] == [["low", 4], ["mid", 1]]
 end
 
+@testset "enums" begin
+    m = Module(:EnumTest)
+    Core.eval(m, quote
+        @enum Color red = 5 green = 1 blue
+        mutable struct Pen
+            color::Color
+            maybe::Union{Nothing,Missing,Color}
+            any::Any
+        end
+        c = red
+        v = [red, green]
+        o = Union{Missing,Nothing,Color}[red, missing, nothing]
+        a = Any[red, 1]
+        t = (c = [red, blue], n = [1, 2])
+        p = Pen(red, nothing, blue)
+        const K = red
+    end)
+    srv, ask, edit = asker(m)
+    text(x) = VE._celltext(x)
+    all = text.([m.green, m.blue, m.red])                 # as they are sorted
+    @test ask("describe", "v")["choices"] == all == ask("describe", "t")["columns"][1]["choices"]
+    @test ask("describe", "o")["choices"] == [all; "missing"; "nothing"]
+    @test !haskey(ask("describe", "a"), "choices")
+    @test edit("v", 1, 0, text(m.red), text(m.blue))["value"] == text(m.blue) && m.v == [m.blue, m.green]
+    @test ask("undo", "v")["value"] == text(m.red) && m.v[1] === m.red
+    @test_throws "isn't one of the values" edit("v", 1, 0, text(m.red), "2")
+    edit("t", 2, 0, text(m.blue), "green")                # the bare name is fine too
+    @test m.t.c == [m.red, m.green]
+    edit("o", 1, 0, text(m.red), "nothing"); edit("o", 2, 0, "missing", text(m.red)); edit("o", 3, 0, "nothing", "missing")
+    @test isequal(m.o, [nothing, m.red, missing])
+    # A cell of an array of anything keeps its type, and doesn't turn into a string.
+    edit("a", 1, 0, text(m.red), "blue")
+    @test m.a == [m.blue, 1]
+    @test_throws "isn't one of the values" edit("a", 1, 0, text(m.blue), "other")
+
+    d = ask("describe", "c")
+    @test d["editable"] && d["choices"] == all && d["edittext"] == text(m.red)
+    ask("set_value", "c", "value" => text(m.green), "version" => d["version"])
+    @test Base.invokelatest(getglobal, m, :c) === m.green
+    @test !ask("describe", "K")["editable"] && !haskey(ask("describe", "K"), "choices")
+
+    field(i) = ask("describe", "p", "path" => [Dict("f" => i)])
+    set(i, value) = (d = field(i); ask("set_field", "p", "path" => [Dict("f" => i)], "value" => value, "old" => d["edittext"], "version" => d["version"]))
+    @test field(1)["choices"] == all == field(3)["choices"] && field(2)["choices"] == [all; "missing"; "nothing"]
+    set(1, text(m.blue)); set(2, text(m.green)); set(3, text(m.red))
+    @test (m.p.color, m.p.maybe, m.p.any) === (m.blue, m.green, m.red)
+    set(2, "missing")
+    @test m.p.maybe === missing
+    @test_throws "isn't one of the values" set(1, "nothing")
+
+    # A number that isn't one of the values can be replaced.
+    @test VE._typeable(Core.bitcast(m.Color, Int32(9))) && VE.column_summary(m.v)["levels"] == all
+end
+
 @testset "numbers with units" begin
     q = [1.5, 2.5, 4.0]u"m"
     gaps = [2u"km/s", missing]

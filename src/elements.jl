@@ -13,9 +13,33 @@ plainvalue(@nospecialize(v)) = v
     choices(a::AbstractArray) -> Union{Nothing,AbstractVector}
 
 The values that the elements of `a` can have, in order, or `nothing` if there is no such list.
-A cell is then edited by picking one of them.
+A cell is then edited by picking one of them. By default, these are the values of an `Enum`.
 """
-choices(a::AbstractArray) = (p = parent(a); p === a ? nothing : _choices(p))
+function choices(a::AbstractArray)
+    values = _enumvalues(_plaintype(eltype(a)))
+    values === nothing || return values
+    p = parent(a)
+    return p === a ? nothing : _choices(p)
+end
+
+"The values of the `Enum` type `T`, in the order they are sorted in, or `nothing` if it isn't one."
+_enumvalues(T::Type) = isconcretetype(T) && T <: Enum ? sort!(collect(T, instances(T))) : nothing
+
+"The texts of `values` to pick from where values of type `T` go, or `nothing` if there are none or too many."
+function _choicetexts(values, T::Type)
+    (values === nothing || length(values) > MAX_CHOICES) && return nothing
+    texts = String[_celltext(v) for v in values]
+    Missing <: T && push!(texts, "missing")
+    Nothing <: T && push!(texts, "nothing")
+    return texts
+end
+
+"The texts to pick from for a variable or field of type `T` that now holds `v`, or `nothing` if its value is typed."
+function _valuechoices(T::Type, @nospecialize(v))
+    values = _enumvalues(_plaintype(T))
+    values === nothing || return _choicetexts(values, T)
+    return _choicetexts(_enumvalues(typeof(v)), typeof(v))      # of a field that can hold several types
+end
 
 """
     columnunit(::Type{T}) -> Union{Nothing,NamedTuple}
@@ -75,11 +99,8 @@ function element_info(a::AbstractArray)
         "float" => isfloatcolumn(T),
     )
     u === nothing || (d["unit"] = u.label)
-    c = _choices(a)
-    if c !== nothing && length(c) <= MAX_CHOICES
-        d["choices"] = String[_celltext(v) for v in c]
-        Missing <: eltype(a) && push!(d["choices"], "missing")
-    end
+    texts = _choicetexts(_choices(a), eltype(a))
+    texts === nothing || (d["choices"] = texts)
     return d
 end
 

@@ -52,7 +52,7 @@ function _hassetindex(x::AbstractArray)
 end
 
 "Whether `x` is a single value that can be typed, and that the window shows in full."
-_typeable(@nospecialize(x)) = (x isa SCALAR_TYPES || _istextual(x)) && !_lossytext(x) && !_cuttext(x) && !_toolong(x, MAX_TEXT_DIGITS)
+_typeable(@nospecialize(x)) = (x isa Union{SCALAR_TYPES,Enum} || _istextual(x)) && !_lossytext(x) && !_cuttext(x) && !_toolong(x, MAX_TEXT_DIGITS)
 
 """
 Whether `x` is a mutable struct that is shown as its fields. Those of Julia's own objects are left alone,
@@ -98,7 +98,7 @@ _cuttext(@nospecialize(x)) = x isa AbstractString && _iscut(x)
 
 "The text an editor starts with for a scalar variable: without its unit, if it has one."
 edit_text(@nospecialize(x)) = (u = _columnunit(typeof(x))) !== nothing ? repr(u.strip(x)) :
-    x isa AbstractString ? String(x) : x isa SCALAR_TYPES ? repr(x) : string(x)
+    x isa AbstractString ? String(x) : x isa SCALAR_TYPES ? repr(x) : x isa Enum ? _celltext(x) : string(x)
 
 # ---------------------------------------------------------------------------
 # Parsing what was typed
@@ -108,7 +108,7 @@ edit_text(@nospecialize(x)) = (u = _columnunit(typeof(x))) !== nothing ? repr(u.
 
 Turn the text `s` into a value that can be stored where values of type `T` go. Text for
 a string column is taken as typed, without quotes; types with a `tryparse` method, such as
-`Date`, are read with it; anything else is parsed as a literal. Throws an `EditError` when `s` isn't a value of type `T`.
+`Date`, are read with it; that of an `Enum` is the name of a value; anything else is parsed as a literal. Throws an `EditError` when `s` isn't a value of type `T`.
 """
 function parse_value(::Type{T}, s::AbstractString) where {T}
     t = strip(s)
@@ -121,6 +121,8 @@ function parse_value(::Type{T}, s::AbstractString) where {T}
         return _convert(T, first(s), t)
     elseif S <: Symbol
         return Symbol(startswith(t, ':') ? t[nextind(t, 1):end] : t)
+    elseif isconcretetype(S) && S <: Enum
+        return _pick(_enumvalues(S), s, T)
     elseif isconcretetype(S) && _hastryparse(S)
         v = try
             tryparse(S, t)
@@ -215,10 +217,11 @@ end
 function _pick(values, text, T)
     t = strip(text)
     for v in values
-        _celltext(v) in (text, t) && return v
+        (_celltext(v) in (text, t) || v isa Enum && string(v) == t) && return v
     end
     t == "missing" && Missing <: T && return missing
-    throw(EditError("`$t` isn't one of the values that this column can have"))
+    t == "nothing" && Nothing <: T && return nothing
+    throw(EditError("`$t` isn't one of the values that this can have"))
 end
 
 # The unit may be typed too.
@@ -228,14 +231,14 @@ function _parse_with_unit(u, T, text)
 end
 
 # The type to read a new value as. A cell of a column that can hold any value keeps its type
-# if that has a `tryparse` method: a `Date` must not turn into a string.
+# if that is an `Enum` or has a `tryparse` method: a `Date` must not turn into a string.
 function _edittype(a, idx)
     T = eltype(a)
     isconcretetype(_plaintype(T)) && return T
     cell = readcell(a, idx...)
     cell === nothing && return T
     v = something(cell)
-    v isa SCALAR_TYPES || !_hastryparse(typeof(v)) ? T : Union{typeof(v),typeintersect(T, Union{Missing,Nothing})}
+    v isa SCALAR_TYPES || !(v isa Enum || _hastryparse(typeof(v))) ? T : Union{typeof(v),typeintersect(T, Union{Missing,Nothing})}
 end
 
 """

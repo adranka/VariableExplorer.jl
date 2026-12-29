@@ -25,10 +25,12 @@ Core.eval(m, quote
         inner::Inner
         opts::Dict{Symbol,Any}
     end
+    @enum Color red green blue
     mutable struct Settings
         rate::Float64
         name::String
         const id::Int
+        color::Color
     end
     struct Model
         settings::Settings
@@ -40,7 +42,9 @@ Core.eval(m, quote
     a_drawing = Drawing(100)
     "The struct of this run."
     a_struct = Outer("run", Inner(3, ["x", "y"]), Dict{Symbol,Any}(:lr => 0.1, :layers => [1, 2, 3]))
-    a_model = Model(Settings(0.5, "first", 7))
+    a_model = Model(Settings(0.5, "first", 7, green))
+    an_enum = green
+    enums = [red, green, blue]
     a_dict = Dict("k$i" => i for i in 1:1200)
     a_vector = collect(1.0:10_000.0)
     a_matrix = [sin(i * j) for i in 1:30, j in 1:5]

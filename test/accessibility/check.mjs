@@ -153,6 +153,44 @@ const keyboard = {
     await page.keyboard.press('Enter');
     await focused(page, { role: 'tab', label: 'a_struct.opts' });
   },
+  'an enum is picked from a list': async (page) => {
+    const item = (name) => page.locator('.menu').getByRole('menuitem', { name });
+    const changed = (text) => until(async () => assert.match(await body(page).textContent(), text));
+    // A field, with the keyboard.
+    await openSettings(page);
+    await body(page).locator('[role="treeitem"] [role="treeitem"]').nth(3).focus();
+    await page.keyboard.press('F2');
+    await until(async () => assert.match((await focus(page)).label, /✓ .*green/));   // the value it has
+    await axe(page, 'list of values');
+    await page.keyboard.press('Escape');
+    await focused(page, { role: 'treeitem', label: 'color' });
+    await page.keyboard.press('F2');
+    await item(/blue/).waitFor();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await changed(/blue/);
+    await focused(page, { role: 'treeitem', label: 'color' });
+    await page.keyboard.press('Control+z');
+    await changed(/green/);
+    // A variable.
+    await row(page, 'an_enum').dblclick();
+    await button(page, 'Edit').click();
+    await item(/red/).click();
+    await until(async () => assert.match(await body(page).locator('pre').first().textContent(), /red/));
+    await focused(page, { label: 'Edit' });
+    await button(page, 'Edit').click();
+    await item(/green/).click();
+    await until(async () => assert.match(await body(page).locator('pre').first().textContent(), /green/));
+    // A cell.
+    await open(page, 'enums');
+    const cell = body(page).locator('.ag-cell[col-id="c0"]').first();
+    await cell.dblclick();
+    await cell.locator('.ag-cell-editor').click();
+    await page.locator('.ag-select-list .ag-list-item').filter({ hasText: 'blue' }).click();
+    await until(async () => assert.match(await cell.textContent(), /blue/));
+    await button(page, 'Undo').click();
+    await until(async () => assert.match(await cell.textContent(), /red/));
+  },
   'a field is edited in a tree': async (page) => {
     await openSettings(page);
     const editor = body(page).locator('.fieldeditor');
