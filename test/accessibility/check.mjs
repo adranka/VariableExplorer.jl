@@ -184,6 +184,7 @@ const keyboard = {
     // A cell.
     await open(page, 'enums');
     const cell = body(page).locator('.ag-cell[col-id="c0"]').first();
+    await until(async () => assert.match(await cell.textContent(), /red/));   // it can't be edited before
     await cell.dblclick();
     await cell.locator('.ag-cell-editor').click();
     await page.locator('.ag-select-list .ag-list-item').filter({ hasText: 'blue' }).click();
