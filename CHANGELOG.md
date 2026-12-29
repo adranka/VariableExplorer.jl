@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Ctrl++, Ctrl+- and Ctrl+0 zoom the window on Linux and Windows, as in a browser. While zoomed, the level is shown next to the refresh button, and clicking it goes back to 100%. The zoom is remembered.
 - Values of an `Enum` can be edited by picking one from a list: in arrays and tables, in fields of mutable structs, and as a variable.
 - The Type column shows which variables are `const`, or have a declared type such as `x::Int`.
+- A `Channel` is shown as the items waiting in it, with its state, capacity and the tasks waiting for it, instead of as its internal fields. The list notices when a task puts in or takes out an item.
 - Functions that hold data are listed: closures with the variables they captured, and structs that are a `Function`, such as `Base.Fix2(+, 2)`. They open as a tree. Closures can't be saved to a JLD2 file, as they can't be called after loading it.
 
 ### Changed

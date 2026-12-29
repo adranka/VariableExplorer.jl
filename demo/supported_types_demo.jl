@@ -283,6 +283,24 @@ ode_solution = solve(ode_problem, Tsit5())                     # try the plot
 ode_ensemble = solve(EnsembleProblem(ode_problem; prob_func = (prob, context) -> remake(prob; u0 = [context.sim_id / 2, 1.0])), Tsit5(); trajectories = 10)
 
 # ---------------------------------------------------------------------------
+# Channels, with what waits in them. Open the first two in split view: a task takes the jobs one by one, and
+# puts what it makes of them in the other.
+channel_jobs = Channel{String}(30)
+channel_results = Channel{Tuple{String,Int}}(Inf)
+foreach(i -> put!(channel_jobs, "file$i.csv"), 1:30)
+channel_worker = @async for job in channel_jobs
+    sleep(2)                                                  # pretend to work
+    put!(channel_results, (job, length(job)))
+end
+channel_full = foldl(push!, 1:3; init = Channel{Int}(3))
+@async put!(channel_full, 4)                                  # waits until there is room
+# The task fails at "three", which closes the channel. Its status says why.
+channel_failed = Channel{Int}(5) do ch
+    for s in ["1", "2", "three"]
+        put!(ch, parse(Int, s))
+    end
+end
+
 # Observables. Set `observable_points[] = rand(20, 2)`, and see both change.
 
 observable_points = CairoMakie.Observable(rand(10, 2))

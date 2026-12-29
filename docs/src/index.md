@@ -200,6 +200,7 @@ A few things to be aware of:
 | Tables that can only be read row by row, such as database cursors | Their fields. **Read rows** opens the rows as a table, but may use them up |
 | Structs, dictionaries, sets and tuples | A tree. Double click an entry to open it in its own tab |
 | Functions that hold data, such as closures | A tree of the captured variables or fields. Other functions aren't listed |
+| Channels | The items waiting in it, which stay there, and a table of its state, capacity and waiting tasks. Read-only |
 | Plots (Plots.jl, Makie.jl and others that can draw a PNG or SVG) | The plot, or its fields |
 | Images (matrices of colors from Colors.jl) | The image, or its colors |
 | Regressions (GLM.jl, MixedModels.jl, FixedEffectModels.jl and others that use StatsAPI.jl) | Tables of the coefficients, the fit and the residuals |

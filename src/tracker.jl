@@ -64,6 +64,8 @@ function _fingerprint(@nospecialize(x))
             size(x)
         elseif x isa Union{AbstractDict,AbstractSet}
             length(x)
+        elseif x isa Channel
+            _channelmark(x)
         end
     catch
         nothing

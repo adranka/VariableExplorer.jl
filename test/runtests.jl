@@ -1876,6 +1876,68 @@ end
     @test ask("slice", "h", "path" => [Dict("section" => "Contents")])["rows"] == [[1], [2], [3]]
 end
 
+@testset "channels" begin
+    status(c) = Dict(sectionrows(c, "Status"))
+    c = Channel{Int}(3)
+    @test sectionnames(c) == ["Items", "Status"] && isempty(sectionvalue(c, "Items"))
+    @test VE.preview(c) == "Int64[]" && VE.sizestring(c) == "0 of 3"
+    foreach(v -> put!(c, v), [3, 1, 2])
+    @test sectionvalue(c, "Items") == [3, 1, 2] && VE.preview(c) == "[3, 1, 2]" && VE.sizestring(c) == "3 of 3"
+    mark = VE.fingerprint(c)
+    @test mark == VE.fingerprint(c)
+    putter = @async put!(c, 4)
+    yield()
+    @test VE.preview(c) == "[3, 1, 2], 1 task waiting to put" && VE.fingerprint(c) != mark
+    s = status(c)
+    @test s["State"] == "open" && s["Items"] == 3 && s["Capacity"] == 3 && s["Waiting to put"] == 1 && s["Waiting to take"] == 0
+    @test [take!(c) for _ in 1:4] == [3, 1, 2, 4]                # nothing was taken out
+    # An item replaced by another one, so that there are as many as before.
+    put!(c, 5); mark = VE.fingerprint(c); take!(c); put!(c, 6)
+    @test VE.fingerprint(c) != mark
+    close(c)
+    @test VE.preview(c) == "[6], closed" && status(c)["State"] == "closed" && !haskey(status(c), "Closed by")
+
+    # Without a buffer there are no items.
+    u = Channel{Int}(0)
+    taker = @async take!(u)
+    yield()
+    @test sectionnames(u) == ["Status"] && VE.preview(u) == "unbuffered, 1 task waiting to take" && VE.sizestring(u) == ""
+    put!(u, 1)
+    waiter = @async wait(u)
+    yield()
+    @test status(u)["Waiting to take"] == 1 && status(u)["Capacity"] == 0
+    close(u)
+
+    failed = Channel{Int}(_ -> error("no more data"), 1)
+    @test timedwait(() -> !isopen(failed), 10) === :ok && status(failed)["Closed by"] == "failed task: no more data"
+    many = foldl(push!, 1:5000; init = Channel{Int}(Inf))
+    @test VE.preview(many) == "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, …]" && VE.sizestring(many) == "5000 items" && status(many)["Capacity"] == "no limit"
+    long = foldl(push!, fill("a"^500, 3); init = Channel{Any}(3))
+    close(long)
+    @test length(VE.preview(long)) <= VE.MAX_PREVIEW_CHARS && endswith(VE.preview(long), ", closed")
+
+    # One that a task keeps locked doesn't block the list.
+    held = Channel{Int}(1)
+    release = Base.Event()
+    holder = @async lock(() -> wait(release), held.cond_take)
+    yield()
+    @test VE.fingerprint(held) isa Tuple && @elapsed(VE.fingerprint(held)) < 0.5
+    @test_throws "locked by a task" VE._items(held)
+    notify(release); wait(holder)
+    @test isempty(VE._items(held))
+
+    m = Module(:ChannelTest)
+    Core.eval(m, :(c = foldl(push!, [[1], [2]]; init = Channel{Vector{Int}}(4))))
+    srv, ask, edit = asker(m)
+    r = ask("describe", "c")
+    @test r["kind"] == "tree" && r["sections"] == ["Items", "Status"] && r["sectionplain"] == "Fields"
+    items = "path" => [Dict("section" => "Items")]
+    @test ask("describe", "c", items)["nrows"] == 2 && !ask("describe", "c", items)["editable"]
+    # A task changes it while no command runs.
+    push!(m.c, [3])
+    @test [i["size"] for i in VE.scan!(srv.tracker).changed] == ["3 of 4"]
+end
+
 @testset "Dictionaries.jl" begin
     D = Dictionaries
     labels(x) = [c["label"] => c["preview"] for c in VE.children(VE.showas(x))["children"]]
