@@ -19,9 +19,11 @@ The docstring of the type of `x`, or of `x` itself if it is a function, type or 
 little. As in the help mode of the REPL, without one this has a summary, such as the fields of the type.
 """
 function type_docs(@nospecialize(x))
-    documented = x isa Union{Function,Type,Module} ? x : typeof(x)
+    # A struct that is a function has a type with a name of its own.
+    named = x isa Function && !startswith(String(nameof(typeof(x))), '#')
+    documented = x isa Union{Function,Type,Module} && !named ? x : typeof(x)
     # Without its parameters, as the docstring is about all of them.
-    title = _attempt(d -> string(nameof(d)), documented, string(documented))
+    title = _attempt(d -> d isa Function ? _functionname(d) : string(nameof(d)), documented, string(documented))
     return _docentry(title, Docs.doc(documented))
 end
 

@@ -25,6 +25,9 @@ function write_jld2(file::AbstractString, vars)
     for (name, v) in vars
         if v isa UNSAVEABLE
             push!(skipped, _skipped(name, "a $(nameof(typeof(v))) can't be saved"))
+        elseif isclosure(v)
+            # JLD2 writes the captured variables, but in another session there is no code to go with them.
+            push!(skipped, _skipped(name, "a function that has captured variables can't be saved"))
         elseif occursin('/', String(name))
             push!(skipped, _skipped(name, "names with a slash can't be saved"))
         else
@@ -253,7 +256,7 @@ end
 
 # Types of values that have no other value inside whose type could be made up.
 _isleaf(@nospecialize(T)) = T isa Union ? all(_isleaf, Base.uniontypes(T)) :
-    isbitstype(T) || T <: Union{AbstractString,Symbol,Number,Module,Type,Function}
+    isbitstype(T) || T <: Union{AbstractString,Symbol,Number,Module,Type}
 
 """
     assign_variables!(mod, vars) -> (; loaded, skipped)

@@ -20,6 +20,8 @@ The value to show in place of `x`, by default `x` itself. Add a method for a typ
 an array or table but isn't one, and return one that wraps it.
 """
 showas(@nospecialize(x)) = x
+# A variable that a closure captured is in a box if it is assigned again.
+showas(b::Core.Box) = isdefined(b, :contents) ? b.contents : b
 
 """
     viewkind(x) -> Symbol
@@ -33,7 +35,8 @@ cursor uses them up. If those of your type can be read again, return `:table` fo
 """
 function viewkind(x)
     x isa AbstractString && return :text
-    x isa Union{Number,AbstractChar,Symbol,Nothing,Missing,Function,Module,Type} && return :text
+    x isa Function && return holdsdata(x) ? :tree : :text
+    x isa Union{Number,AbstractChar,Symbol,Nothing,Missing,Module,Type} && return :text
     if x isa AbstractArray
         # Only a vector of rows is a table, not a matrix of them, nor a vector with keys,
         # which can be shown as either (see `ArrayTable`).
@@ -79,17 +82,19 @@ _isragged(@nospecialize(x)) = x isa Union{NamedTuple,AbstractDict} && !allequal(
     showvariable(name::Symbol, value) -> Bool
 
 Whether the variable `name` appears in the explorer. By default functions, modules,
-types and compiler-generated names are hidden.
+types and compiler-generated names are hidden. A function that holds data, such as the variables that
+a closure captured, does appear.
 """
 function showvariable(name::Symbol, @nospecialize(value))
     s = String(name)
     startswith(s, '#') && return false
-    value isa Union{Function,Module,Type,Core.TypeofVararg} && return false
-    return true
+    value isa Function && return holdsdata(value)
+    return !(value isa Union{Module,Type,Core.TypeofVararg})
 end
 
+# The type of a closure has a name that Julia made up.
 # Types defined in a Pluto notebook are shown without the module it runs in.
-typestring(@nospecialize(x)) = _truncate(replace(sprint(show, typeof(x); context = :compact => true), r"(Main\.)?var\"workspace#\d+\"\." => ""), MAX_PREVIEW_CHARS)
+typestring(@nospecialize(x)) = isclosure(x) ? "Function" : _truncate(replace(sprint(show, typeof(x); context = :compact => true), r"(Main\.)?var\"workspace#\d+\"\." => ""), MAX_PREVIEW_CHARS)
 
 """
     sizestring(x) -> String
@@ -122,7 +127,9 @@ The one-line text in the Value column of the variable list.
 """
 function preview(@nospecialize(x))
     s = try
-        if x isa AbstractRange && _isinfinite(x)
+        if isclosure(x)
+            _closuretext(x)
+        elseif x isa AbstractRange && _isinfinite(x)
             _show_start(x, 4000)
         elseif x isa AbstractArray && (length(x) > MAX_INLINE_ARRAY || ndims(x) > 2)
             summary(x)
@@ -580,7 +587,7 @@ end
 function _fieldchild(@nospecialize(x), i::Int)
     x isa Union{Tuple,Pair} && return _child(string(i), getfield(x, i), Dict("i" => i))
     T = typeof(x)
-    label = string(fieldname(T, i))
+    label = _fieldlabel(x, i)
     x isa NamedTuple && return _child(label, getfield(x, i), Dict("i" => i))
     isdefined(x, i) && return _child(label, getfield(x, i), Dict("f" => i))
     return Dict{String,Any}("label" => label, "type" => string(fieldtype(T, i)),
