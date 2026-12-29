@@ -28,11 +28,18 @@ const focus = (page) => page.evaluate(() => {
   const a = document.activeElement;
   return { tag: a.tagName, role: a.getAttribute('role'), label: a.getAttribute('aria-label') || (document.getElementById(a.getAttribute('aria-labelledby'))?.querySelector('.key') || a).textContent.trim(), row: a.closest('.ag-row')?.getAttribute('row-index') };
 });
-const ready = { a_struct: '.tree', a_dict: '.tree', a_string: '.text', a_drawing: 'img' };
+const ready = { a_struct: '.tree', a_model: '.tree', a_dict: '.tree', a_string: '.text', a_drawing: 'img' };
 
 async function open(page, name) {
   await row(page, name).dblclick();
   await body(page).locator(ready[name] || '.ag-row .ag-cell').first().waitFor();
+}
+
+// The mutable struct inside `a_model`, with the focus on its first field.
+async function openSettings(page) {
+  await open(page, 'a_model');
+  await body(page).locator('.twisty').first().click();
+  await body(page).locator('[role="treeitem"] [role="treeitem"]').first().focus();
 }
 
 async function axe(page, label) {
@@ -62,6 +69,11 @@ const views = {
     await body(page).locator('.twisty').nth(1).click();
     await body(page).locator('.node').nth(2).hover();
     await body(page).locator('.node').nth(3).waitFor();
+  },
+  'tree editor': async (page) => {
+    await openSettings(page);
+    await page.keyboard.press('F2');
+    await body(page).locator('.fieldeditor').waitFor();
   },
   'selected view under the mouse': async (page) => {
     await open(page, 'a_drawing');
@@ -94,6 +106,11 @@ const views = {
     await page.locator('.menu button').first().click();
     await page.locator('.pivotpane .items li').first().waitFor();
   },
+  docs: async (page) => {
+    await open(page, 'a_struct');
+    await button(page, 'Docs').click();
+    await body(page).locator('.docs .admonition').waitFor();
+  },
   text: (page) => open(page, 'a_string'),
   editor: async (page) => { await open(page, 'a_string'); await button(page, 'Edit').click(); },
   error: async (page) => { await page.evaluate(() => toast('It failed', true)); },
@@ -103,6 +120,10 @@ const views = {
     await page.locator('.tab.active').click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Split right' }).click();
     await page.locator('#divider').waitFor();
+  },
+  'refresh tooltip': async (page) => {
+    await page.locator('#refresh').hover();
+    await page.locator('#refreshtip').waitFor();
   },
   'narrow window': async (page) => {
     await page.setViewportSize({ width: 320, height: 256 });
@@ -131,6 +152,48 @@ const keyboard = {
     assert.equal((await focus(page)).label, 'opts');
     await page.keyboard.press('Enter');
     await focused(page, { role: 'tab', label: 'a_struct.opts' });
+  },
+  'a field is edited in a tree': async (page) => {
+    await openSettings(page);
+    const editor = body(page).locator('.fieldeditor');
+    const shows = (text) => until(async () => assert.ok((await body(page).locator('[role="treeitem"] [role="treeitem"] .val').first().textContent()).endsWith(text)));
+    const edit = async (text) => { await page.keyboard.press('F2'); await editor.waitFor(); await page.keyboard.type(text); };
+    await edit('0.25');
+    await page.keyboard.press('Escape');
+    await focused(page, { role: 'treeitem', label: 'rate' });
+    await shows(' 0.5');
+    await edit('oops');
+    await page.keyboard.press('Enter');
+    await until(async () => assert.match(await page.locator('body').textContent(), /isn't a valid/));
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('0.25');
+    await page.keyboard.press('Enter');
+    await shows(' 0.25');
+    await focused(page, { role: 'treeitem', label: 'rate' });
+    await page.keyboard.press('Control+z');
+    await shows(' 0.5');
+    // Leaving the editor saves, as in a grid.
+    await edit('0.75');
+    await page.locator('#filter').focus();
+    await shows(' 0.75');
+    await button(page, 'Undo').click();
+    await shows(' 0.5');
+    // The `const` field has neither the key nor the menu item.
+    await body(page).locator('[role="treeitem"] [role="treeitem"]').nth(2).focus();
+    await page.keyboard.press('F2');
+    await page.keyboard.press('Shift+F10');
+    await page.locator('.menu').waitFor();
+    assert.equal(await page.getByRole('menuitem', { name: 'Edit value' }).count() + await editor.count(), 0);
+    await page.keyboard.press('Escape');
+    // In a tab of its own.
+    await body(page).locator('[role="treeitem"] [role="treeitem"]').nth(1).focus();
+    await page.keyboard.press('Enter');
+    await button(page, 'Edit').click();
+    await body(page).locator('textarea.editor').fill('second');
+    await button(page, 'Save').click();
+    await until(async () => assert.match(await body(page).locator('.text').textContent(), /second/));
+    await button(page, 'Undo').click();
+    await until(async () => assert.match(await body(page).locator('.text').textContent(), /first/));
   },
   'a tree has one tab stop, and a menu': async (page) => {
     await open(page, 'a_struct');
@@ -273,11 +336,11 @@ const keyboard = {
     await open(page, 'a_vector');
     await page.locator('#filter').focus();
     const seen = [];
-    for (let i = 0; i < 30 && seen.at(-1) !== 'Export as CSV…'; i++) {
+    for (let i = 0; i < 30 && seen.at(-1) !== 'Docs'; i++) {
       await page.keyboard.press('Tab');
       seen.push((await focus(page)).label);
     }
-    assert.ok(seen.includes('a_vector') && seen.at(-1) === 'Export as CSV…', seen.join(' | '));
+    assert.ok(seen.includes('a_vector') && seen.at(-1) === 'Docs', seen.join(' | '));
   },
   'the arrow keys go between tabs, and Delete closes one': async (page) => {
     await open(page, 'a_string');
@@ -296,6 +359,77 @@ const keyboard = {
     await focused(page, { role: 'tab', label: 'a_struct' });
     await page.keyboard.press('Delete');
     await focused(page, { tag: 'INPUT', label: 'Filter variables' });
+  },
+  'a click opens a temporary tab, which the next one replaces': async (page) => {
+    const names = async (want) => until(async () => assert.deepEqual(await page.locator('.tab .label').allTextContents(), want));
+    const temporary = async (want) => until(async () => assert.deepEqual(await page.locator('.tab.temporary .label').allTextContents(), want));
+    const click = (name) => row(page, name).click();
+    await click('a_string');
+    await names(['a_string']);
+    await temporary(['a_string']);
+    assert.equal(await page.locator('.tab .label').evaluate((n) => getComputedStyle(n).fontStyle), 'italic');
+    assert.equal(await page.getByRole('tab').getAttribute('aria-description'), 'Temporary tab.');
+    await click('a_struct');
+    await body(page).locator('.tree').waitFor();
+    await names(['a_struct']);
+    // A double click keeps it, on the variable or on the tab.
+    await row(page, 'a_struct').dblclick();
+    await temporary([]);
+    await click('a_matrix');
+    await names(['a_struct', 'a_matrix']);
+    await page.getByRole('tab', { name: 'a_matrix' }).dblclick();
+    await temporary([]);
+    assert.equal(await page.getByRole('tab', { name: 'a_matrix' }).getAttribute('aria-description'), null);
+    // One that is open is shown, and stays as it is.
+    await click('a_struct');
+    await names(['a_struct', 'a_matrix']);
+    await until(async () => assert.equal(await page.getByRole('tab', { selected: true }).textContent(), 'a_struct'));
+    await temporary([]);
+    // With the keyboard: the focus stays in the list.
+    await click('a_dict');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press(' ');
+    await until(async () => assert.equal(await page.locator('.tab.temporary').count(), 1));
+    assert.notEqual(await page.locator('.tab.temporary .label').textContent(), 'a_dict');
+    assert.ok(await page.evaluate(() => !!document.activeElement.closest('#vargrid')));
+    await page.keyboard.press('Enter');
+    await temporary([]);
+    await page.getByRole('tab', { selected: true }).press('Delete');
+    // The menu, an edit and the other pane keep it.
+    await click('a_dict');
+    await page.getByRole('tab', { name: 'a_dict' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Keep open' }).click();
+    await temporary([]);
+    await click('a_string');
+    await button(page, 'Edit').click();
+    await temporary([]);
+    await page.keyboard.press('Escape');
+    await click('a_vector');
+    await body(page).locator('.ag-cell[col-id="c0"]').first().dblclick();
+    await temporary([]);
+    await page.keyboard.press('Escape');
+    await click('wide');
+    await page.getByRole('tab', { name: 'wide' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Split right' }).click();
+    await page.locator('#divider').waitFor();
+    await temporary([]);
+    // Each pane has its own, and a pane with nothing else stays.
+    await click('bits');
+    await temporary(['bits']);
+    await page.locator('.tab', { hasText: 'wide' }).locator('.close').click();
+    await temporary(['bits']);
+    await click('slices');
+    await names(['a_struct', 'a_matrix', 'a_dict', 'a_string', 'a_vector', 'slices']);
+    assert.equal(await page.locator('.pane').count(), 2);
+  },
+  'variables clicked quickly leave one tab': async (page) => {
+    const count = await page.evaluate(async () => {
+      for (const name of ['a_table', 'a_matrix', 'a_struct', 'wide', 'a_vector']) openTab(varRef(name), [], name, true);
+      await new Promise((r) => setTimeout(r, 500));
+      return document.querySelectorAll('.tabbody').length;
+    });
+    assert.equal(count, 1);
+    await body(page).locator('.ag-row .ag-cell').first().waitFor();
   },
   'the × closes a tab': async (page) => {
     await open(page, 'a_string');
@@ -316,6 +450,34 @@ const keyboard = {
     await button(page, 'Close the summary').press('Enter');
     await focused(page, { tag: 'BUTTON', label: 'Summary' });
   },
+  'the docs show the variable, then its type': async (page) => {
+    const titles = (want) => until(async () => assert.deepEqual(await body(page).locator('.docs h3').allTextContents(), want));
+    await open(page, 'a_struct');
+    await button(page, 'Docs').press('Enter');
+    await titles(['a_struct', 'Outer']);
+    assert.equal(await button(page, 'Docs').getAttribute('aria-expanded'), 'true');
+    assert.match(await body(page).locator('.docs section').first().textContent(), /The struct of this run/);
+    // Only links to web pages are links.
+    assert.deepEqual(await body(page).locator('.docs a').evaluateAll((as) => as.map((a) => a.href)), ['https://julialang.org/']);
+    await button(page, 'Close the documentation').press('Enter');
+    await focused(page, { tag: 'BUTTON', label: 'Docs' });
+    assert.equal(await body(page).locator('.docs').count(), 0);
+    // Beside a grid and its summary.
+    await open(page, 'a_table');
+    await button(page, 'Docs').click();
+    await titles(['NamedTuple']);
+    await body(page).locator('.ag-cell[col-id="col:revenue"]').first().click();
+    await button(page, 'Summary').click();
+    await body(page).locator('.summary svg').first().waitFor();
+    assert.ok((await body(page).locator('.grid').boundingBox()).width > 100);
+  },
+  'docs can only have harmless HTML': async (page) => {
+    const html = await page.evaluate(() => {
+      const doc = '<p onclick="x()" style="color:red">a <b>b</b><script>x()</scr' + 'ipt><a href="javascript:x()">c</a><img src="http://x.test/y.png" alt="d"><iframe src="/"></iframe></p><h1 id="toast">e</h1><form action="/"><input>f</form>';
+      return el('div', {}, ...docNodes(new DOMParser().parseFromString(doc, 'text/html').body)).innerHTML;
+    });
+    assert.equal(html, '<p>a bcd</p><h4>e</h4>f');
+  },
   'the editor gives the focus back': async (page) => {
     await open(page, 'a_string');
     await button(page, 'Edit').press('Enter');
@@ -324,12 +486,44 @@ const keyboard = {
   },
   'filters and messages are announced': async (page) => {
     await page.locator('#filter').fill('a_s');
-    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 10'));
+    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 11'));
     await page.locator('#filter').fill('');
     await open(page, 'a_table');
     await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));
     await page.evaluate(() => activeTab().gridApi.setFilterModel({ 'col:region': { filterType: 'text', type: 'equals', filter: 'n' } }));
     await until(async () => assert.equal(await body(page).locator('.info [role="status"]').textContent(), '10 of 30 rows shown'));
+  },
+  'the variables are refreshed, and a tooltip says when': async (page) => {
+    const refresh = page.getByRole('button', { name: 'Refresh variables', exact: true });
+    const tip = page.getByRole('tooltip');
+    const box = await refresh.boundingBox();
+    assert.ok(box.width >= 24 && box.height >= 24, 'the button is too small');
+    // With the keyboard it shows at once, and Escape hides it but leaves the focus.
+    await page.locator('#filter').focus();
+    for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+Tab');
+    await focused(page, { tag: 'BUTTON', label: 'Refresh variables' });
+    await tip.waitFor();
+    assert.match(await tip.textContent(), /Last refreshed: .*\d/);
+    assert.equal(await refresh.getAttribute('aria-describedby'), await tip.getAttribute('id'));
+    await page.keyboard.press('Escape');
+    assert.ok(!await tip.isVisible());
+    await focused(page, { tag: 'BUTTON', label: 'Refresh variables' });
+    const before = await page.evaluate(() => scopes[''].refreshed);
+    await page.keyboard.press('Enter');
+    await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Refreshed the variables'));
+    assert.ok(await page.evaluate(() => scopes[''].refreshed) > before);
+    await focused(page, { tag: 'BUTTON', label: 'Refresh variables' });
+    // With the mouse, it stays while the mouse goes on to it. After another day it has the date.
+    await page.locator('#filter').click();
+    await page.evaluate(() => { scopes[''].refreshed = new Date(2020, 4, 17, 12).getTime(); });
+    await refresh.hover();
+    await tip.waitFor();
+    assert.match(await tip.textContent(), /2020/);
+    await tip.hover();
+    await page.waitForTimeout(400);
+    assert.ok(await tip.isVisible());
+    await page.locator('#filter').hover();
+    await tip.waitFor({ state: 'hidden' });
   },
   'the theme can be chosen, and is remembered': async (page) => {
     const look = () => page.evaluate(() => ({

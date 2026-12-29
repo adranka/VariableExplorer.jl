@@ -39,15 +39,25 @@ end
 
 _any_session() = something(vscode_session(), DEBUG_HOOK[] === nothing ? nothing : DEBUG_HOOK[](), Some(nothing))
 
-"Whether values can be read safely: the REPL waits for input, or a debugger does."
-function julia_idle()
+"""
+What Julia is doing: `:idle` if the REPL or a debugger waits for input, `:prompt` if a command does,
+such as a program that shows a menu, and otherwise `:busy`.
+"""
+function julia_state()
     paused = vscode_paused()
-    paused === nothing || return paused
-    pluto_busy() && return false
-    repl_idle() && return true
+    paused === nothing || return paused ? :idle : :busy
+    pluto_busy() && return :busy
+    repl_idle() && return :idle
     s = debug_session()
-    return s !== nothing && Base.invokelatest(s.idle)::Bool
+    s !== nothing && Base.invokelatest(s.idle)::Bool && return :idle
+    return prompting() ? :prompt : :busy
 end
+
+"Whether values can be read safely."
+julia_idle() = julia_state() !== :busy
+
+"Whether a command waits for input, so that values can be read but not edited: the program is halfway."
+at_prompt() = prompting() && julia_state() === :prompt
 
 "An extension calls this after each command in a debugger, and when the program goes on."
 function debugger_ran(; ended::Bool = false)
@@ -57,7 +67,8 @@ function debugger_ran(; ended::Bool = false)
 end
 
 function locals_message(child)
-    return Dict{String,Any}("type" => "locals", "title" => child.session.title, "vars" => snapshot(child.tracker))
+    return Dict{String,Any}("type" => "locals", "title" => child.session.title, "vars" => snapshot(child.tracker),
+        "refreshed" => refreshed_at(child.tracker))
 end
 
 "Called before each scan. Returns `true` if values may have changed, as after a command."
@@ -86,10 +97,10 @@ function sync_locals!(srv, kind::Symbol = :poll)
             moved && broadcast_message(srv, locals_message(old))
             return moved
         end
-        tracker = Tracker(s.mod; shown = s.shown, isidle = srv.tracker.isidle)
+        tracker = Tracker(s.mod; shown = s.shown, isidle = srv.tracker.isidle, isprompt = srv.tracker.isprompt)
         # So that no version of a variable is used again at the next stop.
         tracker.nextversion = old === nothing ? srv.localsversion : old.tracker.nextversion
-        child = ExplorerServer(srv.http, srv.port, srv.token, tracker, srv.clients, srv.lock, Dict{String,Any}(), srv.readonly, CellEdit[])
+        child = ExplorerServer(srv.http, srv.port, srv.token, tracker, srv.clients, srv.lock, Dict{String,Any}(), srv.readonly, Edit[])
         child.session = s
         s.seen = s.revision
         r = Base.invokelatest(scan!, tracker; full = true)

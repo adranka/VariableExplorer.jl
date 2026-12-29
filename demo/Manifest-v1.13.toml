@@ -3322,10 +3322,10 @@ uuid = "41fe7b60-77ed-43a1-b4f0-825fd5a5650d"
 version = "0.2.0"
 
 [[deps.VariableExplorer]]
-deps = ["Base64", "Dates", "Electron", "HTTP", "JLD2", "JSON", "LinearAlgebra", "PrecompileTools", "REPL", "Random", "Statistics", "Tables", "Zlib_jll"]
+deps = ["Base64", "Dates", "Electron", "HTTP", "JLD2", "JSON", "LinearAlgebra", "PrecompileTools", "REPL", "Random", "Sockets", "Statistics", "Tables", "Zlib_jll"]
 path = ".."
 uuid = "83d4ff78-634c-4899-a949-d8b415ba46d7"
-version = "1.0.0"
+version = "1.1.0"
 
     [deps.VariableExplorer.extensions]
     AxisArraysExt = "AxisArrays"
@@ -3350,6 +3350,7 @@ version = "1.0.0"
     MakieExt = "Makie"
     MixedModelsExt = ["MixedModels", "StatsAPI"]
     NamedArraysExt = "NamedArrays"
+    ObservablesExt = "Observables"
     OffsetArraysExt = "OffsetArrays"
     SciMLBaseExt = "SciMLBase"
     SparseArraysExt = "SparseArrays"
@@ -3380,6 +3381,7 @@ version = "1.0.0"
     Makie = "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"
     MixedModels = "ff71e718-51f3-5ec2-a782-8ffcbfa3c316"
     NamedArrays = "86f7a689-2022-50b4-a561-43c23ac3c673"
+    Observables = "510215fc-4207-5dde-b226-833fc4488ee2"
     OffsetArrays = "6fe1bfb0-de20-5000-8ca7-80f57d26f881"
     SciMLBase = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
     SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"

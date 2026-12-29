@@ -13,6 +13,7 @@ import JLD2
 import JSON
 import Random
 import REPL
+import Sockets
 import Tables
 import Dates
 using Dates: Date, DateTime, Time
@@ -20,7 +21,7 @@ using LinearAlgebra: AbstractQ, Adjoint, BunchKaufman, Cholesky, CholeskyPivoted
     Hessenberg, LDLt, LQ, LU, QR, QRCompactWY, QRPivoted, SVD, Schur, SymTridiagonal, Transpose, issuccess
 using Statistics: mean, median!, quantile, std
 
-export variable_explorer, close_variable_explorer
+export variable_explorer, close_variable_explorer, refresh_explorer
 
 # What other packages can add methods to, to say how their types are shown.
 public viewkind, preview, sizestring, showvariable, showcode, showas, sections
@@ -50,6 +51,7 @@ include("edit.jl")
 include("tracker.jl")
 include("pluto.jl")
 include("server.jl")
+include("docs.jl")
 include("jld2.jl")
 include("debug.jl")
 include("vscode.jl")
@@ -68,7 +70,7 @@ const EXPLORER_LOCK = ReentrantLock()
 const THREAD_HINT_SHOWN = Ref(false)
 
 """
-    variable_explorer([mod::Module]; browser = false, port = 0, readonly = false, poll_interval = 0.5, debug = false)
+    variable_explorer([mod::Module]; browser = false, host = "127.0.0.1", port = 0, readonly = false, poll_interval = 0.5, debug = false)
 
 Open the variable explorer window for the variables in `mod`, which is `Main` unless given.
 
@@ -97,6 +99,12 @@ The explorer listens on a free port that the system picks, or on `port` if given
 `port = 8080`. It is an error if another program uses that port. Changing it opens the window anew.
 The address also needs the access token, so open it with `browser = true`.
 
+Only this computer can connect to it, unless `host` is another address to listen on, such as `"0.0.0.0"`
+for all addresses of this computer. Then open the address that `VariableExplorer.explorer_url()` returns
+on the other device. Anyone who has that address can see your variables, and change them or load files
+unless `readonly = true`. It isn't encrypted, so only do this on a network you trust. Changing `host` opens
+the window anew.
+
 With `debug = true`, errors and warnings are also written to a log file, whose path is printed.
 `debug = "some/folder"` puts it in that folder, which is made if needed. Turning this on or off, or
 changing the folder, opens the window anew.
@@ -104,28 +112,34 @@ changing the folder, opens the window anew.
 Calling it again brings the window back if it was closed. `close_variable_explorer()`
 stops it.
 """
-function variable_explorer(mod::Union{Module,Nothing} = nothing; browser::Bool = false, port::Integer = 0, readonly::Bool = false, poll_interval::Real = 0.5, debug::Union{Bool,AbstractString} = false)
+function variable_explorer(mod::Union{Module,Nothing} = nothing; browser::Bool = false, host::Union{AbstractString,Sockets.IPAddr} = LOOPBACK, port::Integer = 0, readonly::Bool = false, poll_interval::Real = 0.5, debug::Union{Bool,AbstractString} = false)
     attach_vscode!()
     mod = _shown_module(mod)
     readonly |= _isworkspace(mod)
     logdir = _logdir(debug)
     0 <= port <= 65535 || throw(ArgumentError("`port` must be from 1 to 65535, or 0 for any free one, not $port"))
+    host = _hostaddress(host)
+    started = false
     ex = @lock EXPLORER_LOCK begin
         ex = EXPLORER[]
-        if ex === nothing || !_sameshown(ex.mod, mod) || ex.server.readonly != readonly || _logdir(ex.log) != logdir || !(port in (0, ex.server.port))
+        if ex === nothing || !_sameshown(ex.mod, mod) || ex.server.readonly != readonly || ex.server.host != host || _logdir(ex.log) != logdir || !(port in (0, ex.server.port))
             # First, as these fail if the port is taken or the folder can't be written to.
-            port == 0 || (ex !== nothing && ex.server.port == port) || _check_port(port)
+            # The port of the explorer that this one replaces isn't free yet.
+            checked = ex !== nothing && ex.server.port == port ? 0 : port
+            checked == 0 && host == LOOPBACK || _check_port(checked, host)
             log = logdir === nothing ? nothing : open_log(logdir)
             if ex !== nothing
                 _shutdown!(ex)
                 EXPLORER[] = nothing        # in case the new one can't start
             end
-            ex = _start_explorer(mod, poll_interval, readonly, log; port)
+            ex = _start_explorer(mod, poll_interval, readonly, log; port, host)
             EXPLORER[] = ex
+            started = true
         end
         ex
     end
     _thread_hint()
+    started && !_isloopback(host) && @info "VariableExplorer: other devices can open the address that `VariableExplorer.explorer_url()` returns. Anyone who has it can see $(readonly ? "" : "and change ")your variables, and it isn't encrypted, so only use this on a network you trust."
     ex.log === nothing || @info "VariableExplorer: writing errors and warnings to $(ex.log.path)"
     with_log(() -> browser ? open_in_browser(server_url(ex.server)) : _open_window!(ex), ex.log)
     return nothing
@@ -147,24 +161,53 @@ function close_variable_explorer()
 end
 
 """
+    refresh_explorer()
+
+Read all variables again, and update the list and the open tabs. The refresh button of the window does
+the same.
+
+This happens by itself after every REPL command. Use it when something else has changed what is
+_inside_ a variable, such as a background task that ran `v[1] = 99`. The task can also call it itself:
+
+```julia
+@async begin
+    fill_in!(results)
+    refresh_explorer()
+end
+```
+
+It returns at once, and does nothing if the explorer isn't open. Values can't be read while a command is
+running, so the refresh then waits until the command ends, or asks for input.
+"""
+function refresh_explorer()
+    ex = EXPLORER[]
+    ex === nothing || request_scan(ex.tracker, :command)
+    return nothing
+end
+
+"""
     explorer_url() -> Union{String,Nothing}
 
 The address of the running explorer, to open it in another browser. It contains the
-access token, so don't share it.
-"""
-explorer_url() = (ex = EXPLORER[]; ex === nothing ? nothing : server_url(ex.server))
+access token, so only give it to those who may see your variables.
 
-function _start_explorer(mod::Module, poll_interval::Real, readonly::Bool = false, log::Union{Nothing,LogFile} = nothing; port::Integer = 0)
+If the explorer listens on all addresses of this computer (`host = "0.0.0.0"`), this is one that other
+devices can use. A computer on several networks has one for each. If a device can't reach this one, put
+the address on its own network in its place.
+"""
+explorer_url() = (ex = EXPLORER[]; ex === nothing ? nothing : shared_url(ex.server))
+
+function _start_explorer(mod::Module, poll_interval::Real, readonly::Bool = false, log::Union{Nothing,LogFile} = nothing; port::Integer = 0, host::Sockets.IPAddr = LOOPBACK)
     return with_log(log) do
-        log === nothing || _log_versions(mod; readonly, poll_interval)
-        _start_explorer(mod, poll_interval, readonly, log, Tracker(mod); port)
+        log === nothing || _log_versions(mod; host, readonly, poll_interval)
+        _start_explorer(mod, poll_interval, readonly, log, Tracker(mod); port, host)
     end
 end
 
-function _start_explorer(mod, poll_interval, readonly, log, tracker::Tracker; port::Integer = 0)
+function _start_explorer(mod, poll_interval, readonly, log, tracker::Tracker; port::Integer = 0, host::Sockets.IPAddr = LOOPBACK)
     forget_slow!()
     try
-        server = start_server(tracker; port, readonly)
+        server = start_server(tracker; port, readonly, host)
         try
             tracker.onchange = (a, c, r, cmd) -> on_tracker_change(server, a, c, r, cmd)
             tracker.isactive = () -> hasclients(server)

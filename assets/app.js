@@ -23,6 +23,7 @@ function connect() {
   ws.onclose = () => {
     for (const p of pending.values()) p.reject(new Error('disconnected'));
     pending.clear();
+    endRefresh();
     setStatus('Disconnected from Julia. Reconnecting…', true);
     setTimeout(connect, 1500);
   };
@@ -85,7 +86,7 @@ function handleMessage(msg) {
       if (logging) sendLog();
       else unlogged.length = 0;
       document.getElementById('load').hidden = READONLY;
-      setVariables('', msg.module, msg.vars);
+      setVariables('', msg.module, msg.vars, msg.refreshed);
       setStandins(msg.standins);
       if (msg.locals) startLocals(msg.locals);
       else endLocals(0);
@@ -101,9 +102,10 @@ function handleMessage(msg) {
       break;
     case 'update':
       applyUpdate(msg);
+      if (msg.command && !msg.scope && endRefresh()) toast('Refreshed the variables');
       break;
     case 'edited':
-      for (const tab of tabs.values()) if (tab.editId !== msg.from) tab.markStale();
+      for (const tab of tabs.values()) if (tab.editId !== msg.from) tab.markStale(true);
       break;
   }
 }
@@ -307,10 +309,13 @@ function initVariableList() {
     defaultColDef: { resizable: true, sortable: true },
     getRowId: (p) => p.data.name,
     rowSelection: { mode: 'singleRow', checkboxes: false, enableClickSelection: true },
+    // A double click starts with a click, whose temporary tab it then keeps.
+    onRowClicked: (e) => openTab(varRef(e.data.name), [], e.data.name, true),
     onRowDoubleClicked: (e) => openTab(varRef(e.data.name), [], e.data.name),
     onCellKeyDown: (e) => {
       if (!e.data) return;
       if (e.event.key === 'Enter') openTab(varRef(e.data.name), [], e.data.name);
+      else if (e.event.key === ' ') openTab(varRef(e.data.name), [], e.data.name, true);
       else if (isCopyKey(e.event)) { e.event.preventDefault(); copyValue(varTarget(e.data.name)); }
       else if (isCopyKey(e.event, true)) { e.event.preventDefault(); copyValue(varTarget(e.data.name), 'julia'); }
     },
@@ -343,8 +348,8 @@ function initVariableList() {
   });
 }
 
-function setVariables(scope, title, list) {
-  scopes[scope] = { title, vars: new Map(list.map((v) => [v.name, v])) };
+function setVariables(scope, title, list, refreshed) {
+  scopes[scope] = { title, vars: new Map(list.map((v) => [v.name, v])), refreshed };
   if (scope === shownScope) showScope(scope);
   drawScopeSwitch();
   for (const tab of tabs.values()) {
@@ -362,6 +367,7 @@ function showScope(scope) {
   load.disabled = !!scope;
   load.title = scope ? `Go to ${scopes[''].title} to load variables` : 'Load the variables of a JLD2 file';
   updateCount();
+  drawRefreshed();
   drawScopeSwitch();
 }
 
@@ -382,7 +388,7 @@ function drawScopeSwitch() {
 
 function startLocals(msg) {
   clearTimeout(localsTimer);
-  setVariables('locals', msg.title, msg.vars);
+  setVariables('locals', msg.title, msg.vars, msg.refreshed);
   if (followLocals) showScope('locals');
 }
 
@@ -401,6 +407,8 @@ function applyUpdate(msg) {
   const scope = msg.scope || '';
   if (!scopes[scope]) return;
   const { vars } = scopes[scope];
+  scopes[scope].refreshed = msg.refreshed;
+  drawRefreshed();
   const add = [], update = [], remove = [];
   for (const v of [...msg.added, ...msg.changed]) {
     (vars.has(v.name) ? update : add).push(v);
@@ -432,6 +440,73 @@ function updateCount() {
   const total = scopes[shownScope].vars.size;
   setText(document.getElementById('count'), shown === total ? `${total} variable${total === 1 ? '' : 's'}` : `${shown} of ${total}`);
 }
+
+// ---------------------------------------------------------------------------
+// Refreshing by hand, for what a background task changed inside a variable
+
+let refreshDone = null;   // called when the refresh that the user asked for has ended
+
+// Returns whether there was one.
+function endRefresh() {
+  const done = refreshDone;
+  refreshDone = null;
+  done?.();
+  return !!done;
+}
+
+async function refresh() {
+  // Before asking, as the update may come before the answer.
+  refreshDone ??= working('Refreshing the variables…');
+  try {
+    const { busy } = await request('refresh', {});
+    if (busy && endRefresh()) toast('Julia is running a command. The variables refresh when it finishes.');
+  } catch (err) {
+    endRefresh();
+    toast(err.message === 'not connected' || err.message === 'disconnected' ? 'Not connected to Julia, so the variables can\'t be refreshed.' : err.message, true);
+  }
+}
+
+// When all values of the variables listed were last read. The timed checks in between only see
+// variables that were set to something else, so they don't count.
+function drawRefreshed() {
+  const { refreshed } = scopes[shownScope];
+  let when = 'not yet';
+  if (refreshed) {
+    const at = new Date(refreshed);
+    const today = at.toDateString() === new Date().toDateString();
+    when = today ? at.toLocaleTimeString() : at.toLocaleString();
+  }
+  setText(document.getElementById('refreshtip'), `Refresh variables. Last refreshed: ${when}`);
+}
+
+// A tooltip that, unlike a `title`, also shows when the keyboard gets to `button`. As WCAG 1.4.13 asks,
+// Escape hides it, and it stays while the mouse is on it.
+function initTooltip(button, tip, draw) {
+  let timer = null;
+  const later = (f, ms) => { clearTimeout(timer); timer = setTimeout(f, ms); };
+  const hide = () => { clearTimeout(timer); tip.hidden = true; };
+  const show = () => {
+    clearTimeout(timer);
+    draw();
+    tip.hidden = false;
+    const b = button.getBoundingClientRect(), t = tip.getBoundingClientRect();
+    tip.style.left = `${Math.max(8, Math.min(b.left, document.documentElement.clientWidth - t.width - 8))}px`;
+    tip.style.top = `${b.bottom + t.height + 4 > innerHeight ? Math.max(0, b.top - t.height - 4) : b.bottom + 4}px`;
+  };
+  const leave = () => later(() => { if (!button.matches(':focus-visible')) hide(); }, 200);
+  button.addEventListener('pointerenter', () => later(show, 300));
+  button.addEventListener('pointerleave', leave);
+  tip.addEventListener('pointerenter', () => clearTimeout(timer));
+  tip.addEventListener('pointerleave', leave);
+  button.addEventListener('focus', () => { if (button.matches(':focus-visible')) show(); });
+  button.addEventListener('blur', hide);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hide(); }, true);
+  window.addEventListener('resize', hide);
+  window.addEventListener('scroll', hide, true);
+}
+
+document.getElementById('refresh').addEventListener('click', refresh);
+initTooltip(document.getElementById('refresh'), document.getElementById('refreshtip'), drawRefreshed);
 
 // ---------------------------------------------------------------------------
 // Tabs
@@ -528,6 +603,7 @@ function splitWith(tab, down) {
 function moveToPane(tab, pane, next = null) {
   const from = tab.pane;
   if (from === pane) return;
+  tab.setTemporary(false);   // the other pane may have one already
   const neighbour = tab.neighbour();
   // Elements lose their scroll position when they move in the document.
   const scrolled = [...tab.body.querySelectorAll('*')].filter((n) => n.scrollTop || n.scrollLeft).map((n) => [n, n.scrollTop, n.scrollLeft]);
@@ -553,14 +629,20 @@ function removePane(pane) {
 
 function tabKey(ref, path) { return ref.scope + '\u0000' + ref.name + '\u0000' + JSON.stringify(path); }
 
-function openTab(ref, path, title) {
+// A `temporary` tab takes the place of the pane's last one, unless that was kept. Opening its value
+// in the usual way keeps it.
+function openTab(ref, path, title, temporary = false) {
   const key = tabKey(ref, path);
-  let tab = tabs.get(key);
+  let tab = tabs.get(key), replaced = null;
   if (!tab) {
+    if (temporary) replaced = [...tabs.values()].find((t) => t.temporary && t.pane === focusedPane);
     tab = new Tab(key, ref, path, title);
     tabs.set(key, tab);
-  }
+    tab.setTemporary(temporary);
+    if (replaced) moveTab(tab, replaced.button);
+  } else if (!temporary) tab.setTemporary(false);
   activateTab(key);
+  if (replaced) closeTab(replaced.key);   // after the new one opened, as a pane without tabs goes away
   announce(`Opened ${title}`);
 }
 
@@ -622,6 +704,7 @@ function showTabMenu(tab, ev) {
   const left = all.slice(0, all.indexOf(tab)), right = all.slice(all.indexOf(tab) + 1);
   const move = (next) => () => { moveTab(tab, next); tab.button.scrollIntoView({ block: 'nearest', inline: 'nearest' }); };
   showMenu(ev, [
+    ...(tab.temporary ? [{ label: 'Keep open', action: () => tab.setTemporary(false) }] : []),
     ...(left.length ? [{ label: 'Move left', hint: 'Ctrl+Shift+PgUp', action: move(tab.button.previousElementSibling) }] : []),
     ...(right.length ? [{ label: 'Move right', hint: 'Ctrl+Shift+PgDn', action: move(tab.button.nextElementSibling?.nextElementSibling ?? null) }] : []),
     ...(canSplit() ? [
@@ -765,6 +848,26 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+// Docstrings come as HTML that Julia made of their Markdown, but a package can also write its own.
+// So only these elements are kept, without their attributes, and of others the text inside.
+const DOC_TAGS = new Set(['P', 'PRE', 'CODE', 'UL', 'OL', 'LI', 'EM', 'STRONG', 'BLOCKQUOTE', 'HR', 'BR', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'DIV', 'SUP', 'SUB']);
+
+function docNodes(parent) {
+  return [...parent.childNodes].flatMap((n) => {
+    if (n.nodeType === Node.TEXT_NODE) return [n.data];
+    if (n.nodeType !== Node.ELEMENT_NODE || n.matches('script, style, template')) return [];
+    const tag = n.tagName, inside = docNodes(n);
+    // Below the headings of the panel.
+    if (/^H[1-6]$/.test(tag)) return [el(`h${Math.min(6, Number(tag[1]) + 3)}`, {}, ...inside)];
+    // Links to other docstrings (`@ref`) lead nowhere here.
+    if (tag === 'A' && /^https?:/i.test(n.getAttribute('href') || '')) return [el('a', { href: n.getAttribute('href'), target: '_blank', rel: 'noopener noreferrer' }, ...inside)];
+    if (tag === 'IMG') return [n.getAttribute('alt') || ''];
+    if (!DOC_TAGS.has(tag)) return inside;
+    const kind = ['admonition', 'admonition-title'].find((c) => n.classList.contains(c));
+    return [el(tag.toLowerCase(), kind ? { class: kind } : {}, ...inside)];
+  });
+}
+
 class Tab {
   // `source`, the path and title of a table, makes this the tab of its pivot table.
   constructor(key, ref, path, title, source = null) {
@@ -788,6 +891,8 @@ class Tab {
     this.colKeys = {};           // the keys of the columns on this page, by column
     this.title = title;
     this.active = false;
+    this.temporary = false;      // whether the next variable that is clicked takes its place
+    this.closed = false;
     this.stale = false;
     this.loading = false;
     this.desc = null;
@@ -812,6 +917,7 @@ class Tab {
       if (e.target.classList.contains('close')) closeTab(key);
       else activateTab(key);
     });
+    this.button.addEventListener('dblclick', (e) => { if (!e.target.classList.contains('close')) this.setTemporary(false); });
     this.button.addEventListener('pointerdown', (e) => startTabDrag(this, e));
     this.button.addEventListener('contextmenu', (e) => showTabMenu(this, e));
     this.button.addEventListener('auxclick', (e) => { if (e.button === 1) closeTab(key); });
@@ -826,7 +932,7 @@ class Tab {
     this.exportBtn = el('button', { title: 'Save to a file', onclick: () => exportValue(this.target()) }, 'Export…');
     this.summaryBtn = el('button', { title: 'Statistics and plots of a column', 'aria-expanded': 'false', hidden: '', onclick: () => this.toggleSummary() }, 'Summary');
     this.pivotBtn = el('button', { title: 'Summarize this table in a pivot table', hidden: '', onclick: () => openPivot(this.ref, this.path, this.title) }, 'Pivot');
-    this.undoBtn = el('button', { title: 'Undo the last cell edit in this tab (Ctrl+Z)', hidden: '', onclick: () => this.undo() }, 'Undo');
+    this.undoBtn = el('button', { title: 'Undo the last edit in this tab (Ctrl+Z)', hidden: '', onclick: () => this.undo() }, 'Undo');
     this.editBtn = el('button', { title: 'Change the value', hidden: '', onclick: () => this.startEdit() }, 'Edit');
     this.sizeBtn = el('button', { title: 'Show the picture at its own size, instead of fitting it to the tab', hidden: '', onclick: () => this.toggleSize() }, 'Actual size');
     this.viewBtns = [['Array', false], ['Table', true]]
@@ -834,11 +940,14 @@ class Tab {
     this.viewSwitch = el('span', { class: 'switch', role: 'group', 'aria-label': 'Show as', hidden: '' }, ...this.viewBtns);
     this.sectionSwitch = el('span', { class: 'switch', role: 'group', 'aria-label': 'Section', hidden: '' });
     const copyBtn = el('button', { title: 'Copy all of it to the clipboard', onclick: () => copyValue(this.target()) }, 'Copy');
+    // Not for a pivot table, which has a pane there already.
+    this.docsBtn = source ? null : el('button', { title: 'Show the docstrings of the variable and its type', 'aria-expanded': 'false', onclick: () => this.toggleDocs() }, 'Docs');
+    this.docs = null;            // the pane with the docstrings, if it is open
     const juliaBtn = el('button', { title: 'Copy Julia code that rebuilds it, to paste into the REPL', onclick: () => copyValue(this.target(), 'julia') }, 'Copy as Julia');
     this.body = el('div', { class: 'tabbody', id: bodyId, role: 'tabpanel', 'aria-labelledby': tabId },
       el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl, this.viewEl,
-        el('span', { class: 'actions' }, this.sectionSwitch, this.viewSwitch, this.sizeBtn, this.undoBtn, this.summaryBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn)),
-      this.banner, source ? el('div', { class: 'pivotrow' }, this.content, this.pivot.el) : this.content);
+        el('span', { class: 'actions' }, this.sectionSwitch, this.viewSwitch, this.sizeBtn, this.undoBtn, this.summaryBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn, this.docsBtn)),
+      this.banner, this.row = el('div', { class: 'tabrow' }, this.content, source ? this.pivot.el : null));
     this.pane.bodies.append(this.body);
     this.load();
   }
@@ -927,28 +1036,49 @@ class Tab {
     if (on && this.stale) this.load();
   }
 
-  markStale() {
+  // `edited` says that a value was edited, maybe inside an open entry of a tree, which the description
+  // of the tree doesn't show.
+  markStale(edited = false) {
     this.stale = true;
+    if (edited) this.redrawTree = true;
     if (this.active) this.load();
   }
 
   setGone(gone) {
     this.gone = gone;
     this.button.classList.toggle('gone', gone);
-    if (gone) this.tabEl.setAttribute('aria-description', this.banner.textContent);
-    else this.tabEl.removeAttribute('aria-description');
     this.banner.hidden = !gone;
+    this.describeTab();
+  }
+
+  setTemporary(on) {
+    if (on === this.temporary) return;
+    this.temporary = on;
+    this.button.classList.toggle('temporary', on);
+    this.tabEl.title = on ? `${this.rootTitle} (temporary, double-click to keep it open)` : this.rootTitle;
+    this.describeTab();
+  }
+
+  // Say what the look of the tab shows.
+  describeTab() {
+    const text = [this.temporary && 'Temporary tab.', this.gone && this.banner.textContent].filter(Boolean).join(' ');
+    if (text) this.tabEl.setAttribute('aria-description', text);
+    else this.tabEl.removeAttribute('aria-description');
   }
 
   async load() {
+    if (this.closed) return;
     if (this.loading) { this.reloadAfter = true; return; }
     this.loading = true;
     this.stale = false;
-    const { asTable, section } = this;
+    const { asTable, section, redrawTree } = this;
+    this.redrawTree = false;
     try {
       if (this.pivot) await this.pivot.loadFields();
       const d = await request('describe', { ...this.ref, path: this.path, from: this.pageStart(this.path) });
+      if (this.closed) return;
       this.setGone(false);
+      this.loadDocs();
       if (section !== this.section) return;   // the user switched meanwhile, which loads the other one
       const sections = this.pivot ? [] : d.sections || [];
       if (section !== null && !sections.includes(section)) {   // the variable is something else now
@@ -965,8 +1095,10 @@ class Tab {
       // also if the variable was something else before.
       else if (d.opentable && !this.asTable && !this.pickedView && (!this.desc || (d.plainview && !this.desc.tableview))) this.showAsTable(true);
       // Not what was asked for last, if the user switched views meanwhile.
-      else if (asTable === this.asTable) this.render(d);
+      else if (asTable === this.asTable) this.render(d, redrawTree);
     } catch (err) {
+      if (this.closed) return;
+      this.redrawTree ||= redrawTree;
       if (err.gone) this.setGone(true);
       else if (err.busy) {
         // The update after the command loads the tab again.
@@ -995,15 +1127,16 @@ class Tab {
     }
   }
 
-  render(d) {
+  render(d, redrawTree = false) {
     // Don't throw away what the user is typing. If the value changed meanwhile, saving
     // is refused because the version is old, and the tab then reloads.
-    if (this.editing) return;
+    if (this.editing) { this.redrawTree ||= redrawTree; return; }
     const prev = this.desc;
     this.applySlice(d);
     // Nothing to redraw if only the version moved (for example after an in-place edit
     // the text view can't see), unless it is a grid, whose rows may have changed.
-    if (prev && d.kind !== 'grid' && d.kind !== 'table' && sameDescription(prev, d)) {
+    const redraw = d.kind === 'tree' && redrawTree && this.expanded.size > 0;
+    if (prev && !redraw && d.kind !== 'grid' && d.kind !== 'table' && sameDescription(prev, d)) {
       this.desc = d;
       return;
     }
@@ -1183,11 +1316,12 @@ class Tab {
     this.sizeBtn.setAttribute('aria-pressed', String(this.actualSize));
   }
 
-  // Edit a number, string, symbol or character variable. Julia rebinds it.
+  // Edit a number, string, symbol or character variable, which Julia rebinds, or a field that holds one.
   startEdit() {
     const d = this.desc;
     if (!d || !d.editable || d.kind !== 'text' || this.editing) return;
     this.editing = true;
+    this.setTemporary(false);
     this.editBtn.hidden = true;
     const multiline = d.editkind === 'string';
     const input = multiline
@@ -1202,7 +1336,8 @@ class Tab {
     };
     const save = async () => {
       try {
-        await request('set_value', { ...this.ref, value: input.value, version: d.version, from: this.editId });
+        if (this.path.length) await this.setField(this.path, d, input.value);
+        else await request('set_value', { ...this.ref, value: input.value, version: d.version, from: this.editId });
         toast(`Changed ${this.title}`);
         done();
       } catch (err) {
@@ -1223,6 +1358,73 @@ class Tab {
     this.content.append(bar, input);
     input.focus();
     if (!multiline) input.select();
+  }
+
+  // Set the field of a mutable struct at `path`, which `d` described when the edit started.
+  setField(path, d, value) {
+    this.redrawTree = true;   // before Julia sends an `update`, so that the tree is drawn again only once
+    return request('set_field', { ...this.ref, path, tab: this.path, value, old: d.edittext, version: d.version, from: this.editId });
+  }
+
+  // Edit a field in its entry `li` of the tree. As in a grid, leaving the editor saves too.
+  async editField(li, path, title) {
+    if (this.editing) return;
+    let d;
+    try {
+      d = await request('describe', { ...this.ref, path });
+    } catch (err) {
+      toast(err.message, true);
+      return;
+    }
+    if (this.editing || !this.tree) return;
+    // The tree may have been drawn again meanwhile.
+    if (!this.tree.contains(li)) li = [...this.tree.querySelectorAll('[role="treeitem"]')].find((n) => n.dataset.entry === li.dataset.entry);
+    if (!li) return;
+    if (!d.editable || d.kind !== 'text') { toast(`${title} can't be edited`, true); this.markStale(true); return; }
+    this.editing = true;
+    this.setTemporary(false);
+    const multiline = /[\r\n]/.test(d.edittext);
+    const input = el(multiline ? 'textarea' : 'input', {
+      class: 'fieldeditor', spellcheck: 'false', 'aria-label': `New value of ${title}`,
+      title: `${multiline ? 'Ctrl+Enter' : 'Enter'} to save, Esc to cancel${d.editkind === 'string' ? '. The text is saved as typed, without quotes.' : ''}`,
+    });
+    input.value = d.edittext;
+    const start = input.value;   // an <input> or <textarea> changes some line breaks
+    const val = li.querySelector('.val');
+    let state = 'open';
+    const close = () => {
+      if (state === 'closed') return;
+      state = 'closed';
+      this.editing = false;
+      const focused = document.activeElement === input;
+      input.replaceWith(val);
+      if (focused) li.focus({ preventScroll: true });
+      this.markStale();   // also what changed while the tab waited for the edit to end
+    };
+    const save = async (leaving = false) => {
+      if (state !== 'open') return;
+      if (input.value === start) { close(); return; }
+      state = 'saving';
+      try {
+        await this.setField(path, d, input.value);
+        toast(`Changed ${title}`);
+        close();
+      } catch (err) {
+        toast(err.message, true);
+        state = 'open';
+        if (leaving || document.activeElement !== input || /changed since/.test(err.message)) close();
+      }
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); if (state === 'open') close(); }
+      else if (e.key === 'Enter' && (!multiline || e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); }
+    });
+    // Not if the window itself is left, as the focus is then still here.
+    input.addEventListener('blur', () => { if (document.activeElement !== input) save(true); });
+    for (const type of ['dblclick', 'contextmenu']) input.addEventListener(type, (e) => e.stopPropagation());
+    val.replaceWith(input);
+    input.focus();
+    input.select();
   }
 
   // The path and title of the value in a grid cell, to open it in its own tab:
@@ -1340,14 +1542,20 @@ class Tab {
     }
   }
 
-  // Undo the last cell edit made in this tab, and show the cell.
+  // Undo the last edit made in this tab, and show the cell.
   async undo() {
     let res;
+    this.redrawTree = true;   // as in `setField`
     try {
       res = await request('undo', { ...this.ref, path: this.path, from: this.editId });
     } catch (err) {
       toast(err.message, true);
       if (!err.busy) this.markStale();   // the edit was dropped, so the button may go
+      return;
+    }
+    if (res.field !== undefined) {
+      this.markStale();
+      toast(`Undid the edit of ${res.field}: back to ${res.value === '' ? 'empty text' : res.value}`);
       return;
     }
     const d = this.desc;
@@ -1568,7 +1776,7 @@ class Tab {
       readOnlyEdit: true,
       // What the user saw when they started typing. Julia refuses the edit if the cell
       // holds something else by now.
-      onCellEditingStarted: (e) => { this.editedValue = e.value; this.editedPath = this.gridPath(); },
+      onCellEditingStarted: (e) => { this.setTemporary(false); this.editedValue = e.value; this.editedPath = this.gridPath(); },
       onCellEditRequest: (e) => this.editCell(e, colIndex, rowfirst, isTable),
       stopEditingWhenCellsLoseFocus: true,
       onCellKeyDown: (e) => {
@@ -1736,6 +1944,50 @@ class Tab {
     this.panel.scrollTop = scroll;
   }
 
+  toggleDocs() {
+    if (this.docs) { this.closeDocs(); return; }
+    this.docsShown = null;
+    this.docs = el('aside', { class: 'docs', 'aria-label': 'Documentation' },
+      el('header', {}, el('h2', {}, 'Documentation'),
+        el('button', { title: 'Close the documentation', 'aria-label': 'Close the documentation', onclick: () => this.closeDocs() }, '×')),
+      el('div', { class: 'docstrings' }, el('p', { class: 'muted' }, 'Loading…')));
+    this.row.append(this.docs);
+    this.docsBtn.setAttribute('aria-expanded', 'true');
+    this.loadDocs();
+  }
+
+  closeDocs() {
+    const focused = this.docs.contains(document.activeElement);
+    this.docs.remove();
+    this.docs = null;
+    this.docsBtn.setAttribute('aria-expanded', 'false');
+    if (focused) this.docsBtn.focus();
+  }
+
+  // Also each time the tab loads, as the variable may have another type by then.
+  async loadDocs() {
+    const pane = this.docs;
+    if (!pane) return;
+    const turn = this.docsTurn = (this.docsTurn || 0) + 1;
+    let docs, error;
+    try {
+      docs = await request('docs', { ...this.ref, path: this.rootPath });
+    } catch (err) {
+      if (this.docsShown) return;   // keep what is there
+      error = err.busy ? 'Julia is running a command. The documentation loads when it finishes.' : err.message;
+      if (err.busy) this.stale = true;
+    }
+    if (turn !== this.docsTurn || pane !== this.docs) return;
+    const box = pane.querySelector('.docstrings');
+    if (error) { box.replaceChildren(el('p', { class: 'muted' }, error)); return; }
+    const shown = JSON.stringify(docs);
+    if (shown === this.docsShown) return;   // so that it stays scrolled where it is
+    this.docsShown = shown;
+    box.replaceChildren(...docs.map((d) => el('section', {}, el('h3', {}, d.title),
+      ...(d.html == null ? [el('pre', {}, d.text)] : docNodes(new DOMParser().parseFromString(d.html, 'text/html').body)))));
+    pane.scrollTop = 0;
+  }
+
   columnPager(d, c0, c1) {
     const ncols = d.ncols;
     const label = (j) => (d.kind === 'table' ? j + 1 : d.colfirst + j);
@@ -1833,6 +2085,7 @@ class Tab {
       ArrowLeft: () => { if (open === 'true') twisty.click(); else go(parent); },
       ' ': () => { if (open) twisty.click(); },
       Enter: () => item.querySelector('.node').dispatchEvent(new MouseEvent('dblclick')),
+      F2: () => item.editField?.(),
     };
     if (!Object.hasOwn(keys, e.key)) return;
     e.preventDefault();
@@ -1897,13 +2150,15 @@ class Tab {
     });
     const path = child.step ? [...parentPath, child.step] : null;
     const title = child.step ? childTitle(parentTitle, child) : parentTitle;
+    const editable = path && child.editable && !READONLY;
     const twisty = el('span', { class: 'twisty', 'aria-hidden': 'true' }, child.expandable ? '▸' : '');
-    const row = el('div', { id, class: 'node', title: path ? 'Double-click to open in a tab' : '' },
+    const row = el('div', { id, class: 'node', title: path ? `Double-click to open in a tab${editable ? ', F2 to edit' : ''}` : '' },
       twisty,
       el('span', { class: 'key' }, child.label), ' ',
       el('span', { class: 'val' }, el('span', { class: 't' }, type), ' ', child.preview));
     li.append(row);
     if (child.expandable && path) li.setAttribute('aria-expanded', 'false');
+    if (editable) li.editField = () => this.editField(li, path, title);
     let expanded = false, sub = null;
     const pathKey = path ? JSON.stringify(path) : null;
     const toggle = async () => {
@@ -1932,6 +2187,7 @@ class Tab {
       const t = { ref: this.ref, path, title };
       showMenu(e, [
         { label: 'Open', action: () => openTab(this.ref, path, title) },
+        ...(editable ? [{ label: 'Edit value', hint: 'F2', action: li.editField }] : []),
         { label: 'Copy', action: () => copyValue(t) },
         { label: 'Copy as Julia code', action: () => copyValue(t, 'julia') },
         { label: exportLabel(child.tabular), action: () => exportValue(t) },
@@ -1945,6 +2201,7 @@ class Tab {
   }
 
   destroy() {
+    this.closed = true;
     this.clear();
     this.button.remove();
     this.body.remove();
@@ -2203,6 +2460,7 @@ async function copyValue(t, mode = 'copy') {
   try {
     const res = await fetch(dataUrl(t, mode));
     if (res.ok && res.headers.get('Content-Type') === 'image/png') {
+      if (!navigator.clipboard) throw new Error('The browser only copies images on the computer that Julia runs on. Export it instead.');
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': await res.blob() })]);
       toast(`Copied ${t.title} as an image`);
       return;

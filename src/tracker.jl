@@ -7,6 +7,9 @@
 #   * A timer, every `poll_interval` seconds, that catches what the hook can't see:
 #     commands that threw before the watcher saw them finish, `@async` tasks, and code
 #     run outside the REPL. It compares only identity and size, so it is cheap.
+#
+# A command can wait for input itself, as a terminal menu does. It is paused then, so values can be
+# read, and each key that is pressed counts as a command. They can't be edited (see `prompting`).
 
 mutable struct VarEntry
     fingerprint::Any
@@ -24,6 +27,7 @@ mutable struct Tracker
     onchange::Any                # (added, changed, removed, command::Bool) -> nothing
     isactive::Any                # () -> Bool: skip work when nobody is watching
     isidle::Any                  # () -> Bool: whether values can be read safely
+    isprompt::Any                # () -> Bool: whether that is only as a command waits for input
     timer::Union{Nothing,Timer}
     tasks::Vector{Task}
     hook::Any
@@ -31,14 +35,30 @@ mutable struct Tracker
     shown::Any                   # (name, value) -> Bool: which variables to track
     sync::Any                    # (kind) -> Bool: called before each scan (see `sync!`)
     plutorun::Any                # the last run of a Pluto notebook that was seen
+    refreshed::Float64           # when the last complete full scan began, or 0. Guarded by `lock`
 end
 
-function Tracker(mod::Module; onchange = (args...) -> nothing, isactive = () -> true, isidle = julia_idle, shown = (name, value) -> true)
+function Tracker(mod::Module; onchange = (args...) -> nothing, isactive = () -> true, isidle = julia_idle,
+        isprompt = isidle === julia_idle ? at_prompt : () -> false, shown = (name, value) -> true)
     return Tracker(mod, ReentrantLock(), ReentrantLock(), Dict{Symbol,VarEntry}(), 1, 0,
-        Channel{Symbol}(64), onchange, isactive, isidle, nothing, Task[], nothing, Channel{Nothing}(1), shown, kind -> false, nothing)
+        Channel{Symbol}(64), onchange, isactive, isidle, isprompt, nothing, Task[], nothing, Channel{Nothing}(1), shown, kind -> false, nothing, 0.0)
 end
+
+"""
+    heldvalue(x)
+
+The value that `x` holds and that can be replaced by another, as in an `Observable`, or `x` itself if it isn't such a
+container. A timed scan then notices when it is replaced. What is inside can't be edited through `x`.
+"""
+heldvalue(@nospecialize(x)) = x
 
 function fingerprint(@nospecialize(x))
+    held = _orusual(heldvalue, Any, x)
+    fp = _fingerprint(x)
+    return held === x ? fp : (fp, _fingerprint(held))
+end
+
+function _fingerprint(@nospecialize(x))
     shape = try
         if x isa AbstractArray
             size(x)
@@ -126,6 +146,7 @@ this returns: the caller must then ask for another one.
 """
 function scan!(t::Tracker; full::Bool = false, command::Bool = false)
     @lock t.scanlock begin
+        began = time()
         added = Dict{String,Any}[]
         changed = Dict{String,Any}[]
         removed = String[]
@@ -177,6 +198,7 @@ function scan!(t::Tracker; full::Bool = false, command::Bool = false)
                 end
             end
             command && (t.commands += 1)
+            full && !interrupted && (t.refreshed = began)
         end
         if command || !isempty(added) || !isempty(changed) || !isempty(removed)
             try
@@ -194,6 +216,12 @@ function snapshot(t::Tracker)
     infos = @lock t.lock [copy(e.info) for e in values(t.vars)]
     sort!(infos; by = i -> lowercase(i["name"]))
     return infos
+end
+
+"When all values were last read, in milliseconds since 1970 as JavaScript counts, or `nothing`. A timed scan reads only some."
+function refreshed_at(t::Tracker)
+    at = @lock t.lock t.refreshed
+    return at == 0 ? nothing : round(Int, 1000 * at)
 end
 
 "The current value of a tracked variable, or `nothing` if it is gone."
@@ -234,6 +262,38 @@ function repl_idle(backend = _repl_backend())
     end
 end
 
+"The task that runs the REPL's commands, once one has run."
+const REPL_TASK = Ref{Union{Nothing,Task}}(nothing)
+
+"""
+Whether a REPL command is running, but waits for the keyboard, as in `readline` or a menu of
+`REPL.TerminalMenus`. It must be the command's own task that waits: if only another one does, such as
+one that looks for a key to stop at, the command goes on meanwhile.
+"""
+function prompting()
+    backend, task = _repl_backend(), REPL_TASK[]
+    (backend === nothing || task === nothing) && return false
+    try
+        return backend.in_eval && task.queue !== nothing && task.queue === stdin.cond.waitq
+    catch
+        return false
+    end
+end
+
+"If a command waits for the keyboard, wait until something is typed."
+function _wait_for_input()
+    cond = stdin.cond
+    # This only waits beside the command, and reads nothing. What is typed wakes up both, and can't
+    # arrive between the check and the wait, as that needs the lock.
+    lock(cond)
+    try
+        prompting() && wait(cond)
+    finally
+        unlock(cond)
+    end
+    return
+end
+
 "Wait up to `timeout` seconds for the running command to end; `true` if none is running."
 wait_idle(t::Tracker, timeout::Real) = t.isidle() || timedwait(t.isidle, timeout; pollint = 0.005) === :ok
 
@@ -242,7 +302,7 @@ function request_scan(t::Tracker, kind::Symbol)
     # Never block: if a scan is already queued it will see the same state.
     if !isready(t.requests) || kind !== :poll
         try
-            put!(t.requests, kind)
+            @lock t.requests (isfull(t.requests) || put!(t.requests, kind))
         catch
         end
     end
@@ -253,6 +313,13 @@ end
 # task. So it must not start a task: that changes the random numbers of the tasks that the user
 # starts, also after `Random.seed!`. Nor may it throw, as the command then wouldn't run.
 function _command_started(t::Tracker)
+    REPL_TASK[] = current_task()
+    _signal(t)
+    return nothing
+end
+
+"Wake up the task that asks for a scan when the command has ended."
+function _signal(t::Tracker)
     try
         # If a signal is waiting already, the scan that follows it covers this command too.
         isready(t.started) || put!(t.started, nothing)
@@ -262,12 +329,20 @@ function _command_started(t::Tracker)
     return nothing
 end
 
-"Ask for a scan after each command. Runs until the tracker stops."
+"How long to wait, in seconds, after a key was pressed, as more may follow."
+const KEY_DELAY = 0.05
+
+"Ask for a scan after each command, and each time that one waits for input. Runs until the tracker stops."
 function _watchloop(t::Tracker)
     for _ in t.started
         sleep(0.002)
-        _wait_while(() -> isopen(t.started) && !repl_idle())
-        request_scan(t, :command)
+        while true
+            _wait_while(() -> isopen(t.started) && !repl_idle() && !t.isprompt())
+            request_scan(t, :command)
+            isopen(t.started) && !repl_idle() || break
+            _wait_for_input()
+            sleep(KEY_DELAY)
+        end
     end
 end
 
@@ -326,6 +401,8 @@ function start!(t::Tracker; poll_interval::Real = 0.5)
     end
     # Last, so that the watcher is there when the first command signals it.
     install_hook!(t)
+    # The hook missed the command that called this, which may go on to show a menu.
+    repl_idle() || _command_started(t)
     return t
 end
 
@@ -357,7 +434,7 @@ function _spawn_loop(loop, t::Tracker; delay::Real = 0)
             @debug "VariableExplorer: a task ended and starts again" loop exception = (err, catch_backtrace())
             # Not at once, in case it fails each time.
             _spawn_loop(loop, t; delay = 0.1)
-            _command_started(t)        # what it was about to do may be lost, so scan again
+            _signal(t)                 # what it was about to do may be lost, so scan again
             err isa InterruptException && rethrow()
         end
     end

@@ -9,6 +9,7 @@ import Infiltrator
 import LabelledArrays
 import LinearAlgebra
 import NamedArrays
+import Observables
 import CategoricalArrays
 import DataStructures
 import Dictionaries
@@ -1043,6 +1044,46 @@ end
 
 juliacode(x) = sprint(VE.write_julia, x)
 
+"A documented type."
+struct Documented{T}
+    a::T
+end
+struct Undocumented
+    b::Int
+end
+
+@testset "docstrings of a variable and its type" begin
+    m = Module(:DocsTest)
+    Core.eval(m, quote
+        "The **own** docstring."
+        a = $(Documented(1))
+        b = $(Documented(Undocumented(2)))
+        t = (x = [1, 2], y = [3, 4])
+        fs = Any[sin, Int, x -> x]
+    end)
+    srv, ask, _ = asker(m)
+    titles(name, more...) = [d["title"] for d in ask("docs", name, more...)]
+    own, type = ask("docs", "a")
+    @test own["title"] == "a" && occursin("The <strong>own</strong> docstring.", own["html"])
+    @test type["title"] == "Documented" && occursin("A documented type.", type["html"])
+    @test titles("b") == ["Documented"]
+    # Inside a variable, whose docstring isn't about that. A type without one has a summary.
+    @test titles("a", "path" => [Dict("f" => 1)]) == ["Int64"]
+    undocumented = only(ask("docs", "b", "path" => [Dict("f" => 1)]))
+    @test undocumented["title"] == "Undocumented" && occursin("No documentation found", undocumented["html"]) && occursin("b ::", undocumented["html"])
+    # Functions and types say what they are themselves.
+    @test titles("fs", "path" => [Dict("i" => 1)]) == ["sin"] && titles("fs", "path" => [Dict("i" => 2)]) == ["Int64"]
+    @test length(titles("fs", "path" => [Dict("i" => 3)])) == 1
+    # A type that only says how something is shown isn't explained.
+    layout = Dict("rows" => [Dict("col" => "x")], "columns" => [], "values" => [], "filters" => [])
+    @test VE._resolve(srv, Core.eval(m, :t), [Dict("p" => layout)]) isa VE.PivotTable
+    @test titles("t", "path" => [Dict("p" => layout)]) == ["NamedTuple"]
+    @test haskey(VE._docentry("x", Docs.Text("plain")), "html") || VE._docentry("x", Docs.Text("plain"))["text"] == "plain"
+    # A debugger's locals have none of their own.
+    srv.session = VE.DebugSession("here", m, (name, value) -> true, () -> true)
+    @test titles("a") == ["Documented"]
+end
+
 @testset "opening a row source doesn't use it up" begin
     m = Module(:ReadOnceTest)
     Core.eval(m, :(c = $(Cursor(3)); nested = (c = $(Cursor(2)), n = 1)))
@@ -1455,6 +1496,61 @@ end
     y[777], y[55_555] = 50, NaN
     a, b = VE.thin_line(x, y)
     @test length(a) < 6000 && issorted(a) && maximum(filter(isfinite, b)) == 50 && any(isnan, b) && (first(a), last(a)) == (1, 100_000)
+end
+
+@testset "observables" begin
+    x = Observables.Observable([1, 2, 3])
+    doubled = map(v -> 2v, x)
+    seen = Ref(0)
+    count_calls(v) = (seen[] += 1)
+    Observables.on(count_calls, x; priority = 10)
+    Observables.on(println, doubled)
+    Observables.onany((a, b) -> nothing, x, doubled)
+    info = VE.listinfo(x)
+    @test info["preview"] == "[1, 2, 3]" && info["size"] == "3" && info["type"] == "Observable{Vector{Int64}}"
+    @test sectionnames(x) == ["Value", "Listeners"] && sectionnames(doubled) == ["Value", "Listeners", "Inputs"]
+    @test sectionvalue(x, "Value") === x[] && sectionvalue(doubled, "Value") == [2, 4, 6]
+    rows = sectionrows(x, "Listeners")
+    @test [r[1:2] for r in rows] == [[10, "calls count_calls"], [0, "updates an Observable{Vector{Int64}}, now [2, 4, 6]"], [0, "calls an anonymous function"]]
+    @test all(r -> occursin(r"^runtests\.jl:\d+$", r[3]), rows)
+    @test first(sectionrows(doubled, "Listeners"))[2] == "calls println"
+    @test [r[1:2] for r in sectionrows(doubled, "Inputs")] == [["Observable{Vector{Int64}}", "[1, 2, 3]"]]
+    @test seen[] == 0                                   # looking at it runs nothing
+
+    # Without a value, with one of any type, and what isn't a function.
+    unset = Observables.Observable{Vector{Int}}()
+    @test VE.listinfo(unset)["preview"] == "#undef" && sectionnames(unset) == ["Listeners"] && isempty(sectionrows(unset, "Listeners"))
+    @test VE.fingerprint(unset) == VE.fingerprint(unset)
+    any_value = Observables.Observable{Any}(nothing)
+    @test sectionvalue(any_value, "Value") === nothing && VE.preview(any_value) == "nothing"
+    copy(any_value)
+    @test sectionrows(any_value, "Listeners") == [[0, "updates an Observable{Any}, now nothing", ""]]
+    @test sectionvalue(Observables.Observable{Any}(sin), "Value") === sin
+
+    # A timed scan notices a new value, and the tabs then show it. Nothing inside can be edited.
+    m = Module(:ObservableTest)
+    Core.eval(m, :(x = $x; plain = (a = [1, 2],)))
+    t = VE.Tracker(m; isidle = () -> true)
+    srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    t.onchange = (a, c, r, cmd) -> VE.on_tracker_change(srv, a, c, r, cmd)
+    ask(type; more...) = VE.handle_message(srv, JSON.json(Dict("type" => type, "name" => "x", (String(k) => v for (k, v) in more)...)))
+    VE.scan!(t; full = true)
+    value = [Dict("section" => "Value")]
+    d = ask("describe"; path = value)["data"]
+    @test d["kind"] == "grid" && !d["editable"] && d["sections"] == ["Value", "Listeners"] && d["sectionplain"] == "Fields"
+    @test isempty(VE.scan!(t).changed)
+    x[] = [7, 8, 9, 10]
+    @test only(VE.scan!(t).changed)["preview"] == "[7, 8, 9, 10]"
+    @test ask("slice"; path = value, r0 = 0, r1 = 4, c0 = 0, c1 = 1)["data"]["rows"] == [[7], [8], [9], [10]]
+    x[] = [7, 8, 9, 11]                                 # as many
+    @test length(VE.scan!(t).changed) == 1
+    field = [Dict("f" => findfirst(==(:val), fieldnames(typeof(x))))]
+    for path in (value, field)
+        @test !ask("describe"; path)["data"]["editable"]
+        r = ask("set_cell"; path, row = 1, col = 0, old = 7, value = "0", version = VE.version_of(t, "x"))
+        @test !r["ok"] && occursin("can't be edited", r["error"]) && x[][1] == 7
+    end
+    @test ask("describe"; name = "plain", path = [Dict("f" => 1)])["data"]["editable"]
 end
 
 @testset "graphs" begin
@@ -2601,6 +2697,124 @@ end
     end
 end
 
+@testset "editing fields of mutable structs" begin
+    m = Module(:FieldTest)
+    Core.eval(m, quote
+        using Dates, Observables
+        mutable struct Settings
+            rate::Float64
+            const id::Int
+            @atomic count::Int
+            label::String
+            maybe::Union{Nothing,Int}
+            any::Any
+            day::Date
+            unset::Vector{Int}
+            Settings() = new(0.5, 1, 2, "a", nothing, 1, Date(2024))
+        end
+        mutable struct Checked
+            n::Int
+            twice::Int
+        end
+        function Base.setproperty!(c::Checked, name::Symbol, v)
+            name === :n || error("only n can be set")
+            v >= 0 || error("must not be negative")
+            setfield!(c, :twice, 2v)
+            return setfield!(c, :n, v)
+        end
+        mutable struct Hidden
+            x::Int
+        end
+        Base.propertynames(::Hidden) = (:y,)
+        struct Frozen
+            n::Int
+            inner::Settings
+        end
+        s = Settings()
+        deep = Dict("k" => [Frozen(1, s)])
+        checked = Checked(1, 2)
+        hidden = Hidden(1)
+        set = Set([s])
+        obs = Observable(s)
+        job = Task(() -> 1)
+    end)
+    t = VE.Tracker(m; isidle = () -> true)
+    srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.Edit[])
+    VE.scan!(t; full = true)
+    ask(type, name, path; more...) = VE.handle_message(srv, JSON.json(Dict("type" => type, "name" => name, "path" => path, (String(k) => v for (k, v) in more)...)))
+    at(T, field) = Dict("f" => Base.fieldindex(T, field))
+    function set(name, path, text; tab = path[1:end-1], old = ask("describe", name, path)["data"]["edittext"])
+        return ask("set_field", name, path; value = text, old, tab, version = VE.version_of(t, name))
+    end
+    S = m.Settings
+    marked(name, path = []) = [c["label"] for c in ask("children", name, path)["data"]["children"] if get(c, "editable", false)]
+
+    @test marked("s") == ["rate", "count", "label", "maybe", "any", "day"]
+    @test [c["label"] for c in ask("describe", "s", [])["data"]["children"] if get(c, "editable", false)] == marked("s")
+    r = set("s", [at(S, :rate)], "2")
+    @test r["ok"] && r["data"]["value"] == 2 && r["data"]["undo"] == 1 && m.s.rate === 2.0
+    @test set("s", [at(S, :count)], "5")["ok"] && (@atomic m.s.count) == 5
+    @test set("s", [at(S, :label)], "nothing\n b ")["ok"] && m.s.label == "nothing\n b "
+    @test set("s", [at(S, :maybe)], "3")["ok"] && m.s.maybe === 3
+    @test set("s", [at(S, :maybe)], "nothing")["ok"] && m.s.maybe === nothing
+    @test set("s", [at(S, :day)], "2024-02-03")["ok"] && m.s.day == Date(2024, 2, 3)
+    @test occursin("isn't a valid", set("s", [at(S, :rate)], "1 + 1")["error"]) && m.s.rate == 2
+
+    # A field of any type keeps the type of its value if it can, and only takes literals.
+    @test set("s", [at(S, :any)], "2")["ok"] && m.s.any === 2
+    @test set("s", [at(S, :any)], "2.5")["ok"] && m.s.any === 2.5
+    @test !set("s", [at(S, :any)], "exit()")["ok"] && m.s.any === 2.5
+    @test set("s", [at(S, :any)], "\"7\"")["ok"] && m.s.any == "7"
+    @test set("s", [at(S, :any)], "8")["ok"] && m.s.any == "8"
+    m.s.any = :a
+    @test set("s", [at(S, :any)], "b")["ok"] && m.s.any === :b
+    m.s.any = Date(2024)
+    @test set("s", [at(S, :any)], "2025-01-01")["ok"] && m.s.any === Date(2025)
+
+    # Refused: a field that changed meanwhile, `const`, `#undef`, and what isn't a field.
+    old = ask("describe", "s", [at(S, :rate)])["data"]["edittext"]
+    m.s.rate = 9
+    @test occursin("changed since", set("s", [at(S, :rate)], "1"; old)["error"]) && m.s.rate == 9
+    @test !set("s", [at(S, :id)], "4"; old = "1")["ok"] && m.s.id == 1
+    @test !ask("describe", "s", [at(S, :id)])["data"]["editable"]
+    @test !set("s", [Dict("f" => 99)], "4"; old = "1")["ok"]
+    @test !set("s", [], "4"; tab = [], old = "1")["ok"]
+
+    # Inside other values, also immutable ones, but not in a set or an observable.
+    frozen = [Dict("k" => VE._keyid(m.deep, "k")), Dict("a" => [1])]
+    @test isempty(marked("deep", frozen)) && !set("deep", [frozen; Dict("f" => 1)], "4"; old = "1")["ok"]
+    @test marked("deep", [frozen; Dict("f" => 2)]) == marked("s")
+    @test set("deep", [frozen; Dict("f" => 2); at(S, :rate)], "0.1")["ok"] && m.s.rate == 0.1
+    element = [Dict("e" => VE._keyid(m.set, m.s))]
+    @test isempty(marked("set", element)) && !set("set", [element; at(S, :rate)], "1"; old = "0.1")["ok"]
+    for path in ([Dict("section" => "Value")], [at(typeof(m.obs), :val)])
+        @test isempty(marked("obs", path)) && !set("obs", [path; at(S, :rate)], "1"; old = "0.1")["ok"]
+    end
+    @test isempty(marked("obs")) && isempty(marked("job")) && isempty(marked("hidden"))
+    @test m.s.rate == 0.1
+
+    # A type can check what is set.
+    @test set("checked", [Dict("f" => 1)], "4")["ok"] && (m.checked.n, m.checked.twice) == (4, 8)
+    @test occursin("must not be negative", set("checked", [Dict("f" => 1)], "-1")["error"]) && m.checked.n == 4
+    @test occursin("only n can be set", set("checked", [Dict("f" => 2)], "1")["error"])
+
+    # Undoing.
+    r = ask("undo", "checked", [])["data"]
+    @test r["field"] == "n" && r["value"] == 1 && r["undo"] == 0 && (m.checked.n, m.checked.twice) == (1, 2)
+    set("checked", [Dict("f" => 1)], "4")
+    m.checked.n = 5
+    @test occursin("field changed", ask("undo", "checked", [])["error"]) && m.checked.n == 5
+    inner = [frozen; Dict("f" => 2)]
+    @test ask("undo", "deep", inner)["ok"] && m.s.rate == 9
+    set("deep", [inner; at(S, :rate)], "0.1")
+    m.deep["k"][1] = m.Frozen(1, m.Settings())
+    m.deep["k"][1].inner.rate = 0.1
+    @test occursin("struct was replaced", ask("undo", "deep", inner)["error"]) && m.deep["k"][1].inner.rate == 0.1
+
+    srv.readonly = true
+    @test isempty(marked("s")) && occursin("read-only", set("s", [at(S, :rate)], "1"; old = "0.1")["error"])
+end
+
 @testset "nothing is read while a command runs" begin
     m = Module(:BusyTest)
     Core.eval(m, :(v = [1, 2]))
@@ -3094,6 +3308,51 @@ end
     @test !ispath(folder)
 end
 
+@testset "refreshing by hand" begin
+    @test refresh_explorer() === nothing          # it isn't open
+    m = Module(:RefreshTest)
+    Core.eval(m, :(v = [1, 2]; long = collect(1:1000)))
+    # A timed scan reads only some of the values, so it doesn't count.
+    t = VE.Tracker(m; isidle = () -> true)
+    VE.scan!(t)
+    @test VE.refreshed_at(t) === nothing
+    VE.scan!(t; full = true)
+    @test abs(VE.refreshed_at(t) / 1000 - time()) < 60
+
+    idle = Ref(true)
+    ex = VE.EXPLORER[] = VE._start_explorer(m, 0, false, nothing, VE.Tracker(m; isidle = () -> idle[]))      # without timed scans
+    try
+        HTTP.WebSockets.open("ws://127.0.0.1:$(ex.server.port)/ws?token=$(ex.server.token)"; headers = ["Origin" => "http://127.0.0.1:$(ex.server.port)"]) do ws
+            next_of_type(type) = (while true; msg = JSON.parse(HTTP.WebSockets.receive(ws)); msg["type"] == type && return msg; end)
+            # An earlier scan may still be on its way.
+            next_update(check) = (while true; u = next_of_type("update"); check(u) && return u; end)
+            shows(text) = u -> any(v -> startswith(v["preview"], text), u["changed"])
+            ask() = (HTTP.WebSockets.send(ws, JSON.json(Dict("id" => 1, "type" => "refresh"))); next_of_type("reply"))
+            @test haskey(next_of_type("hello"), "refreshed")
+            # A task changes the value itself, which has the same identity and size.
+            asked = 1000 * time() - 1
+            fetch(Threads.@spawn (m.v[1] = -5; refresh_explorer()))
+            u = next_update(shows("[-5, 2]"))
+            @test u["command"] && u["refreshed"] >= asked
+            # Without a change in the list there is an update too, so that the tabs load again.
+            m.long[500] = 0
+            asked = 1000 * time() - 1
+            refresh_explorer()
+            @test isempty(next_update(u -> u["command"] && u["refreshed"] >= asked)["changed"])
+            # The button. During a command it waits for the end.
+            idle[] = false
+            m.v[1] = -6
+            r = ask()
+            @test r["ok"] && r["data"]["busy"] && startswith(ex.tracker.vars[:v].info["preview"], "[-5, 2]")
+            idle[] = true
+            @test next_update(shows("[-6, 2]"))["command"]
+            @test !ask()["data"]["busy"]
+        end
+    finally
+        close_variable_explorer()
+    end
+end
+
 @testset "log of debug mode" begin
     m = Module(:LogTest)
     Core.eval(m, :(v = [1, 2, 3]; bad = $(BadMethods(1))))
@@ -3191,6 +3450,45 @@ end
     @test_throws ArgumentError variable_explorer(m; port = 65536)
 end
 
+@testset "listening for other devices" begin
+    m = Module(:HostTest)
+    status(srv, host) = HTTP.get(VE.server_url(srv); headers = ["Host" => host], status_exception = false).status
+    @test VE._hostaddress("localhost") == VE._hostaddress("127.0.0.1") == VE.LOOPBACK
+    @test_throws ArgumentError VE._hostaddress("not a host")
+    @test_throws "can't listen on 192.0.2.1" VE._check_port(0, VE._hostaddress("192.0.2.1"))      # an address of no computer
+
+    srv = VE.start_server(VE.Tracker(m))
+    try
+        @test VE.shared_url(srv) == VE.server_url(srv)
+        @test status(srv, "localhost:$(srv.port)") == 200
+        @test status(srv, "192.168.1.5:$(srv.port)") == status(srv, "$(gethostname()):$(srv.port)") == 403
+    finally
+        VE.stop_server(srv)
+    end
+
+    srv = VE.start_server(VE.Tracker(m); host = VE._hostaddress("0.0.0.0"))
+    try
+        @test startswith(VE.server_url(srv), "http://127.0.0.1:") && HTTP.get(VE.server_url(srv)).status == 200
+        shared = VE.shared_url(srv)
+        @test !occursin("0.0.0.0", shared) && HTTP.get(shared).status == 200
+        for host in ("192.168.1.5", "[fe80::1]", gethostname(), "localhost")
+            @test status(srv, "$host:$(srv.port)") == 200
+        end
+        for host in ("evil.example:$(srv.port)", "192.168.1.5", "192.168.1.5:1")
+            @test status(srv, host) == 403
+        end
+        @test !VE._host_ok(srv, "") && !VE._host_ok(srv, ":$(srv.port)")
+        base = first(split(shared, "/?"))
+        @test HTTP.get("$base/?token=wrong"; status_exception = false).status == 403
+        ws = "$(replace(base, "http" => "ws"))/ws?token=$(srv.token)"
+        @test HTTP.WebSockets.open(s -> JSON.parse(HTTP.WebSockets.receive(s))["type"], ws; headers = ["Origin" => base]) == "hello"
+        @test_throws Exception HTTP.WebSockets.open(s -> nothing, ws; headers = ["Origin" => "http://192.0.2.1:$(srv.port)"])
+    finally
+        VE.stop_server(srv)
+    end
+    @test VE._url(srv, Sockets.IPv6(1)) == "http://[::1]:$(srv.port)/?token=$(srv.token)"
+end
+
 @testset "REPL hook" begin
     m = Module(:HookTest)
     t = VE.Tracker(m)
@@ -3282,6 +3580,70 @@ end
         # A command that throws ends too.
         write(keyboard, "(repltest_v[1] = 7; error())\n")
         @test until(() -> commands() == ncommands + 1) && preview(:repltest_v) == "[7, 6]" && VE.repl_idle()
+
+        # While a program shows a menu, values can be read but not edited.
+        srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+        ask(type; more...) = VE.handle_message(srv, JSON.json(Dict("type" => type, "name" => "repltest_v", (String(k) => v for (k, v) in more)...)))
+        edit() = ask("set_cell"; row = 1, col = 0, old = "7", value = "9", version = VE.version_of(t, "repltest_v"))
+        value() = Base.invokelatest(getglobal, Main, :repltest_v)
+        @test ask("describe")["data"]["editable"] && !VE.at_prompt()
+        gate = Base.Event()
+        Core.eval(Main, :(repltest_gate = $gate))
+        keys = Pipe()
+        oldstdin = stdin
+        redirect_stdin(keys)
+        try
+            menu = REPL.TerminalMenus.RadioMenu(["add", "wait", "quit"])
+            terminal = REPL.Terminals.TTYTerminal("dumb", stdin, devnull, devnull)
+            Core.eval(Main, quote
+                function repltest_menu()
+                    while true
+                        choice = $(REPL.TerminalMenus.request)($terminal, $menu; suppress_output = true)
+                        choice == 1 ? (repltest_v[1] += 1) : choice == 2 ? wait(repltest_gate) : return
+                    end
+                end
+            end)
+            ncommands = commands()
+            write(keyboard, "repltest_menu()\n")
+            @test until(VE.at_prompt) && !VE.repl_idle() && VE.julia_idle()
+            @test until(() -> commands() > ncommands)
+            r = ask("describe")
+            @test r["ok"] && !r["data"]["editable"]
+            r = edit()
+            @test !r["ok"] && !r["busy"] && occursin("read-only", r["error"]) && value() == [7, 6]
+            @test occursin("read-only", ask("undo"; path = [])["error"])
+            @test_throws VE.EditError VE._check_writable(srv)
+            # Each choice shows up, also one made in place that takes no time.
+            for k in 8:10
+                write(keys, "\r")
+                @test until(() -> preview(:repltest_v) == "[$k, 6]")
+            end
+            # What the program does between two menus is a command like any other.
+            write(keys, "\e[B\r")
+            @test until(() -> !isempty(gate.notify.waitq)) && !VE.at_prompt() && !VE.julia_idle()
+            @test ask("describe")["busy"]
+            notify(gate)
+            @test until(VE.at_prompt) && until(() -> ask("describe")["ok"])
+            # Another task that waits for a key doesn't mean that the command does.
+            write(keys, "\e[B\e[B\r")
+            @test until(VE.repl_idle) && !VE.at_prompt()
+            gate = Base.Event()
+            Core.eval(Main, :(repltest_gate = $gate))
+            write(keyboard, "repltest_reader = @async read(stdin, Char); wait(repltest_gate)\n")
+            @test until(() -> !isempty(stdin.cond.waitq) && !isempty(gate.notify.waitq)) && !VE.at_prompt() && !VE.julia_idle()
+            notify(gate)
+            write(keys, "x")
+            @test until(VE.repl_idle) && until(() -> ask("describe")["ok"]) && ask("describe")["data"]["editable"]
+        finally
+            notify(gate)
+            redirect_stdin(oldstdin)
+            close(keys)
+        end
+        # However many windows connect during a command, asking for a scan never waits.
+        full = VE.Tracker(Module())
+        asked = Threads.@spawn foreach(_ -> VE.request_scan(full, :command), 1:100)
+        @test until(() -> istaskdone(asked))
+        VE.stop!(full)
 
         loops = copy(t.tasks)
         VE.stop!(t)

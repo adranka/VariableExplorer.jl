@@ -36,6 +36,7 @@ These have no test against the real thing, or fail without an error:
 |:--|:--|:--|:--|
 | `_repl_backend` in `src/tracker.jl` | `Base.active_repl_backend` | No REPL is found: the hook isn't installed in the running one, and values are read during commands | yes |
 | `repl_idle` in `src/tracker.jl` | The backend's fields `in_eval` and `repl_channel`, and the `cond_take.waitq` of a `Channel`: tasks that wait to take from it | The error is caught and the REPL counts as idle, so values are read during commands | yes |
+| `prompting`, `_wait_for_input` in `src/tracker.jl` | The backend's field `in_eval`, the field `queue` of a `Task`, and the fields `cond` of `stdin` and `waitq` of a condition: whether the command's task waits for the keyboard | The error is caught and nothing can be opened while a program shows a menu, as during any command | yes |
 | `install_hook!`, `remove_hook!` in `src/tracker.jl` | The backend's field `ast_transforms` | `variable_explorer()` throws | yes |
 | The same | `REPL.repl_ast_transforms`, which the REPL copies when it starts | The same, but only when called before the REPL starts, as from `startup.jl` | yes |
 
@@ -65,6 +66,7 @@ The tests run a real `LineEditREPL` that reads from a stream, on the versions of
 | `ext/SparseArraysExt.jl` | The type `SPQR.QRSparse`, which `qr` of a sparse matrix returns | The extension doesn't load | yes |
 | `isllt` in `ext/SparseArraysExt.jl` | The field `is_ll` of the struct that a `CHOLMOD.Factor` points to: whether it is a Cholesky or an LDLt | A sparse `cholesky` or `ldlt` has no buttons for its factors | yes |
 | `ext/SparseArraysExt.jl` | `Base.USE_GPL_LIBS`, whether Julia has SuiteSparse | The extension doesn't load | yes |
+| `variable_docs` in `src/docs.jl` | `Base.Docs.Binding`, a name in a module | **Docs** shows an error for variables with a docstring | yes |
 | `FinitePart` in `src/indices.jl` | `Base.IdentityUnitRange` (has a docstring) | Infinite arrays with offset indices can't be shown | yes |
 
 ### Everything else
@@ -177,6 +179,7 @@ An error here affects only that package's types: they get the usual display, and
 | `ext/BenchmarkToolsExt.jl` | `BenchmarkTools.Trial` and its fields `times` and `gctimes`, the field `evals` of its parameters, and `leaves`, `prettytime` and `prettymemory`, which its manual uses but which aren't exported | yes |
 | `ext/MixedModelsExt.jl` | The fields `σρ` and `s` of a `VarCorr`, and the order of the correlations in it | yes |
 | `ext/DataStructuresExt.jl` | The fields `valtree` and `ordering` of a `BinaryHeap`, `valtree` of a `BinaryMinMaxHeap`, and `nodes` and `ordering` of a `MutableBinaryHeap`, whose nodes have a `value` | yes |
+| `ext/ObservablesExt.jl` | The fields `val` and `inputs` of an `Observable`, `f` and `observable` of an `ObserverFunction`, the types `MapCallback`, `OnAny` and `SetindexCallback` of listeners and their fields, `Observables.observe`, `Observables.listeners` and `Observables.to_value`, and that Julia names a function inside another one `#name#1` | yes |
 | `ext/DictionariesExt.jl` | `Base.SizeUnknown` (has a docstring), which a filtered dictionary has as its `IteratorSize` | yes |
 | `ext/SciMLBaseExt.jl` | The fields of problems, solutions and integrators that the manual of SciMLBase.jl lists, the fields of `DEStats`, `NLStats` and `OptimizationStats`, `state_map` of a `SavedSubsystem`, that `SciMLBase.SymbolicIndexingInterface` can be reached, and that the parameters ModelingToolkit.jl makes up start with `Initial(` | yes, but not with ModelingToolkit.jl |
 | `ext/StatsAPIExt.jl` | That what `coeftable` returns is a table for Tables.jl, as that of StatsBase.jl is | yes |

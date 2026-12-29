@@ -21,12 +21,15 @@ So Julia only sends what changed, and the window asks for the rest when it needs
 
 ## Finding changes: the tracker
 
-This is in `src/tracker.jl`. There are two ways it finds changes:
+This is in `src/tracker.jl`. There are three ways it finds changes:
 - **After each command** - A hook in the REPL adds a call at the start of every command. This signals a
   task that waits for the REPL to be idle again, and then asks for a full scan. A full scan
   recomputes all the previews, so it can see changes _inside_ a variable.
 - **Every `poll_interval` seconds** - This is for changes that didn't come from the REPL. It's a much
   cheaper scan that only compares the identity, type and size of each variable.
+- **When asked to** - `refresh_explorer()` and the refresh button ask for the same scan as after a command.
+  The time that the button's tooltip shows is that of the last full scan, as the timed ones don't see
+  everything.
 
 Every variable has a version number that goes up when it changes. Nothing is scanned if there's no
 window connected.
@@ -41,6 +44,10 @@ Some rules the code has to follow:
 - **Don't read values while a command is running.** The command could be changing them at the same
   time. A request waits for up to 0.25 seconds, and is then refused as `busy`. The window asks again
   when the command is done.
+- **A command that waits for the keyboard is paused, not done.** A program that shows a menu can run for
+  days, so values can be read while its task waits for `stdin`. A key press wakes up the tracker too, which
+  then scans as after a command. Editing is refused, as the program is halfway and may rely on its
+  variables staying as they are. Tasks that the program started can still change values meanwhile.
 - **Only touch values on Julia's first thread.** The REPL runs its commands there too, so the two
   don't overlap, and code that isn't thread-safe (GR, OpenGL, Python...) works. `on_main_thread` in
   `src/mainthread.jl` does this, and checks that no command is running right before it starts. A scan
@@ -78,10 +85,11 @@ Some tables, such as database cursors, can be read only once. Nothing reads thei
 ### Security
 
 The server gives access to all your variables, so:
-- It only listens on `127.0.0.1`, meaning other computers can't connect to it.
+- It only listens on `127.0.0.1` unless `host` says otherwise, meaning other computers can't connect to it.
 - Every request for data needs a random token, which is new each time the explorer starts. This keeps
   out other users of the same computer.
-- It checks the `Host` and `Origin` of requests, so other web pages in your browser can't use it.
+- It checks the `Host` and `Origin` of requests, so other web pages in your browser can't use it. With another
+  `host`, that can be any IP address or the name of the computer, but not the name of a web site.
 - Whatever you type in a cell is read as a plain value, and never run as code.
 
 ## The window
@@ -106,7 +114,7 @@ GPU, distributed and disk arrays are very slow to read one element at a time. Th
 ## Editing
 
 The window could be showing an old value by the time you edit it. To avoid overwriting something you
-haven't seen, each edit of a cell includes the version of the variable and the value that was shown. If
+haven't seen, each edit of a cell or field includes the version of the variable and the value that was shown. If
 either doesn't match, the edit is refused and the tab shows the new value.
 
 After an edit, all the other tabs are updated too, since they could be showing the same array. See

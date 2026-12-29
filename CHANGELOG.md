@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.1.0] - Unreleased
+
+### Added
+
+- A **Docs** button shows the docstring of a variable, if it has one, and that of its type ([#39]).
+- Fields of mutable structs can be edited, and the edits undone. Right click a field and choose **Edit value**, or press F2 ([#40]).
+- `variable_explorer(host = "0.0.0.0")` lets you use the explorer from another device. By default, still only your own computer can connect ([#40]).
+- `refresh_explorer()` and a refresh button read all variables again, for when a background task changed what is inside one ([#40]).
+- Variables can be opened, but not edited, while a program shows a menu or waits for input in the REPL ([#40]).
+
+### Changed
+
+- A single click on a variable, or Space, now opens it in a temporary tab, which the next one replaces. Double click it or press Enter to keep the tab open ([#38]).
+- An `Observable` is shown as the value it holds, with tables of its listeners and inputs, instead of as a tree of its internal fields ([#40]).
+
+### Fixed
+
+- A window that connected during a long command could hang ([#40]).
+
+## [1.0.0] - 2026-12-27
+
+Initial release.
+
+[1.1.0]: https://github.com/adranka/VariableExplorer.jl/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/adranka/VariableExplorer.jl/releases/tag/v1.0.0
+[#38]: https://github.com/adranka/VariableExplorer.jl/issues/38
+[#39]: https://github.com/adranka/VariableExplorer.jl/issues/39
+[#40]: https://github.com/adranka/VariableExplorer.jl/pull/40

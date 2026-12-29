@@ -9,7 +9,7 @@
 
 A variable explorer for the Julia REPL, in the style of Matlab and Spyder. It opens a window that lists your
 variables with their type, size and a preview, and updates after every command.
-Double-click a variable to open a tab with all of it.
+Click a variable to see all of it, or double-click it to keep its tab open.
 
 Requires Julia 1.12 or later.
 
@@ -39,10 +39,14 @@ Optionally you can pass in any module as the first argument. By default `Main` i
 
 There's also a few keyword arguments you can pass into `variable_explorer`:
 - `browser = false` - If set to `true` it will open a browser instead of an Electron app.
+- `host = "127.0.0.1"` - The address to listen on. By default only your own computer can connect. See [Using another device](https://adranka.github.io/VariableExplorer.jl/dev/#Using-another-device) to change that.
 - `port = 0` - Defaults to a free port the system picks or on `port` if given. Errors if another program is using that port.
 - `readonly = false` - If set to `true` the variables will not be editable in the variable explorer.
 - `poll_interval = 0.5` - How often in seconds the explorer checks for variable changes that didn't come from the REPL.
 - `debug = false` - If set to `true` will print debug messages to a log file. You can also set this variable to a path and debug messages will be printed there.
+
+If a background task changed something inside a variable, press the refresh button or call `refresh_explorer()`
+to see it.
 
 You can programmatically close the variable explorer by calling `close_variable_explorer()`
 
@@ -53,6 +57,7 @@ the explorer.
 
 - [View and edit](https://adranka.github.io/VariableExplorer.jl/dev/#Viewing-and-Editing-Variables) variables, each in its own tab or side by side in a split view
 - Sort and filter tables, summarize them in [pivot tables](https://adranka.github.io/VariableExplorer.jl/dev/#Pivot-Tables), and see statistics and plots of a column
+- Read the docstrings of a variable and its type
 - Copy variables, also as Julia code, or export them to a file
 - [Save and load](https://adranka.github.io/VariableExplorer.jl/dev/#Saving-and-Loading) variables as JLD2 files
 - See the local variables when [debugging](https://adranka.github.io/VariableExplorer.jl/dev/#Debuggers) in VS Code or with Infiltrator.jl
@@ -72,6 +77,7 @@ There are also some [minor caveats](https://adranka.github.io/VariableExplorer.j
 | Images (matrices of colors from Colors.jl) | The image, or its colors |
 | Regressions (GLM.jl, MixedModels.jl, FixedEffectModels.jl and others that use StatsAPI.jl) | Tables of the coefficients, the fit and the residuals |
 | Graphs (Graphs.jl) | Tables of the edges and vertices, or the adjacency matrix |
+| Observables (Observables.jl, also as part of Makie.jl) | The value it holds, and tables of its listeners and of the observables it is computed from. Read-only |
 | Distributions (Distributions.jl) | A plot of the density, or tables of statistics and quantiles |
 | Benchmarks (BenchmarkTools.jl) | Tables of the statistics and samples, and a plot of the distribution of the times |
 | Optimization models (JuMP.jl) | Tables of the solution, variables and constraints |
@@ -103,6 +109,7 @@ way you'd like, see [Custom views for custom types](https://adranka.github.io/Va
 ## More documentation
 
 - [Full documentation](https://adranka.github.io/VariableExplorer.jl/dev/)
+- [Changelog](CHANGELOG.md)
 - [Custom views for custom types](https://adranka.github.io/VariableExplorer.jl/dev/extending/)
 - [Dependence on Julia and other package internals](https://adranka.github.io/VariableExplorer.jl/dev/internals/)
 - [VariableExplorer internal design](https://adranka.github.io/VariableExplorer.jl/dev/design/)

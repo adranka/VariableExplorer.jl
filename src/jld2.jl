@@ -372,7 +372,7 @@ function serve_load(srv::ExplorerServer, stream, query)
     status = 200
     local reply
     try
-        srv.readonly && throw(EditError("the explorer is read-only"))
+        _check_writable(srv)
         reply = mktempdir(; prefix = "VariableExplorer_") do dir
             file = joinpath(dir, "upload.jld2")
             open(io -> _copy(stream, io), file, "w")
@@ -406,6 +406,7 @@ function load_variables!(srv::ExplorerServer, file; replace::Bool = false, keep:
     (; vars, skipped, packages, missing_packages) = read_jld2(file)
     # A command may have started while the file was read.
     _require_idle(srv)
+    _check_prompt(srv)
     # Reading the file may have loaded packages, whose methods this function can't see yet.
     result = Base.invokelatest(assign_variables!, mod, vars)
     _rescan(srv)
@@ -450,7 +451,7 @@ end
 function serve_fix(srv::ExplorerServer, stream, query)
     local reply
     try
-        srv.readonly && throw(EditError("the explorer is read-only"))
+        _check_writable(srv)
         reply = with_values(() -> fix_variables!(srv), srv; timeout = Inf)
     catch err
         return _respond_error(stream, err)
@@ -473,6 +474,7 @@ function fix_variables!(srv::ExplorerServer)
         append!(failed, r.skipped)
         # A command may have started, or set a variable, while the file was read.
         _require_idle(srv)
+        _check_prompt(srv)
         prune_standins!(srv)
         vars = filter(((n, v),) -> haskey(s.vars, n) && !Base.invokelatest(_isrebuilt, v), r.vars)
         result = Base.invokelatest(assign_variables!, srv.tracker.mod, vars)

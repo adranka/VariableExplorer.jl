@@ -9,17 +9,38 @@ Core.eval(m, quote
         a::Int
         tags::Vector{String}
     end
+    """
+    An outer struct, with an [`Inner`](@ref) and [a link](https://julialang.org).
+
+    # Examples
+    ```julia
+    Outer("run", inner, opts)
+    ```
+
+    !!! note
+        A note.
+    """
     struct Outer
         name::String
         inner::Inner
         opts::Dict{Symbol,Any}
+    end
+    mutable struct Settings
+        rate::Float64
+        name::String
+        const id::Int
+    end
+    struct Model
+        settings::Settings
     end
     struct Drawing
         width::Int
     end
     Base.show(io::IO, ::MIME"image/svg+xml", d::Drawing) = print(io, "<svg xmlns='http://www.w3.org/2000/svg' width='$(d.width)' height='50'><rect width='40' height='40'/></svg>")
     a_drawing = Drawing(100)
+    "The struct of this run."
     a_struct = Outer("run", Inner(3, ["x", "y"]), Dict{Symbol,Any}(:lr => 0.1, :layers => [1, 2, 3]))
+    a_model = Model(Settings(0.5, "first", 7))
     a_dict = Dict("k$i" => i for i in 1:1200)
     a_vector = collect(1.0:10_000.0)
     a_matrix = [sin(i * j) for i in 1:30, j in 1:5]
@@ -29,8 +50,8 @@ Core.eval(m, quote
     a_table = (region = repeat(["n", "s", "e"], 10), revenue = collect(1.0:30.0), n = [i % 5 == 0 ? missing : i for i in 1:30], day = [$(Date(2026)) for _ in 1:30])
     a_string = "Hello"
 end)
-srv = VE.start_server(VE.Tracker(m; isidle = () -> true))
-println(VE.server_url(srv))
+ex = VE._start_explorer(m, 0, false, nothing, VE.Tracker(m; isidle = () -> true))
+println(VE.server_url(ex.server))
 flush(stdout)
 read(stdin)   # until the check closes it
-VE.stop_server(srv)
+VE._shutdown!(ex)

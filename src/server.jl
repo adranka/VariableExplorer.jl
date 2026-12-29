@@ -1,16 +1,18 @@
 # A local HTTP and WebSocket server that the window talks to.
 #
-# It listens on 127.0.0.1 only, on a random port unless one is chosen, and every request must carry a random
-# token, so other web pages and other users of the machine can't read the variables.
+# It listens on 127.0.0.1 only unless another `host` is chosen, on a random port unless one is chosen, and
+# every request must carry a random token, so other web pages, other users of the machine and other
+# devices can't read the variables.
 #
 # Messages from the window are JSON objects with an `id`, a `type`, a variable `name`
 # and a `path` to a value inside it; each gets a reply with the same `id`. The server
 # also pushes `update` messages when variables change. Replies carry the variable's
-# `version`; `set_cell` and `set_value` messages, which edit a value, carry the version
-# they were made against and are refused if the variable has changed since. `set_cell` also
-# carries the value the window showed, which must still be there. While the REPL runs a
+# `version`; `set_cell`, `set_field` and `set_value` messages, which edit a value, carry the version
+# they were made against and are refused if the variable has changed since. The first two also
+# carry the value the window showed, which must still be there. While the REPL runs a
 # command, requests that read a value are refused with `busy`; the `update` that follows
-# the command tells the window to ask again.
+# the command tells the window to ask again. While a command waits for input, as a menu does,
+# values can be read but not edited.
 #
 # Copying and exporting go over plain HTTP instead (`/data`), so that a big value can be
 # downloaded without passing through a WebSocket message. So do saving and loading
@@ -62,7 +64,7 @@ mutable struct ExplorerServer
     lock::ReentrantLock
     tablecache::Dict{String,Any}
     readonly::Bool
-    undo::Vector{CellEdit}       # oldest first
+    undo::Vector{Edit}           # oldest first
     synclock::ReentrantLock      # guards the fields below
     locals::Union{Nothing,ExplorerServer}       # for the variables where a debugger has stopped
     localsversion::Int           # the next version number for those variables
@@ -70,28 +72,33 @@ mutable struct ExplorerServer
     saved::Union{Nothing,Tuple{String,String}}  # guarded by `lock`: id and path of a file to download
     standins::Vector{StandIns}   # guarded by `lock`
     readrows::Vector{ReadRows}   # guarded by `lock`
+    host::Sockets.IPAddr         # the address it listens on
 end
 
+const LOOPBACK = Sockets.IPv4("127.0.0.1")
+
 ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo) =
-    ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo, ReentrantLock(), nothing, 1, nothing, nothing, StandIns[], ReadRows[])
+    ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo, ReentrantLock(), nothing, 1, nothing, nothing, StandIns[], ReadRows[], LOOPBACK)
 
 const PROTOCOL_VERSION = 1
 
-function start_server(tracker::Tracker; port::Integer = 0, readonly::Bool = false)
+function start_server(tracker::Tracker; port::Integer = 0, readonly::Bool = false, host::Sockets.IPAddr = LOOPBACK)
     token = Random.randstring(Random.RandomDevice(), 32)
-    srv = ExplorerServer(nothing, 0, token, tracker, Client[], ReentrantLock(), Dict{String,Any}(), readonly, CellEdit[])
-    srv.http = HTTP.listen!("127.0.0.1", port) do stream
+    srv = ExplorerServer(nothing, 0, token, tracker, Client[], ReentrantLock(), Dict{String,Any}(), readonly, Edit[])
+    srv.host = host
+    srv.http = HTTP.listen!(string(host), port) do stream
         handle_stream(srv, stream)
     end
     srv.port = HTTP.port(srv.http)
     return srv
 end
 
-# Throw an error if the server couldn't listen on `port`.
-function _check_port(port::Integer)
+# Throw an error if the server couldn't listen on `port` of `host`.
+function _check_port(port::Integer, host::Sockets.IPAddr = LOOPBACK)
     http = try
-        HTTP.listen!(_ -> nothing, "127.0.0.1", port)
+        HTTP.listen!(_ -> nothing, string(host), port)
     catch err
+        host == LOOPBACK || error("VariableExplorer can't listen on $host$(port == 0 ? "" : ", port $port"). The address must be one of this computer, or 0.0.0.0 for all of them, and the port free. ($(sprint(showerror, err)))")
         error("VariableExplorer can't use port $port, maybe because another program does. Choose another one, or leave out `port` to use any free one. ($(sprint(showerror, err)))")
     end
     HTTP.forceclose(http)
@@ -112,7 +119,52 @@ function stop_server(srv::ExplorerServer)
     return
 end
 
-server_url(srv::ExplorerServer) = "http://127.0.0.1:$(srv.port)/?token=$(srv.token)"
+"The IP address that `host`, a name or an address, stands for."
+_hostaddress(host::Sockets.IPAddr) = host
+function _hostaddress(host::AbstractString)
+    host == "localhost" && return LOOPBACK      # it can also stand for ::1
+    ip = _parse_ip(host)
+    ip === nothing || return ip
+    return try
+        Sockets.getaddrinfo(String(host))
+    catch
+        throw(ArgumentError("`host` must be an address of this computer, such as \"127.0.0.1\", or \"0.0.0.0\" for all of them, not $(repr(host))"))
+    end
+end
+
+function _parse_ip(s::AbstractString)
+    return try
+        parse(Sockets.IPAddr, s)
+    catch
+        nothing
+    end
+end
+
+_isloopback(ip::Sockets.IPv4) = ip.host >> 24 == 127
+_isloopback(ip::Sockets.IPv6) = ip == Sockets.IPv6(1)
+"Whether `ip` stands for all addresses of this computer."
+_isany(ip::Sockets.IPAddr) = iszero(ip.host)
+
+"The address of the page on this computer."
+function server_url(srv::ExplorerServer)
+    ip = !_isany(srv.host) ? srv.host : srv.host isa Sockets.IPv4 ? LOOPBACK : Sockets.IPv6(1)
+    return _url(srv, ip)
+end
+
+"The address of the page on other devices too, if they can reach it."
+function shared_url(srv::ExplorerServer)
+    _isany(srv.host) || return server_url(srv)
+    ips = try
+        filter(ip -> !_isloopback(ip) && !Sockets.islinklocaladdr(ip), Sockets.getipaddrs(typeof(srv.host)))
+    catch
+        Sockets.IPAddr[]
+    end
+    return isempty(ips) ? server_url(srv) : _url(srv, first(ips))
+end
+
+_url(srv::ExplorerServer, ip) = "http://$(_urlhost(ip)):$(srv.port)/?token=$(srv.token)"
+_urlhost(ip::Sockets.IPv4) = string(ip)
+_urlhost(ip::Sockets.IPv6) = "[$ip]"
 
 hasclients(srv::ExplorerServer) = @lock srv.lock !isempty(srv.clients)
 
@@ -145,8 +197,19 @@ function _token_ok(srv::ExplorerServer, given)
     return acc == 0x00
 end
 
-_allowed_hosts(srv) = ("127.0.0.1:$(srv.port)", "localhost:$(srv.port)")
-_allowed_origins(srv) = ("http://127.0.0.1:$(srv.port)", "http://localhost:$(srv.port)")
+"""
+Whether a request may be for `given`, its `Host`. A page that uses DNS rebinding sends the name of its own
+site. So if other devices can connect, any IP address is fine, and only names of this computer are.
+"""
+function _host_ok(srv::ExplorerServer, given::AbstractString)
+    suffix = ":$(srv.port)"
+    # A browser leaves out the usual port.
+    name = endswith(given, suffix) ? chopsuffix(given, suffix) : srv.port == 80 ? given : return false
+    name in ("127.0.0.1", "localhost", _urlhost(srv.host)) && return true
+    _isloopback(srv.host) && return false
+    lowercase(name) in (lowercase(gethostname()), lowercase(gethostname()) * ".local") && return true
+    return _parse_ip(startswith(name, '[') && endswith(name, ']') ? name[2:end-1] : name) !== nothing
+end
 
 function _respond(stream, status::Integer, body; contenttype = "text/plain; charset=utf-8")
     HTTP.setstatus(stream, status)
@@ -161,7 +224,8 @@ end
 function handle_stream(srv::ExplorerServer, stream)
     req = stream.message
     # Refusing other Host names stops DNS-rebinding pages from reaching the server.
-    if !(HTTP.header(req, "Host", "") in _allowed_hosts(srv))
+    host = HTTP.header(req, "Host", "")
+    if !_host_ok(srv, host)
         return _respond(stream, 403, "Forbidden")
     end
     uri = HTTP.URI(req.target)
@@ -170,7 +234,7 @@ function handle_stream(srv::ExplorerServer, stream)
     if path == "/ws"
         HTTP.WebSockets.isupgrade(req) || return _respond(stream, 400, "Expected a WebSocket")
         _token_ok(srv, get(query, "token", nothing)) || return _respond(stream, 403, "Forbidden")
-        HTTP.WebSockets.upgrade(stream; check_origin = (r, origin) -> origin in _allowed_origins(srv)) do ws
+        HTTP.WebSockets.upgrade(stream; check_origin = (r, origin) -> origin == "http://$host") do ws
             session(srv, ws)
         end
     elseif path == "/" || path == "/index.html"
@@ -276,6 +340,7 @@ function on_tracker_change(srv::ExplorerServer, added, changed, removed, command
         "changed" => changed,
         "removed" => removed,
         "command" => command,
+        "refreshed" => refreshed_at(srv.tracker),
         "scope" => srv.session === nothing ? "" : "locals",
     ))
     prune_standins!(srv) && broadcast_message(srv, standins_message(srv))
@@ -291,6 +356,7 @@ function hello_message(srv::ExplorerServer)
         "readonly" => srv.readonly,
         "debug" => _islogging(),
         "vars" => snapshot(srv.tracker),
+        "refreshed" => refreshed_at(srv.tracker),
         "standins" => standin_names(srv),
         "locals" => (child = srv.locals; child === nothing ? nothing : locals_message(child)),
     )
@@ -380,9 +446,36 @@ end
 
 # Rebinding a debugger's copy of a local variable wouldn't change the program's own.
 # Nor can a variable be set to a new value of what is only shown in its place (see `showas`).
-_editable(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && editable(srv.tracker.mod, name, path, x) &&
-    !any(s -> haskey(s, "section"), path) && !_incopy(srv, name, path) &&
+_editable(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && !srv.tracker.isprompt() && editable(srv.tracker.mod, name, path, x) &&
+    !any(s -> haskey(s, "section"), path) && !_incopy(srv, name, path) && !_isheld(srv, name, path) &&
     (_viewkind(x) !== :text || (srv.session === nothing && _showsitself(srv, name)))
+
+"""
+Whether the fields of `x`, found at `path`, can be edited, apart from what `editable_field` says of each.
+Not in a set, which finds its elements by a hash that may depend on the fields, nor if `x` is made anew
+each time it is shown, as the edit would be lost.
+"""
+_editable_fields(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && !srv.tracker.isprompt() && _hasfields(x) &&
+    !any(s -> haskey(s, "section") || haskey(s, "e"), path) && !_incopy(srv, name, path) && !_isheld(srv, name, Any[path; Dict("f" => 1)]) &&
+    _resolve(srv, something(lookup(srv.tracker, name)), path) === x
+
+"The struct and the number of the field that `path` leads to, or `nothing` if it isn't one that can be edited."
+function _edited_field(srv::ExplorerServer, name, path)
+    !isempty(path) && haskey(last(path), "f") || return nothing
+    x = _resolve(srv, something(lookup(srv.tracker, name)), path[1:end-1])
+    i = Int(last(path)["f"])::Int
+    return _editable_fields(srv, name, path[1:end-1], x) && editable_field(x, i) ? (x, i) : nothing
+end
+
+"Say in `d`, which has a page of the entries of `x`, which of them are fields that can be edited."
+function _mark_fields!(d, srv::ExplorerServer, name, path, @nospecialize(x))
+    haskey(d, "children") && _editable_fields(srv, name, path, x) || return d
+    for child in d["children"]
+        step = child["step"]
+        step !== nothing && haskey(step, "f") && editable_field(x, step["f"]) && (child["editable"] = true)
+    end
+    return d
+end
 
 "Whether `path` leads through a column that its table made for us, so that an edit would be lost."
 function _incopy(srv::ExplorerServer, name, path)
@@ -394,15 +487,24 @@ function _incopy(srv::ExplorerServer, name, path)
     end
 end
 
+"Whether `path` leads through a field of a container such as an `Observable`, which wouldn't know of an edit."
+function _isheld(srv::ExplorerServer, name, path)
+    return any(eachindex(path)) do k
+        haskey(path[k], "f") || return false
+        t = _resolve(srv, something(lookup(srv.tracker, name)), path[1:k-1])
+        return _orusual(heldvalue, Any, t) !== t
+    end
+end
+
 function _showsitself(srv::ExplorerServer, name)
     found = lookup(srv.tracker, name)
     return found !== nothing && _showas(something(found)) === something(found)
 end
 
 "The types of messages that change a value."
-const EDITS = ("set_cell", "set_value", "undo")
+const EDITS = ("set_cell", "set_field", "set_value", "undo")
 "Those that read no value, so they are answered at any time."
-const VALUELESS = ("list", "log")
+const VALUELESS = ("list", "log", "refresh")
 
 "The message as a dictionary, or `nothing` if it isn't one."
 function _parse_message(raw)
@@ -568,10 +670,24 @@ function _view_rows(srv::ExplorerServer, name, path, x, cols, msg)
 end
 
 "Called right before a value is changed, as a command may have started since the request did."
-_check_idle(srv::ExplorerServer) = srv.tracker.isidle() || throw(Busy())
+function _check_idle(srv::ExplorerServer)
+    srv.tracker.isidle() || throw(Busy())
+    _check_prompt(srv)
+    return
+end
+
+"A program that waits for input is halfway, and may rely on its variables staying as they are."
+_check_prompt(srv::ExplorerServer) =
+    srv.tracker.isprompt() && throw(EditError("a program is waiting for input in the REPL. Variables are read-only until it ends."))
+
+function _check_writable(srv::ExplorerServer)
+    srv.readonly && throw(EditError("the explorer is read-only"))
+    _check_prompt(srv)
+    return
+end
 
 function _check_edit(srv::ExplorerServer, name, msg)
-    srv.readonly && throw(EditError("the explorer is read-only"))
+    _check_writable(srv)
     v = get(msg, "version", nothing)
     v == version_of(srv.tracker, name) ||
         throw(EditError("`$name` changed since this tab loaded it. The tab now shows its new value."))
@@ -599,7 +715,7 @@ function _rescan(srv::ExplorerServer)
     return
 end
 
-function _record_edit(srv::ExplorerServer, e::CellEdit)
+function _record_edit(srv::ExplorerServer, e::Edit)
     @lock srv.lock begin
         push!(srv.undo, e)
         length(srv.undo) > MAX_UNDO && popfirst!(srv.undo)
@@ -612,7 +728,7 @@ _undo_count(srv::ExplorerServer, name, tab) =
 
 "Undo the last edit made in a tab. An edit that can't be undone is dropped."
 function _undo!(srv::ExplorerServer, name::String, tab::String, from = nothing)
-    srv.readonly && throw(EditError("the explorer is read-only"))
+    _check_writable(srv)
     _check_idle(srv)
     e = @lock srv.lock begin
         i = findlast(e -> e.name == name && e.tab == tab, srv.undo)
@@ -623,6 +739,13 @@ function _undo!(srv::ExplorerServer, name::String, tab::String, from = nothing)
     found === nothing && throw(VariableGone(name))
     root = something(found)
     objectid(root) == e.root || throw(EditError("can't undo: `$name` was replaced after the edit"))
+    if e isa FieldEdit
+        x = _resolve(srv, root, e.path[1:end-1])
+        i = Int(last(e.path)["f"])::Int
+        v = undo_field!(x, i, e)
+        reply = _after_edit(srv, name, cellvalue(v), from)
+        return merge!(reply, Dict{String,Any}("path" => e.path, "field" => string(fieldname(typeof(x), i)), "undo" => _undo_count(srv, name, tab)))
+    end
     x = _resolve(srv, root, e.path)
     v = undo_cell!(x, e)
     reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, e.row, e.col)), v), from)
@@ -638,6 +761,11 @@ function dispatch(srv::ExplorerServer, type::String, msg)
         # An error in the page, or one that it showed.
         @debug "In the window" exception = _truncate(string(get(msg, "text", "")), 5000)
         return nothing
+    elseif type == "refresh"
+        # The `update` that follows says when it is done.
+        busy = !srv.tracker.isidle()
+        _request_rescan(srv)
+        return Dict{String,Any}("busy" => busy)
     end
     return with_values(() -> _dispatch(srv, type, msg), srv)
 end
@@ -657,7 +785,8 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         d["version"] = version_of(srv.tracker, name)
         d["undo"] = _undo_count(srv, name, JSON.json(path))
         # Not if it is shown in another way than it should be.
-        d["editable"] = d["kind"] == string(_viewkind(x)) && _editable(srv, name, path, x)
+        d["editable"] = d["kind"] == string(_viewkind(x)) && (_editable(srv, name, path, x) || _edited_field(srv, name, path) !== nothing)
+        _mark_fields!(d, srv, name, path, x)
         if d["editable"] && d["kind"] == "text"
             d["edittext"] = edit_text(x)
             d["example"] = x isa SCALAR_TYPES ? "Type a value, such as 2.5, :name or missing." : "Type a value, such as $(edit_text(x))."
@@ -722,8 +851,13 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         return Dict{String,Any}("filename" => export_filename(title, x), "dir" => pwd())
     elseif type == "children"
         name, path, x = _target(srv, msg)
-        return children(x, Int(get(msg, "from", 0)))
+        return _mark_fields!(children(x, Int(get(msg, "from", 0))), srv, name, path, x)
+    elseif type == "docs"
+        name, path, _ = _target(srv, msg)
+        return documentation(srv, name, path)
     elseif type == "read_rows"
+        # It may use up the rows, which the program may still need.
+        _check_prompt(srv)
         name, path, x = _target(srv, msg)
         read_rows!(srv, name, x)
         return nothing
@@ -744,8 +878,26 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, row, col)), v), get(msg, "from", nothing))
         reply["undo"] = _undo_count(srv, name, tab)
         return reply
+    elseif type == "set_field"
+        # name, the path of a field of a mutable struct, the typed value, the version and the text (`old`)
+        # that the editor started with, and the path of the tab.
+        name, path, _ = _target(srv, msg)
+        _check_edit(srv, name, msg)
+        found = _edited_field(srv, name, path)
+        found === nothing && throw(EditError("this part of `$name` can't be edited"))
+        x, i = found[1], found[2]::Int
+        old = getfield(x, i)
+        edit_text(old) == get(msg, "old", nothing) || throw(EditError("this field changed since this tab loaded it. The tab now shows its new value."))
+        root = objectid(something(lookup(srv.tracker, name)))
+        _check_idle(srv)
+        v = set_field!(x, i, string(msg["value"]))
+        tab = JSON.json(get(msg, "tab", path))
+        _record_edit(srv, FieldEdit(name, tab, root, path, WeakRef(x), old, v))
+        reply = _after_edit(srv, name, cellvalue(v), get(msg, "from", nothing))
+        reply["undo"] = _undo_count(srv, name, tab)
+        return reply
     elseif type == "undo"
-        # name and the path of the tab whose last cell edit to undo.
+        # name and the path of the tab whose last edit of a cell or field to undo.
         return _undo!(srv, string(msg["name"]), JSON.json(something(get(msg, "path", nothing), Any[])), get(msg, "from", nothing))
     elseif type == "set_value"
         # Rebinds a top-level scalar variable: name, the typed value and the version.

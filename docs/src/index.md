@@ -6,7 +6,7 @@ CurrentModule = VariableExplorer
 
 A variable explorer for the Julia REPL, in the style of Matlab and Spyder. It opens a window that lists your
 variables with their type, size and a preview, and updates after every command.
-Double-click a variable to open a tab with all of it.
+Click a variable to see all of it, or double-click it to keep its tab open.
 
 ```@raw html
 <video controls muted playsinline preload="metadata" style="width: 100%" src="https://adranka.github.io/VariableExplorerMedia/intro.mp4">
@@ -50,19 +50,43 @@ Optionally you can pass in any module as the first argument. By default `Main` i
 
 There's also a few keyword arguments you can pass into `variable_explorer`:
 - `browser = false` - If set to `true` it will open a browser instead of an Electron app.
+- `host = "127.0.0.1"` - The address to listen on. By default only your own computer can connect. See [Using another device](@ref "Using another device") to change that.
 - `port = 0` - Defaults to a free port the system picks or on `port` if given. Errors if another program is using that port.
 - `readonly = false` - If set to `true` the variables will not be editable in the variable explorer.
 - `poll_interval = 0.5` - How often in seconds the explorer checks for variable changes that didn't come from the REPL.
 - `debug = false` - If set to `true` will print debug messages to a log file. You can also set this variable to a path and debug messages will be printed there.
+
+The list updates by itself after every REPL command. If a background task changed something inside a
+variable, press the refresh button at the top of the list or call `refresh_explorer()`. The task can call it too, when it's
+done. Hover over the button, or go to it with Tab, to see when the variables were last refreshed.
 
 You can programmatically close the variable explorer by calling `close_variable_explorer()`
 
 If running in the browser, you can call `VariableExplorer.explorer_url()` to get the URL of
 the explorer.
 
+### Using another device
+
+To see your variables on another device in the same network, like a tablet, listen on all addresses of your
+computer:
+
+```julia
+variable_explorer(host = "0.0.0.0", port = 8080, readonly = true)
+VariableExplorer.explorer_url()    # open this on the other device
+```
+
+- Anyone who has the URL can see your variables. Without `readonly = true` they can also change them and load files into your session, which can run code.
+- The connection isn't encrypted, so only do this on a network you trust. On any other, leave `host` as it is and use an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 yourcomputer`), then open the URL on the other device.
+- The URL changes each time the explorer starts, as it has a new access token.
+- If the page doesn't load, your firewall may be blocking the port. If your computer is on several networks, the URL may have the address of the wrong one.
+- Images can't be copied to the clipboard on the other device, but they can be exported.
+
 ### Viewing and Editing Variables
 
-Double click on any variable in the list to view it. Each variable will be in its own tab.
+Click on any variable in the list to view it. This opens a temporary tab, with its name in italics, and the
+next variable you click takes its place. To keep a tab open, double click the variable or the tab, or right click
+the tab and choose **Keep open**. Editing the variable or moving its tab to another pane keeps it too.
+
 Depending on the variable type, it could be editable as well. With arrays for example, one
 can edit each element individually.
 
@@ -77,6 +101,7 @@ When you right click on the variable in the list, you can decide to:
 - Or save the variable to a JLD2 file
 
 When right clicking the variable tabs, you'll be able to:
+- keep it open, if it's temporary,
 - close it,
 - close all,
 - close all to the left (or right)
@@ -88,6 +113,9 @@ When right clicking on the _actual_ variable it depends on the type:
 - For arrays and tables, you can also open the cell, its row or its column in a new tab, copy just
   that part, change how numbers are displayed, or see a summary with plots of the column
 - If you select several cells first (drag, or Shift+click), you can open just those in a new tab
+
+Click **Docs** to see what a variable is: its own docstring if it has one, and below it that of its type, as
+`?` in the REPL would show it. If the type has no docstring, you'll see its fields and supertypes instead.
 
 The list of variables can be on the left, right, top or bottom. To move it, click the button in its top right
 corner, or right click the divider next to it. Drag the divider to resize the list, or double click it to
@@ -102,13 +130,16 @@ To move or resize a column, drag its header or the edge of it, or right click it
 Everything can also be done with the [keyboard](accessibility.md).
 
 To edit, double click a cell (or just start typing on it) and press Enter. Ctrl+Z undoes it. For a
-variable with a single value, like a number or a string, click **Edit** in its tab instead.
+variable with a single value, like a number or a string, click **Edit** in its tab instead. For a field of a
+mutable struct, right click it and choose **Edit value**, or press F2.
 
 A few things to know about editing:
 - Cells are changed in place, so anything else that uses the same array will see the change.
 - What you type is read as a plain value (`2.5`, `missing`, `:name`), it's never run as code.
 - The type of the array stays the same, so you can't put `2.5` in a `Vector{Int}`.
-- Some things can't be edited, such as constants, ranges, strings of more than 5 million characters, and values inside structs and dictionaries.
+- Fields are set like `x.field = value` does. If the type defines its own `setproperty!`, that is what runs, so it can refuse a value or change other fields too. Undo only puts back the field you edited.
+- Only fields with a single value can be edited, like numbers, strings and dates. `const` fields can't be, nor those of structs in a set.
+- Some other things can't be edited either, such as constants, ranges, strings of more than 5 million characters, fields of immutable structs, and the values of dictionaries. An array inside any of these can still be opened and edited.
 - Cells opened from a selection can be edited like the original, unless the table was sorted or filtered.
 
 Tables can also be sorted by clicking on a column header (Shift+click to sort by more than one), and
@@ -169,6 +200,7 @@ A few things to be aware of:
 | Images (matrices of colors from Colors.jl) | The image, or its colors |
 | Regressions (GLM.jl, MixedModels.jl, FixedEffectModels.jl and others that use StatsAPI.jl) | Tables of the coefficients, the fit and the residuals |
 | Graphs (Graphs.jl) | Tables of the edges and vertices, or the adjacency matrix |
+| Observables (Observables.jl, also as part of Makie.jl) | The value it holds, and tables of its listeners and of the observables it is computed from. Read-only |
 | Distributions (Distributions.jl) | A plot of the density, or tables of statistics and quantiles |
 | Benchmarks (BenchmarkTools.jl) | Tables of the statistics and samples, and a plot of the distribution of the times |
 | Optimization models (JuMP.jl) | Tables of the solution, variables and constraints |
@@ -205,11 +237,13 @@ One should be able to run the variable explorer when debugging - either through 
 - Also when opened in Pluto, variables are read-only as Pluto won't be able to track those variables.
 - Makie figures don't remember their backend. If you load one from a file, you may need to load a backend yourself, such as `using CairoMakie`.
 - Values aren't read while a command is running, even with two interactive threads. Anything that isn't loaded yet will show up once it's done.
+- While a program waits for input in the REPL (e.g. a `REPL.TerminalMenus` menu or `readline()`), you can open variables but not edit them. Only variables of the module are listed, not the local variables of the program.
 - If a type takes long to show, its preview is left out of the list. The value still loads when you open it.
 - With two interactive threads, the REPL still waits while a value is being read (e.g. when exporting a large table).
-- If a background task changes something _inside_ a variable (e.g. `v[1] = 99`), it will only show up after the next REPL command.
+- If a background task changes something _inside_ a variable (e.g. `v[1] = 99`), it will only show up after the next REPL command, or when you [refresh](@ref refresh_explorer).
+- The value of an observable can't be edited, as setting it would run its listeners. A new value (`x[] = 5`) shows up by itself, also from a background task, but a change inside it (`x[][1] = 5`) doesn't.
 - Changing `poll_interval` while the explorer is running does nothing. Call `close_variable_explorer()` first.
 - A `BigInt` or `BigFloat` with more than 100,000 digits is shown as its length, such as `<BigInt, about 9.5 million digits>` (10,000 in the list, in cells and inside other values). Copying it still gives all of them.
 - For very large data, summaries of more than 10 million rows are estimated, and more than 5 million cells can't be copied (export them instead).
 - For arrays stored on disk, anything that needs to read more than 256 MiB at once (e.g. sorting) is refused.
-- `VariableExplorer.explorer_url()` has an access token in it, so don't share it.
+- `VariableExplorer.explorer_url()` has an access token in it, so only share it with someone who may see your variables.
