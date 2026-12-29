@@ -290,25 +290,27 @@ const ELECTRON_DOWNLOADS = """
 """
 
 # Electron's zoom shortcuts belong to its default menu, which Electron.jl removes from each window.
-# On macOS the menu is that of the app, and stays. A level is a factor of 1.2: 8 is about 430%.
+# On macOS the menu is that of the app, and stays. The steps are those of Chrome, in percent.
 # The page shows the zoom, with a button to reset it. They talk through assets/electron-preload.js and not
 # Julia, which may be busy. Electron remembers the zoom, also after it quits, so tell each page that loads.
 const ELECTRON_ZOOM = """
 (() => {
   if (global.__variableExplorerZoom) return true;
   global.__variableExplorerZoom = true;
+  const steps = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
   electron.app.on('browser-window-created', (event, win) => {
     const page = win.webContents;
-    const tell = () => page.send('variable-explorer-zoom', Math.round(100 * page.getZoomFactor()));
-    const zoom = (level) => { page.setZoomLevel(Math.max(-4, Math.min(8, level))); tell(); };
+    const percent = () => Math.round(100 * page.getZoomFactor());
+    const tell = () => page.send('variable-explorer-zoom', percent());
+    const zoom = (to) => { page.setZoomFactor(to / 100); tell(); };
     page.on('did-finish-load', tell);
-    page.ipc.on('variable-explorer-zoom-reset', () => zoom(0));
+    page.ipc.on('variable-explorer-zoom-reset', () => zoom(100));
     page.on('before-input-event', (e, input) => {
       if (input.type !== 'keyDown' || !input.control || input.alt || input.meta) return;
-      const level = page.getZoomLevel();
-      if (input.key === '+' || input.key === '=') zoom(level + 0.5);
-      else if (input.key === '-' || input.key === '_') zoom(level - 0.5);
-      else if (input.key === '0') zoom(0);
+      const now = percent();
+      if (input.key === '+' || input.key === '=') zoom(steps.find((s) => s > now) ?? steps.at(-1));
+      else if (input.key === '-' || input.key === '_') zoom(steps.findLast((s) => s < now) ?? steps[0]);
+      else if (input.key === '0') zoom(100);
       else return;
       e.preventDefault();
     });
