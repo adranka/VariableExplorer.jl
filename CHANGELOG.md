@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - The window opens with the size it had when it was last closed ([#42]).
+- Functions that hold data are listed: closures with the variables they captured, and structs that are a `Function`, such as `Base.Fix2(+, 2)`. They open as a tree. Closures can't be saved to a JLD2 file, as they can't be called after loading it.
 
 ### Fixed
 

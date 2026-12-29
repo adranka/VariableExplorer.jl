@@ -141,6 +141,10 @@ tree_set = Set(["red", "green", "blue"])
 tree_tuple = (1, "two", [3.0, 4.0], (five = 5,))
 tree_named_tuple = (name = "run 1", seed = 1234, scores = [0.9, 0.8])
 tree_big_dict = Dict(i => i^2 for i in 1:2_500)               # pages of 1,000 entries
+tree_closure = let rate = 0.2, history = [100.0, 120.0]     # the variables it captured
+    price -> price * (1 + rate) + sum(history)
+end
+tree_callable = Base.Fix2(^, 2)
 
 # ---------------------------------------------------------------------------
 # Collections of DataStructures.jl. The other button on the tab shows what they are made of.

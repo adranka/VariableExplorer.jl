@@ -201,6 +201,25 @@ mutable struct MsgDispatcher
 end
 end
 
+# Functions that hold data.
+module Functions
+adder(k, v = [1, 2]) = x -> x + k + v[1]
+named(k) = (g(x) = x + k; g)
+counting() = (n = 0; () -> (n += 1))
+unassigned() = (f = () -> z; false && (z = 1); f)
+keywords(k) = (x; a = 1) -> x + a + k
+recursive(k) = (r(n) = n < 1 ? k : r(n - 1); r)
+onlyitself() = (r(n) = n < 1 ? 0 : r(n - 1); r)
+mutual() = (a(n) = b(n); b(n) = a(n); a)
+"A callable struct."
+struct Model <: Function
+    weights::Vector{Float64}
+end
+mutable struct Scale <: Function
+    by::Int
+end
+end
+
 @testset "VariableExplorer.jl" begin
 
 @testset "viewkind" begin
@@ -227,6 +246,46 @@ end
     @test !VE.showvariable(:T, Int)
     @test !VE.showvariable(:U, Vector)
     @test !VE.showvariable(Symbol("#1#2"), 1)
+end
+
+@testset "functions that hold data" begin
+    F = Functions
+    shown(f) = VE.showvariable(:f, f)
+    for f in (sin, x -> x, sin ∘ cos, Base.splat(+), :, F.onlyitself(), F.mutual(), (T -> x -> T(x))(Int))
+        @test !shown(f) && VE.viewkind(f) === :text
+    end
+    for f in (F.adder(3), F.counting(), F.keywords(1), F.recursive(5), F.unassigned(), Base.Fix2(+, 2), Returns(3), sin ∘ F.named(1), F.Model([1.0]), F.Scale(2))
+        @test shown(f) && VE.viewkind(f) === :tree && VE.describe(f)["kind"] == "tree"
+    end
+    @test VE.preview(F.adder(3)) == "anonymous function with k = 3, v = [1, 2]" && VE.typestring(F.adder(3)) == "Function"
+    @test VE.preview(F.named(rand(100, 3))) == "g with k = 100×3 Matrix{Float64}"
+    @test VE.preview(F.named(F.named(1))) == "g with k = g"
+    @test VE.preview(F.keywords(1)) == "anonymous function with k = 1"
+    @test VE.preview(F.recursive(5)) == "r with k = 5"
+    @test VE.preview(F.unassigned()) == "anonymous function with z = #undef"
+    @test endswith(VE.preview(Base.Fix2(+, 2)), "(+, 2)") && endswith(VE.typestring(F.Scale(1)), "Scale")
+
+    # Captured variables can be opened. One that is assigned again is shown without its box.
+    f = F.counting()
+    f(); f()
+    child = only(VE.children(f)["children"])
+    @test child["label"] == "n" && child["type"] == "Int64" && child["preview"] == "2"
+    @test VE.resolve_path(f, [child["step"]]) === 2
+    v = [1, 2]
+    @test VE.resolve_path(F.adder(3, v), [Dict("f" => 2)]) === v
+    kw = VE.resolve_path(F.keywords(1), [Dict("f" => 1)])
+    @test only(VE.children(kw)["children"])["label"] == "k"
+    @test VE.editable_field(F.Scale(1), 1) && !VE.editable_field(F.adder(1), 1)
+
+    @test VE.type_docs(F.Model([1.0]))["title"] == "Model" && occursin("A callable struct", VE.type_docs(F.Model([1.0]))["html"])
+    @test VE.type_docs(sin)["title"] == "sin" && VE.type_docs(F.adder(1))["title"] == "anonymous function"
+
+    # A closure can't be called in another session, so it isn't saved. A struct can.
+    file = joinpath(mktempdir(), "functions.jld2")
+    r = VE.write_jld2(file, [:f => F.adder(1), :m => F.Model([1.0]), :half => Base.Fix2(/, 2)])
+    @test r.saved == ["m", "half"] && only(r.skipped)["name"] == "f" && occursin("captured", only(r.skipped)["reason"])
+    vars = Dict(VE.read_jld2(file).vars)
+    @test vars[:m].weights == [1.0] && vars[:half](3) == 1.5
 end
 
 @testset "list columns" begin

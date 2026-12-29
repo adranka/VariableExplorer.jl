@@ -179,7 +179,7 @@ The variable explorer allows one to save and load Julia variables. This is done 
 - **Load…** loads a file into the module being shown. It will ask before replacing any variables.
 
 A few things to be aware of:
-- Not everything can be saved, such as tasks, locks and open files. You'll get a message with what was left out.
+- Not everything can be saved, such as tasks, locks, open files and closures. You'll get a message with what was left out.
 - GPU and distributed arrays are saved as a regular `Array`.
 - If the variables need a package (e.g. DataFrames), it gets loaded as well, as long as it's in your
   environment. You still need to call `using DataFrames` to work with it in the REPL.
@@ -196,6 +196,7 @@ A few things to be aware of:
 | DataFrames and any other [Tables.jl](https://github.com/JuliaData/Tables.jl) table | A table you can sort, filter and pivot |
 | Tables that can only be read row by row, such as database cursors | Their fields. **Read rows** opens the rows as a table, but may use them up |
 | Structs, dictionaries, sets and tuples | A tree. Double click an entry to open it in its own tab |
+| Functions that hold data, such as closures | A tree of the captured variables or fields. Other functions aren't listed |
 | Plots (Plots.jl, Makie.jl and others that can draw a PNG or SVG) | The plot, or its fields |
 | Images (matrices of colors from Colors.jl) | The image, or its colors |
 | Regressions (GLM.jl, MixedModels.jl, FixedEffectModels.jl and others that use StatsAPI.jl) | Tables of the coefficients, the fit and the residuals |
