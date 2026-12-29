@@ -90,7 +90,7 @@ browser with a warning.
 
 | Where | Relies on | If it changes | Tested |
 |:--|:--|:--|:--|
-| `ELECTRON_WATCHDOG`, `ELECTRON_DOWNLOADS`, `ELECTRON_DOCK_ICON`, `_open_window!` | `run(app, code)` is public, but the code sees the variables `electron` and `path` of Electron.jl's `main.js` | The window opens in the browser instead | no |
+| `ELECTRON_WATCHDOG`, `ELECTRON_DOWNLOADS`, `ELECTRON_WINDOW_SIZE`, `ELECTRON_DOCK_ICON`, `_open_window!` | `run(app, code)` is public, but the code sees the variables `electron` and `path`, and the function `require`, of Electron.jl's `main.js` | The window opens in the browser instead | no |
 | `_open_window!` | The field `id` of a `Window` is its Electron id | Calling `variable_explorer()` again opens the browser instead of raising the window | no |
 | `ELECTRON_WATCHDOG` | A failed write to Julia is an uncaught `EPIPE` error in the main process | An error dialog when Julia is killed | no |
 
