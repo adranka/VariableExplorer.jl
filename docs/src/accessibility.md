@@ -9,6 +9,7 @@ full audit. If something doesn't work for you, please open an issue.
 |:--|:--|:--|
 | Anywhere | Tab, Shift+Tab | Go to the next or previous control. A grid, a tree or the row of tabs counts as one |
 | | Shift+F10, or the menu key | Open the right click menu of a variable, tab, column header, cell, tree entry or divider |
+| | Ctrl++, Ctrl+-, Ctrl+0 | Zoom in, zoom out, or go back to the normal size. Cmd instead of Ctrl on macOS |
 | Refresh button | Escape | Hide its tooltip, which also shows when the button gets the focus |
 | List of variables | Space | Open the variable in a temporary tab, which the next one replaces |
 | | Enter | Open the variable in a tab that stays |

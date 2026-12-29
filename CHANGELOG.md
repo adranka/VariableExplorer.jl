@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - The window opens with the size it had when it was last closed ([#42]).
+- Ctrl++, Ctrl+- and Ctrl+0 zoom the window on Linux and Windows, as in a browser.
 
 ### Fixed
 

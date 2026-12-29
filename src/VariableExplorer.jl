@@ -287,6 +287,28 @@ const ELECTRON_DOWNLOADS = """
 })()
 """
 
+# Electron's zoom shortcuts belong to its default menu, which Electron.jl removes from each window.
+# On macOS the menu is that of the app, and stays. A level is a factor of 1.2: 8 is about 430%.
+const ELECTRON_ZOOM = """
+(() => {
+  if (global.__variableExplorerZoom) return true;
+  global.__variableExplorerZoom = true;
+  electron.app.on('browser-window-created', (event, win) => {
+    const page = win.webContents;
+    page.on('before-input-event', (e, input) => {
+      if (input.type !== 'keyDown' || !input.control || input.alt || input.meta) return;
+      const level = page.getZoomLevel();
+      if (input.key === '+' || input.key === '=') page.setZoomLevel(Math.min(level + 0.5, 8));
+      else if (input.key === '-' || input.key === '_') page.setZoomLevel(Math.max(level - 0.5, -4));
+      else if (input.key === '0') page.setZoomLevel(0);
+      else return;
+      e.preventDefault();
+    });
+  });
+  return true;
+})()
+"""
+
 # Electron doesn't remember the size of a window. Run just before one is opened, this returns the
 # width and height that the last one had, if any, and saves those of the new one when it closes.
 # The position isn't kept, so a window that was moved out of view is back in view when opened again.
@@ -342,6 +364,7 @@ function _open_window!(ex::Explorer)
             app = ex.app = log === nothing ? start(devnull) : _open_private(start, electron_log(log))
             run(app, replace(ELECTRON_WATCHDOG, "JULIA_PID" => string(getpid())))
             run(app, ELECTRON_DOWNLOADS)
+            Sys.isapple() || run(app, ELECTRON_ZOOM)
             Sys.isapple() && run(app, ELECTRON_DOCK_ICON)
         end
         options = merge(WINDOW_OPTIONS, run(app, ELECTRON_WINDOW_SIZE))
