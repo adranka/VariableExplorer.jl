@@ -140,6 +140,7 @@ A few things to know about editing:
 - Cells are changed in place, so anything else that uses the same array will see the change.
 - What you type is read as a plain value (`2.5`, `missing`, `:name`), it's never run as code.
 - The type of the array stays the same, so you can't put `2.5` in a `Vector{Int}`. The same goes for a variable with a declared type, like `x::Int`.
+- Strings keep their type too, such as `SubstitutionString`. The styling of a styled string (`styled"{bold:text}"`) moves along with its text. New text looks like the text it replaces, or like what is right before it. The styling itself can't be edited.
 - Fields are set like `x.field = value` does. If the type defines its own `setproperty!`, that is what runs, so it can refuse a value or change other fields too. Undo only puts back the field you edited.
 - Only fields with a single value can be edited, like numbers, strings, dates and enums. `const` fields can't be, nor those of structs in a set.
 - Some other things can't be edited either, such as constants, ranges and other read-only arrays, strings of more than 5 million characters, fields of immutable structs and of Julia's own objects (e.g. a `Channel`), and the values of dictionaries. An array inside any of these can still be opened and edited.

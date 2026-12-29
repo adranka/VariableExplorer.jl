@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Typing a value that doesn't fit the declared type of a variable, such as 2.5 for `x::Int`, says so instead of showing an unclear error.
+- Editing a styled string, such as `styled"{bold:text}"`, keeps its styling, and strings of other types than `String`, such as a `SubstitutionString`, keep their type. They turned into a plain `String`. If the text doesn't fit the type, a message says so.
 - Arrays whose elements can't be set, such as a `LogRange`, `codeunits(s)` or a view of a range, are no longer offered for editing.
 - Fields of Julia's own objects, such as locks, channels and IO buffers, can no longer be edited, as that could block or crash Julia. A `Ref` or `Threads.Atomic` still can.
 

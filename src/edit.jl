@@ -211,7 +211,11 @@ function _parse_element(a, idx, text)
     values = _choices(a)
     values === nothing || return _pick(values, text, eltype(a))
     u = _columnunit(eltype(a))
-    return u === nothing ? parse_value(_edittype(a, idx), text) : _parse_with_unit(u, eltype(a), text)
+    u === nothing || return _parse_with_unit(u, eltype(a), text)
+    v = parse_value(_edittype(a, idx), text)
+    v isa AbstractString && _plaintype(eltype(a)) !== String || return v
+    cell = readcell(a, idx...)
+    return cell === nothing ? v : _liketext(something(cell), v)
 end
 
 function _pick(values, text, T)
@@ -352,7 +356,7 @@ end
 
 Rebind the scalar variable `name` (now `x`) to the value `text` stands for. Strings,
 symbols and characters stay what they are; a number keeps its type when the new value
-fits it, and otherwise takes the type of what was typed, as `x = 2.5` would. If the type of the
+fits it, and otherwise takes the type of what was typed, as `x = 2.5` would. A styled string keeps its styling. If the type of the
 variable is declared, as by `x::Int = 1`, the value has to fit that.
 """
 function set_variable!(mod::Module, name::AbstractString, @nospecialize(x), text::AbstractString)
@@ -368,7 +372,7 @@ function set_variable!(mod::Module, name::AbstractString, @nospecialize(x), text
             throw(EditError("$(chopsuffix(err.msg, ".")). `$name` is declared as `$name::$(_typetext(T))`."))
         end
     elseif x isa AbstractString
-        String(text)
+        _liketext(x, text)
     elseif unit !== nothing
         _parse_with_unit(unit, typeof(x), text)
     elseif x isa Union{Symbol,AbstractChar} || !(x isa SCALAR_TYPES)
@@ -405,8 +409,8 @@ set_field!(@nospecialize(x), i::Int, text::AbstractString) = _store_field!(x, i,
 function _parse_field(T::Type, @nospecialize(v), text::AbstractString)
     u = _columnunit(typeof(v))
     u === nothing || return _parse_with_unit(u, T, text)
-    (isconcretetype(_plaintype(T)) || v === missing || v === nothing) && return parse_value(T, text)
-    v isa AbstractString && return _convert(T, String(text), text)
+    (isconcretetype(_plaintype(T)) || v === missing || v === nothing) && return _liketext(v, parse_value(T, text))
+    v isa AbstractString && return _liketext(v, text)
     S = Union{typeof(v),typeintersect(T, Union{Missing,Nothing})}
     v isa Number || return parse_value(S, text)
     try

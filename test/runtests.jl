@@ -109,6 +109,17 @@ VE.Tables.rows(c::Cursor) = c
 Base.IteratorSize(::Type{Cursor}) = Base.SizeUnknown()
 Base.iterate(c::Cursor, _ = nothing) = c.left == 0 ? nothing : (c.left -= 1; ((a = c.left,), nothing))
 
+# A string that holds exactly three characters.
+struct FixedText <: AbstractString
+    chars::NTuple{3,Char}
+    FixedText(s::AbstractString) = length(s) == 3 ? new(Tuple(s)) : throw(ArgumentError("needs 3 characters"))
+end
+Base.ncodeunits(::FixedText) = 3
+Base.codeunit(::FixedText) = UInt8
+Base.codeunit(s::FixedText, i::Integer) = UInt8(s.chars[i])
+Base.isvalid(::FixedText, i::Integer) = 1 <= i <= 3
+Base.iterate(s::FixedText, i::Integer = 1) = i > 3 ? nothing : (s.chars[i], i + 1)
+
 # Values whose methods throw.
 # With sections, of which one is found only when asked for.
 mutable struct Study
@@ -1278,6 +1289,81 @@ end
     Core.eval(m, :(g = 1))
     VE.on_tracker_change(srv, [], ["g"], String[], true)
     @test !any(r -> r.name == "g", srv.readrows)
+end
+
+@testset "strings keep their type and styling" begin
+    A = Base.AnnotatedString
+    # Each annotation as its label and the text it covers.
+    styles(s) = [(a.label, String(s)[a.region]) for a in Base.annotations(s)]
+    retext(s, new) = (v = VE._liketext(s, new); @test(typeof(v) === typeof(s) && v == A(new, Base.annotations(v))); styles(v))
+    text = "Error: no file été here"
+    s = A(text, [(1:6, :face, :red), (11:14, :face, :bold), (16:19, :face, :blue), (1:lastindex(text), :link, 1)])
+    all4(a, b, c, d) = [(:face, a), (:face, b), (:face, c), (:link, d)]
+    @test retext(s, s.string) == all4("Error:", "file", "été", s.string)
+    # What is before, after and inside a range, and several changes at once.
+    for (a, b, c, new) in [("Error:", "file", "été", "Error: there is no file été here"), ("Error:", "file", "été", "Error: no file été anywhere"),
+            ("Error:", "folder", "été", "Error: no folder été here"), ("Oh no:", "files", "hiver", "Oh no: no files hiver here now"),
+            ("Warning:", "file", "étés", "Warning: no file étés there")]
+        @test retext(s, new) == all4(a, b, c, new)
+    end
+    # Text that is gone, all of it replaced, and none left.
+    @test retext(s, "Error: no here") == [(:face, "Error:"), (:link, "Error: no here")]
+    @test retext(A("bold", [(1:4, :face, :bold)]), "xyz") == [(:face, "xyz")]
+    @test retext(A("bold", [(1:4, :face, :bold)]), "bold and more") == [(:face, "bold and more")]
+    @test retext(A("a b", [(3:3, :face, :bold)]), "x a b") == [(:face, "b")]
+    @test isempty(retext(s, "")) && isempty(retext(A(""), "abc"))
+    # A range can end at the last byte of a character, as those of `styled"…"` do.
+    @test retext(A("hé world", [(1:3, :face, :bold), (5:9, :face, :red)]), "hé, world") == [(:face, "hé,"), (:face, "world")]
+    # A big change is taken as one.
+    long = A(join(1:3000, ' '), [(1:1, :face, :bold)])
+    @test retext(long, "1 " * join(3001:6000, ' ')) == [(:face, "1")]
+
+    m = Module(:StringTypes)
+    Core.eval(m, quote
+        mutable struct Holder
+            any::Any
+            typed::$(A{String})
+            optional::Union{Missing,$(A{String})}
+        end
+        s = $s
+        declared::$(A{String}) = $s
+        sub = s"a\1"
+        part = SubString("hello world", 1, 5)
+        styledpart = SubString($s, 1, 9)
+        lazy = LazyString("a", 1)
+        strings = [$s, $s]
+        mixed = Any[$s, s"\1", "plain"]
+        h = Holder($s, $s, $s)
+        fixed = $(FixedText("abc"))
+    end)
+    srv, ask, edit = asker(m)
+    set(name, text) = (ask("set_value", name, "value" => text, "version" => VE.version_of(srv.tracker, name)); getglobal(m, Symbol(name)))
+    new = "Error: no folder été here"
+    want = all4("Error:", "folder", "été", new)
+    for name in ["s", "declared"]
+        @test styles(set(name, new)) == want && getglobal(m, Symbol(name)) isa A{String}
+    end
+    @test set("sub", "b\\2") == s"b\2" && m.sub isa SubstitutionString{String} && replace("xy", r"(x)(y)" => m.sub) == "by"
+    @test set("part", "bye") == "bye" && m.part isa SubString{String}
+    @test set("styledpart", "Error! no") isa SubString{A{String}} && styles(A(m.styledpart)) == [(:face, "Error!"), (:link, "Error! no")]
+    @test set("lazy", "b") == "b" && m.lazy isa LazyString
+    @test_throws "this text can't be stored as a" set("fixed", "too long")
+    @test m.fixed == "abc" && set("fixed", "xyz") isa FixedText
+
+    edit("strings", 1, 0, s.string, new)
+    @test styles(m.strings[1]) == want && styles(m.strings[2]) == styles(s)
+    edit("mixed", 1, 0, s.string, new)
+    edit("mixed", 2, 0, "\\1", "\\2")
+    edit("mixed", 3, 0, "plain", "text")
+    @test styles(m.mixed[1]) == want && m.mixed[2] isa SubstitutionString && m.mixed[3] isa String
+    ask("undo", "mixed"); ask("undo", "mixed"); ask("undo", "mixed")
+    @test styles(m.mixed[1]) == styles(s) && m.mixed[2] == s"\1"
+    for i in 1:3
+        ask("set_field", "h", "path" => [Dict("f" => i)], "old" => s.string, "value" => new, "version" => VE.version_of(srv.tracker, "h"))
+        @test styles(getfield(m.h, i)) == want && getfield(m.h, i) isa A{String}
+    end
+    ask("set_field", "h", "path" => [Dict("f" => 3)], "old" => new, "value" => "missing", "version" => VE.version_of(srv.tracker, "h"))
+    @test m.h.optional === missing
 end
 
 @testset "sparse arrays" begin
