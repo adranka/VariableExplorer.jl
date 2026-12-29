@@ -246,6 +246,10 @@ end
     @test !VE.showvariable(:T, Int)
     @test !VE.showvariable(:U, Vector)
     @test !VE.showvariable(Symbol("#1#2"), 1)
+    # The values of an enum are part of its definition, but not what is set to one of them.
+    m = Module(:EnumNames)
+    Core.eval(m, :(@enum Color red green; current = red; const DEFAULT = green; colors = [red]))
+    @test Set(first.(VE.current_variables(m, VE.showvariable))) == Set([:current, :DEFAULT, :colors])
 end
 
 @testset "functions that hold data" begin

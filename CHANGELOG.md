@@ -14,6 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Values of an `Enum` can be edited by picking one from a list: in arrays and tables, in fields of mutable structs, and as a variable.
 - Functions that hold data are listed: closures with the variables they captured, and structs that are a `Function`, such as `Base.Fix2(+, 2)`. They open as a tree. Closures can't be saved to a JLD2 file, as they can't be called after loading it.
 
+### Changed
+
+- The constants that `@enum` defines for its values are no longer listed. Variables that hold one of them still are.
+
 ### Fixed
 
 - Arrays whose elements can't be set, such as a `LogRange`, `codeunits(s)` or a view of a range, are no longer offered for editing.

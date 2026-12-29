@@ -83,12 +83,14 @@ _isragged(@nospecialize(x)) = x isa Union{NamedTuple,AbstractDict} && !allequal(
 
 Whether the variable `name` appears in the explorer. By default functions, modules,
 types and compiler-generated names are hidden. A function that holds data, such as the variables that
-a closure captured, does appear.
+a closure captured, does appear. The constants that `@enum` defines for its values are hidden too, but not
+other variables that hold one of them.
 """
 function showvariable(name::Symbol, @nospecialize(value))
     s = String(name)
     startswith(s, '#') && return false
     value isa Function && return holdsdata(value)
+    value isa Enum && return name !== Symbol(value)
     return !(value isa Union{Module,Type,Core.TypeofVararg})
 end
 
