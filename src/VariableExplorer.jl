@@ -287,6 +287,36 @@ const ELECTRON_DOWNLOADS = """
 })()
 """
 
+# Electron doesn't remember the size of a window. Run just before one is opened, this returns the
+# width and height that the last one had, if any, and saves those of the new one when it closes.
+# The position isn't kept, so a window that was moved out of view is back in view when opened again.
+# `close(app)` destroys the window: there is no `close` event, and its size can't be read when it
+# is `closed`. So note each change.
+const ELECTRON_WINDOW_SIZE = """
+(() => {
+  const fs = require('fs');
+  const file = path.join(electron.app.getPath('userData'), 'VariableExplorer-window.json');
+  let saved = {};
+  try { saved = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (e) {}
+  electron.app.once('browser-window-created', (event, win) => {
+    let state = null;
+    const note = () => {
+      const { width, height } = win.getNormalBounds();
+      state = { width, height, maximized: win.isMaximized() };
+    };
+    for (const change of ['resize', 'maximize', 'unmaximize']) win.on(change, note);
+    win.on('closed', () => {
+      try { if (state) fs.writeFileSync(file, JSON.stringify(state)); } catch (e) {}
+    });
+    if (saved.maximized === true) win.maximize();
+  });
+  if (!(saved.width >= 300 && saved.height >= 200)) return {};
+  // The screen may be smaller than the last time.
+  const screen = electron.screen.getPrimaryDisplay().workAreaSize;
+  return { width: Math.min(saved.width, screen.width), height: Math.min(saved.height, screen.height) };
+})()
+"""
+
 # macOS ignores the icon of a window and shows that of the app, in the dock.
 const ELECTRON_DOCK_ICON = "electron.app.dock?.setIcon($(JSON.json(joinpath(ASSETS, "logo.png")))); true"
 
@@ -314,7 +344,8 @@ function _open_window!(ex::Explorer)
             run(app, ELECTRON_DOWNLOADS)
             Sys.isapple() && run(app, ELECTRON_DOCK_ICON)
         end
-        ex.window = Electron.Window(app, Electron.URI(url); options = WINDOW_OPTIONS)
+        options = merge(WINDOW_OPTIONS, run(app, ELECTRON_WINDOW_SIZE))
+        ex.window = Electron.Window(app, Electron.URI(url); options)
     catch err
         @warn "VariableExplorer: couldn't open an Electron window, so opening your browser instead." exception = err
         open_in_browser(url)

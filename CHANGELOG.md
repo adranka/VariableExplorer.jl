@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `variable_explorer(host = "0.0.0.0")` lets you use the explorer from another device. By default, still only your own computer can connect ([#40]).
 - `refresh_explorer()` and a refresh button read all variables again, for when a background task changed what is inside one ([#40]).
 - Variables can be opened, but not edited, while a program shows a menu or waits for input in the REPL ([#40]).
+- The window opens with the size it had when it was last closed ([#42]).
 
 ### Changed
 
@@ -33,3 +34,4 @@ Initial release.
 [#38]: https://github.com/adranka/VariableExplorer.jl/issues/38
 [#39]: https://github.com/adranka/VariableExplorer.jl/issues/39
 [#40]: https://github.com/adranka/VariableExplorer.jl/pull/40
+[#42]: https://github.com/adranka/VariableExplorer.jl/issues/42
