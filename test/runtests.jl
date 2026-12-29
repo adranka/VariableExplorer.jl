@@ -546,6 +546,17 @@ end
     @test !VE.editable(m, "K", [], 3)
     @test !VE.editable(m, "x", [Dict("f" => 1)], 1.0)    # inside a struct
     @test VE.editable(m, "v", [], [1, 2]) && !VE.editable(m, "r", [], 1:3)
+    # Arrays whose elements can't be set, and wrappers and views of them.
+    A = [1 2; 3 4]
+    for x in (Base.LogRange(1.0, 100.0, 3), codeunits("ab"), CartesianIndices((2, 2)), LinearIndices((2, 2)), methods(sin),
+        (1:3)', view(1:3, 1:2), reshape(1:4, 2, 2), OffsetArray(1:3, 0:2), view(codeunits("ab"), 1:1), KeyedArray(1:2; a = [:x, :y]))
+        @test !VE.editable(m, "x", [], x)
+    end
+    for x in (A, A', view(A, 1:1, :), PermutedDimsArray(A, (2, 1)), reshape(A, 4), reinterpret(UInt64, A), LinearAlgebra.Symmetric(A),
+        fill(1), trues(2), Memory{Int}(undef, 2), OffsetArray([1], 0:0), sparse(A), KeyedArray(A; a = 1:2, b = 1:2),
+        CategoricalArrays.categorical(["a"]), NamedArrays.NamedArray(A), ComponentArrays.ComponentArray(a = 1), JLArray(A))
+        @test VE.editable(m, "x", [], x)
+    end
     @test VE.editable(m, "t", [], t) && !VE.editable(m, "rows", [], [(a = 1,)])
     @test !VE.editable(m, "d", [], Dict(1 => 2))
     # The text of an editor is sent in full, so not if it is too long to show.
@@ -2810,6 +2821,28 @@ end
     m.deep["k"][1] = m.Frozen(1, m.Settings())
     m.deep["k"][1].inner.rate = 0.1
     @test occursin("struct was replaced", ask("undo", "deep", inner)["error"]) && m.deep["k"][1].inner.rate == 0.1
+
+    # Fields of Julia's own objects aren't edited, also inside others, except for those made to hold a value.
+    Core.eval(m, quote
+        import Random
+        mutable struct Guarded
+            lock::ReentrantLock
+            n::Int
+        end
+        guarded = Guarded(ReentrantLock(), 1)
+        channel = Channel{Int}(1)
+        buffer = IOBuffer("abc")
+        rng = Random.MersenneTwister(1)
+        ref = Ref(1)
+        atomic = Threads.Atomic{Int}(1)
+    end)
+    VE.scan!(t; full = true)
+    @test marked("guarded") == ["n"] && isempty(marked("guarded", [at(m.Guarded, :lock)]))
+    @test all(name -> isempty(marked(name)), ["channel", "buffer", "rng"])
+    @test !set("guarded", [at(m.Guarded, :lock), at(ReentrantLock, :havelock)], "1"; old = "0x00")["ok"] && !islocked(m.guarded.lock)
+    @test !set("buffer", [at(typeof(m.buffer), :size)], "1000"; old = "3")["ok"] && m.buffer.size == 3
+    @test marked("ref") == ["x"] && set("ref", [Dict("f" => 1)], "2")["ok"] && m.ref[] == 2
+    @test marked("atomic") == ["value"] && set("atomic", [Dict("f" => 1)], "2")["ok"] && m.atomic[] == 2
 
     srv.readonly = true
     @test isempty(marked("s")) && occursin("read-only", set("s", [at(S, :rate)], "1"; old = "0.1")["error"])
