@@ -1612,6 +1612,87 @@ sectionrows(x, name) = VE.table_slice(VE.tablecolumns(sectionvalue(x, name)), 0,
     @test length(VE.describe(many)["styles"]) == n && occursin("first $n styles", VE.describe(many)["note"])
 end
 
+@testset "editing the styling of a styled string" begin
+    A, F = Base.AnnotatedString, VE.Face
+    faces(s) = [String(s)[a.region] => a.value for a in Base.annotations(s) if a.label === :face]
+    # Colors are read back in lower case.
+    all_same(info, set) = Base.all(k == "foreground" ? info[k] == lowercase(v) : info[k] == v for (k, v) in set)
+    step(text, from, to, set...) = Dict("text" => text, "from" => from, "to" => to, "set" => Dict(set...))
+    # Characters outside the first plane, such as emoji, count as two. What isn't selected keeps its face.
+    s = styled"a🏖 {bold:béd} {link={https://a.b}:{red:x}}"
+    red = VE.restyle(s, [step(String(s), 4, 6, "foreground" => "red")])
+    @test faces(red) == ["d" => :bold, "x" => :red, "bé" => F(foreground = :red, inherit = :bold)]
+    @test String(red) == String(s) && count(a -> a.label === :link, Base.annotations(red)) == 1
+    # Every attribute, and back to none.
+    all = Dict("font" => "Arial", "height" => Dict("value" => 12, "unit" => "pt"), "weight" => "light", "slant" => "oblique", "foreground" => "#FF8800", "background" => "blue",
+        "underline" => Dict("kind" => "curly", "color" => "red"), "strikethrough" => true, "inverse" => false, "inherit" => ["error", "bold"])
+    text = A("abc")
+    full = VE.restyle(text, [step("abc", 0, 3, all...)])
+    @test faces(full) == ["abc" => F(font = "Arial", height = 120, weight = :light, slant = :oblique, foreground = 0x00ff8800, background = :blue,
+        underline = (:red, :curly), strikethrough = true, inverse = false, inherit = [:error, :bold])]
+    info = VE.face_info(full, 0, 3)
+    @test all_same(info, all) && isempty(info["mixed"]) && info["inherited"] == Dict("weight" => "bold", "foreground" => "bright_red")
+    @test isempty(faces(VE.restyle(full, [step("abc", 0, 3, (k => nothing for k in keys(all))...)])))
+    for (v, want) in (Dict("kind" => "straight", "color" => nothing) => true, Dict("kind" => "straight", "color" => "red") => VE.SimpleColor(:red), Dict("kind" => "double") => (nothing, :double), false => false)
+        @test only(faces(VE.restyle(text, [step("abc", 0, 3, "underline" => v)])))[2].underline == want
+    end
+    @test faces(VE.restyle(text, [step("abc", 1, 2, "inherit" => ["bold"])])) == ["b" => :bold]
+    # A relative height replaces the one that was there.
+    twice = step("abc", 0, 3, "height" => Dict("value" => 1.5, "unit" => "x"))
+    @test only(faces(VE.restyle(text, [twice, twice])))[2].height === 1.5
+    # What isn't the same in the whole part.
+    @test VE.face_info(s, 0, 6)["mixed"] == ["inherit"] && VE.face_info(A(""), 0, 0)["mixed"] == []
+    for bad in ("weight" => "heavy", "height" => Dict("value" => -1, "unit" => "x"), "height" => 2, "foreground" => "#12", "underline" => Dict("kind" => "wavy"), "inverse" => 1, "size" => 1, "font" => " ")
+        @test_throws VE.EditError VE.restyle(text, [step("abc", 0, 3, bad)])
+    end
+    @test_throws "isn't a face" VE.restyle(A("abc", [(1:3, :face, 1)]), [step("abc", 0, 3, "weight" => "bold")])
+    @test VE.restyle("abc", []) == "abc"
+    @test_throws VE.EditError VE.restyle("abc", [twice])
+
+    # However faces overlap, changing one attribute leaves the look of the others.
+    look(s) = [VE._with(VE.StyledStrings.getface(s, i), :inherit => Symbol[]) for i in eachindex(String(s))]
+    pool = Any[:bold, :red, :log_error, :highlight, :nosuchface, F(height = 1.5), F(height = 150), F(foreground = :blue, inherit = :error), [:red, F(height = 2.0, underline = true)]]
+    text = "aé🏖bcd"
+    starts = collect(eachindex(text))
+    rng = Random.Xoshiro(1)
+    @test Base.all(1:300) do _
+        s = A(text, [(i = rand(rng, 1:6); (starts[i]:starts[rand(rng, i:6)], :face, rand(rng, pool))) for _ in 1:4])
+        from = rand(rng, 1:6)
+        chars = from:rand(rng, from:6)
+        changed = A(text, VE._set_faces(Base.annotations(s), text, chars, Dict("strikethrough" => true)))
+        look(changed) == [i in chars ? VE._with(f, :strikethrough => true) : f for (i, f) in enumerate(look(s))]
+    end
+
+    m = Module(:EditFaces)
+    Core.eval(m, quote
+        mutable struct Label
+            text::Any
+        end
+        s = $(A("one two"))
+        part = SubString($(styled"{red:one} two"), 1, 5)
+        l = Label($(A("one")))
+        plain = "one"
+    end)
+    srv, ask, _ = asker(m)
+    version(name) = "version" => VE.version_of(srv.tracker, name)
+    @test "error" in ask("describe", "s")["facenames"] && !haskey(ask("describe", "plain"), "facenames")
+    # Text typed after a change moves it along.
+    styling = "styling" => [step("one two", 4, 7, "weight" => "bold")]
+    d = ask("restyle", "s", "value" => "one, two", "from" => 5, "to" => 8, version("s"), styling)
+    @test only(d["styles"]) == Dict("from" => 5, "to" => 8, "weight" => 700) && d["face"]["weight"] == "bold" && isempty(faces(m.s))
+    ask("set_value", "s", "value" => "one, two", version("s"), styling)
+    @test faces(m.s) == ["two" => F(weight = :bold)] && m.s == A("one, two", Base.annotations(m.s))
+    ask("set_value", "part", "value" => "one t", version("part"), "styling" => [step("one t", 4, 5, "slant" => "italic")])
+    @test m.part isa SubString{A{String}} && faces(A(m.part)) == ["one" => :red, "t" => F(slant = :italic)]
+    field = "path" => [Dict("f" => 1)]
+    ask("set_field", "l", field, "value" => "one", "old" => "one", version("l"), "styling" => [step("one", 0, 3, "inverse" => true)])
+    @test faces(m.l.text) == ["one" => F(inverse = true)]
+    ask("undo", "l", field)
+    @test isempty(faces(m.l.text))
+    @test_throws VE.EditError ask("restyle", "plain", "value" => "one", "from" => 0, "to" => 3, version("plain"))
+    @test_throws "changed since" ask("restyle", "s", "value" => "one", "from" => 0, "to" => 3, "version" => -1)
+end
+
 @testset "regressions" begin
     x = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
     y = 1 .+ 2x .+ [0.1, -0.1, 0.2, -0.2, 0.1, -0.1]

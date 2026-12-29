@@ -28,7 +28,7 @@ const focus = (page) => page.evaluate(() => {
   const a = document.activeElement;
   return { tag: a.tagName, role: a.getAttribute('role'), label: a.getAttribute('aria-label') || (document.getElementById(a.getAttribute('aria-labelledby'))?.querySelector('.key') || a).textContent.trim(), row: a.closest('.ag-row')?.getAttribute('row-index') };
 });
-const ready = { a_struct: '.tree', a_model: '.tree', a_pen: '.tree', a_dict: '.tree', a_string: '.text', fancy: '.text', a_generator: '.readrows', a_drawing: 'img' };
+const ready = { a_struct: '.tree', a_model: '.tree', a_pen: '.tree', a_dict: '.tree', a_string: '.text', fancy: '.text', restyled: '.text', a_generator: '.readrows', a_drawing: 'img' };
 
 async function open(page, name) {
   await row(page, name).dblclick();
@@ -115,6 +115,12 @@ const views = {
   'styled text': (page) => open(page, 'fancy'),
   text: (page) => open(page, 'a_string'),
   editor: async (page) => { await open(page, 'a_string'); await button(page, 'Edit').click(); },
+  'font face': async (page) => {
+    await open(page, 'fancy');
+    await button(page, 'Edit').click();
+    await button(page, 'Font face').click();
+    await body(page).locator('.where', { hasText: 'whole text' }).waitFor();
+  },
   error: async (page) => { await page.evaluate(() => toast('It failed', true)); },
   'split view': async (page) => {
     await open(page, 'a_string');
@@ -156,6 +162,51 @@ const keyboard = {
     assert.equal(await button(page, 'Styled').getAttribute('aria-pressed'), 'true');
     await button(page, 'Edit').click();
     await body(page).getByText('Its styling moves along with it.').waitFor();
+  },
+  'the face of the selected text is changed': async (page) => {
+    await open(page, 'restyled');
+    await button(page, 'Edit').click();
+    const field = body(page).locator('textarea'), preview = body(page).getByLabel('Preview');
+    const select = (from, to) => field.evaluate((n, r) => { n.focus(); n.setSelectionRange(...r); }, [from, to]);
+    const control = (name) => body(page).getByLabel(name, { exact: true });
+    const css = (text, name) => preview.locator('span').getByText(text, { exact: true }).evaluate((n, p) => getComputedStyle(n)[p], name);
+    await button(page, 'Font face').press('Enter');
+    await select(4, 7);
+    await body(page).getByText('For “two”').waitFor();
+    await control('slant').selectOption('italic');
+    await until(async () => assert.equal(await css('two', 'fontStyle'), 'italic'));
+    await control('add a face to inherit from').focus();
+    await control('add a face to inherit from').selectOption('bold');
+    await until(async () => assert.equal(await css('two', 'fontWeight'), '700'));
+    assert.equal(await control('weight').locator('option').first().textContent(), 'inherited: bold');
+    await focused(page, { label: 'add a face to inherit from' });
+    await control('add a face to inherit from').selectOption('red');
+    await button(page, 'Move red up').press('Enter');
+    await until(async () => assert.deepEqual(await body(page).locator('.facepanel li span').allTextContents(), ['red', 'bold']));
+    await focused(page, { label: 'Remove red' });
+    // What is refused isn't kept.
+    await control('height').fill('-1');
+    await control('height').press('Enter');
+    await until(async () => assert.match(await page.locator('.toast').textContent(), /height must be/));
+    await until(async () => assert.equal(await control('height').inputValue(), ''));
+    await control('height').fill('1.5');
+    await control('height').press('Enter');
+    await until(async () => assert.equal(await css('two', 'fontSize'), '18.75px'));
+    // Text that is typed later moves it along.
+    await select(0, 0);
+    await page.keyboard.type('so ');
+    await until(async () => assert.equal(await preview.textContent(), 'so one two three'));
+    assert.equal(await css('two', 'fontStyle'), 'italic');
+    await button(page, 'Save').click();
+    const shown = body(page).getByLabel('Value of restyled');
+    await until(async () => assert.equal(await shown.locator('span').textContent(), 'two'));
+    assert.equal(await shown.textContent(), 'so one two three');
+    await button(page, 'Edit').click();
+    await button(page, 'Font face').click();
+    await button(page, 'Clear styles').click();
+    await until(async () => assert.equal(await preview.locator('span').count(), 0));
+    await page.locator('.tabbody.active textarea').press('Escape');
+    await shown.locator('span').waitFor();
   },
   'the elements of an iterator are read when asked for': async (page) => {
     await open(page, 'a_generator');
@@ -578,7 +629,7 @@ const keyboard = {
   },
   'filters and messages are announced': async (page) => {
     await page.locator('#filter').fill('a_s');
-    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 18'));
+    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 19'));
     await page.locator('#filter').fill('');
     await open(page, 'a_table');
     await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));

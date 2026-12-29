@@ -1433,6 +1433,7 @@ class Tab {
       ? el('textarea', { class: 'editor', spellcheck: 'false', 'aria-label': `New value of ${this.title}` })
       : el('input', { class: 'editor line', spellcheck: 'false', 'aria-label': `New value of ${this.title}` });
     input.value = d.edittext;
+    const faces = d.facenames && new FaceEditor(input, d.facenames, (args) => request('restyle', { ...this.ref, path: this.path, version: d.version, ...args }));
     const done = () => {
       this.editing = false;
       this.edited = true;
@@ -1441,8 +1442,9 @@ class Tab {
     };
     const save = async () => {
       try {
-        if (this.path.length) await this.setField(this.path, d, input.value);
-        else await request('set_value', { ...this.ref, value: input.value, version: d.version, from: this.editId });
+        const styling = faces ? { styling: faces.steps } : {};
+        if (this.path.length) await this.setField(this.path, d, input.value, styling);
+        else await request('set_value', { ...this.ref, value: input.value, version: d.version, from: this.editId, ...styling });
         toast(`Changed ${this.title}`);
         done();
       } catch (err) {
@@ -1461,6 +1463,7 @@ class Tab {
       el('span', { class: 'muted' }, multiline ? `${hint}. The text is saved as typed, without quotes.${d.styles && d.styles.length ? ' Its styling moves along with it.' : ''}` : `${hint}. ${d.example}`));
     this.clear();
     this.content.append(bar, input);
+    if (faces) { this.content.append(faces.root); faces.start(); }
     input.focus();
     if (!multiline) input.select();
   }
@@ -1488,9 +1491,9 @@ class Tab {
   }
 
   // Set the field of a mutable struct at `path`, which `d` described when the edit started.
-  setField(path, d, value) {
+  setField(path, d, value, styling = {}) {
     this.redrawTree = true;   // before Julia sends an `update`, so that the tree is drawn again only once
-    return request('set_field', { ...this.ref, path, tab: this.path, value, old: d.edittext, version: d.version, from: this.editId });
+    return request('set_field', { ...this.ref, path, tab: this.path, value, old: d.edittext, version: d.version, from: this.editId, ...styling });
   }
 
   // Edit a field in its entry `li` of the tree. As in a grid, leaving the editor saves too.

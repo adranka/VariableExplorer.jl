@@ -398,11 +398,13 @@ function set_variable!(mod::Module, name::AbstractString, @nospecialize(x), text
 end
 
 """
-    set_field!(x, i, text) -> new value
+    set_field!(x, i, text, old = getfield(x, i)) -> new value
 
-Set field `i` of the mutable struct `x` to the value `text` stands for, as `x.field = …` would.
+Set field `i` of the mutable struct `x` to the value `text` stands for, as `x.field = …` would. A string gets the
+type and styling of `old`.
 """
-set_field!(@nospecialize(x), i::Int, text::AbstractString) = _store_field!(x, i, _parse_field(fieldtype(typeof(x), i), getfield(x, i), text))
+set_field!(@nospecialize(x), i::Int, text::AbstractString, @nospecialize(old = getfield(x, i))) =
+    _store_field!(x, i, _parse_field(fieldtype(typeof(x), i), old, text))
 
 # `T` is the type of the field, or that a variable is declared to have, and `v` its value. One that can hold several types keeps the
 # type of its value if the text fits that, as in `_edittype`.

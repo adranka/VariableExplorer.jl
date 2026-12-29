@@ -505,6 +505,27 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
   border: 1px solid var(--control-border);
   border-radius: 4px;
 }
+/* The styling of a text, below its editor */
+.facearea { flex: 1.5; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
+.facearea:has(.facepanel:not([hidden])) { flex: 3; }
+.facearea pre.text { min-height: 3em; }
+.facebar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--border); flex: none; }
+.facebar button, .facepanel button { border: 1px solid var(--border); background: var(--bg-pane); color: var(--fg); border-radius: 4px; min-width: 24px; min-height: 24px; padding: 2px 10px; font: inherit; cursor: pointer; }
+.facebar button:hover, .facepanel button:hover { background: var(--bg-hover); }
+.facebar button[hidden] { display: none; }
+.facebar button[aria-expanded="true"] { border-color: var(--accent); }
+.facebar .where { overflow-wrap: anywhere; }
+.facepanel { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 6px 20px; padding: 6px 12px 10px; max-height: 60%; overflow: auto; flex: none; }
+.facepanel[hidden] { display: none; }
+.facerow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.facerow.wide { grid-column: 1 / -1; }
+.facerow .name { width: 96px; }
+.facerow :is(select, input) { flex: 1; min-width: 0; max-width: 200px; min-height: 26px; padding: 2px 6px; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--control-border); border-radius: 4px; }
+.facerow input[type="color"] { flex: none; width: 34px; padding: 1px 2px; }
+.facerow ol { display: contents; list-style: none; }
+.facerow li { display: flex; align-items: center; gap: 4px; padding: 1px 2px 1px 8px; border: 1px solid var(--border); border-radius: 4px; }
+.facerow li button { padding: 0 6px; border: none; background: transparent; }
+@media (max-width: 640px) { .facepanel { grid-template-columns: 1fr; } }
 
 /* Docstrings */
 .docs { flex: none; width: 420px; max-width: 50%; overflow: auto; padding: 10px 14px; border-left: 1px solid var(--border); overflow-wrap: anywhere; }

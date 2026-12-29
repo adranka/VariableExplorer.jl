@@ -24,6 +24,7 @@ const STATIC_FILES = Dict(
     "/app.js" => ("app.js", "text/javascript; charset=utf-8"),
     "/pivot.js" => ("pivot.js", "text/javascript; charset=utf-8"),
     "/select.js" => ("select.js", "text/javascript; charset=utf-8"),
+    "/faces.js" => ("faces.js", "text/javascript; charset=utf-8"),
     "/theme.js" => ("theme.js", "text/javascript; charset=utf-8"),
     "/style.css" => ("style.css", "text/css; charset=utf-8"),
     "/logo.ico" => ("logo.ico", "image/x-icon"),
@@ -711,6 +712,9 @@ function _check_writable(srv::ExplorerServer)
     return
 end
 
+"The changes of the styling of a text that an edit comes with."
+_steps(msg) = something(get(msg, "styling", nothing), Any[])
+
 function _check_edit(srv::ExplorerServer, name, msg)
     _check_writable(srv)
     v = get(msg, "version", nothing)
@@ -822,6 +826,7 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
             d["edittext"] = edit_text(x)
             d["example"] = x isa SCALAR_TYPES ? "Type a value, such as 2.5, :name or missing." : "Type a value, such as $(edit_text(x))."
             d["editkind"] = x isa AbstractString ? "string" : "line"
+            x isa StyledText && (d["facenames"] = _facenames())
             T = field === nothing ? declaredtype(srv.tracker.mod, Symbol(name)) : fieldtype(typeof(field[1]), field[2])
             texts = _valuechoices(T, x)
             texts === nothing || (d["choices"] = texts)
@@ -914,7 +919,7 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         return reply
     elseif type == "set_field"
         # name, the path of a field of a mutable struct, the typed value, the version and the text (`old`)
-        # that the editor started with, and the path of the tab.
+        # that the editor started with, the path of the tab, and the changes of a text's styling (see faces.jl).
         name, path, _ = _target(srv, msg)
         _check_edit(srv, name, msg)
         found = _edited_field(srv, name, path)
@@ -924,23 +929,33 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         edit_text(old) == get(msg, "old", nothing) || throw(EditError("this field changed since this tab loaded it. The tab now shows its new value."))
         root = objectid(something(lookup(srv.tracker, name)))
         _check_idle(srv)
-        v = set_field!(x, i, string(msg["value"]))
+        v = set_field!(x, i, string(msg["value"]), restyle(old, _steps(msg)))
         tab = JSON.json(get(msg, "tab", path))
         _record_edit(srv, FieldEdit(name, tab, root, path, WeakRef(x), old, v))
         reply = _after_edit(srv, name, cellvalue(v), get(msg, "from", nothing))
         reply["undo"] = _undo_count(srv, name, tab)
         return reply
+    elseif type == "restyle"
+        # What a text would look like with the typed value and the changes of its styling so far, without
+        # changing it, and the face of the part from `from` up to `to`.
+        name, _, x = _target(srv, msg)
+        _check_edit(srv, name, msg)
+        s = _liketext(restyle(x, _steps(msg)), string(msg["value"]))
+        s isa StyledText || throw(EditError("`$name` isn't a styled string"))
+        reply = style_info(s)
+        reply["face"] = face_info(s, Int(msg["from"]), Int(msg["to"]))
+        return reply
     elseif type == "undo"
         # name and the path of the tab whose last edit of a cell or field to undo.
         return _undo!(srv, string(msg["name"]), JSON.json(something(get(msg, "path", nothing), Any[])), get(msg, "from", nothing))
     elseif type == "set_value"
-        # Rebinds a top-level scalar variable: name, the typed value and the version.
+        # Rebinds a top-level scalar variable: name, the typed value, the version, and the changes of a text's styling.
         name, path, x = _target(srv, msg)
         _check_edit(srv, name, msg)
         _editable(srv, name, path, x) && isempty(path) && _viewkind(x) === :text ||
             throw(EditError("`$name` can't be edited here"))
         _check_idle(srv)
-        v = set_variable!(srv.tracker.mod, name, x, string(msg["value"]))
+        v = set_variable!(srv.tracker.mod, name, restyle(x, _steps(msg)), string(msg["value"]))
         return _after_edit(srv, name, cellvalue(v), get(msg, "from", nothing))
     end
     throw(ArgumentError("unknown message type `$type`"))
