@@ -525,6 +525,30 @@ const keyboard = {
     await page.locator('#filter').hover();
     await tip.waitFor({ state: 'hidden' });
   },
+  'the zoom is shown, and can be reset': async (page) => {
+    const zoom = page.locator('#zoom');
+    await zoom.waitFor({ state: 'hidden' });   // a browser shows its own
+    await page.addInitScript(() => {           // as electron-preload.js does
+      window.electronZoom = { onChange: (f) => { window.setZoom = f; }, reset: () => window.setZoom(100) };
+    });
+    await page.reload();
+    await row(page, 'a_matrix').waitFor();
+    const set = (percent) => page.evaluate((p) => window.setZoom(p), percent);
+    await set(100);
+    assert.ok(await zoom.isHidden());
+    await set(120);
+    assert.equal(await zoom.textContent(), '120%');
+    await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Zoom 120%'));
+    await axe(page, 'zoomed');
+    await zoom.press('Enter');
+    assert.ok(await zoom.isHidden());
+    await focused(page, { label: 'Refresh variables' });
+    await set(83);
+    await page.locator('#filter').focus();
+    await zoom.click();                        // the mouse leaves the focus alone
+    assert.ok(await zoom.isHidden());
+    await focused(page, { label: 'Filter variables' });
+  },
   'the theme can be chosen, and is remembered': async (page) => {
     const look = () => page.evaluate(() => ({
       page: getComputedStyle(document.body).backgroundColor,

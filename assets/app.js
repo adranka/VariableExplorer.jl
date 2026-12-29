@@ -508,6 +508,25 @@ function initTooltip(button, tip, draw) {
 document.getElementById('refresh').addEventListener('click', refresh);
 initTooltip(document.getElementById('refresh'), document.getElementById('refreshtip'), drawRefreshed);
 
+// The zoom of the Electron window, shown unless it is 100%. A browser has its own.
+(function initZoom() {
+  const zoom = window.electronZoom;   // from electron-preload.js
+  if (!zoom) return;
+  const button = document.getElementById('zoom');
+  let shown = 100;
+  zoom.onChange((percent) => {
+    if (percent === shown) return;
+    shown = percent;
+    if (percent === 100 && document.activeElement === button) document.getElementById('refresh').focus();
+    button.hidden = percent === 100;
+    button.textContent = `${percent}%`;
+    button.setAttribute('aria-label', `${percent}%, reset zoom`);
+    announce(`Zoom ${percent}%`);
+  });
+  button.addEventListener('mousedown', (e) => e.preventDefault());   // leaves the focus where it was
+  button.addEventListener('click', () => zoom.reset());
+})();
+
 // ---------------------------------------------------------------------------
 // Tabs
 

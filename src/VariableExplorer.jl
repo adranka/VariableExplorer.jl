@@ -252,6 +252,7 @@ const WINDOW_OPTIONS = Dict{String,Any}(
         # The page is plain web content; it needs no access to Node.
         "nodeIntegration" => false,
         "contextIsolation" => true,
+        "preload" => joinpath(ASSETS, "electron-preload.js"),
     ),
 )
 
@@ -290,18 +291,24 @@ const ELECTRON_DOWNLOADS = """
 
 # Electron's zoom shortcuts belong to its default menu, which Electron.jl removes from each window.
 # On macOS the menu is that of the app, and stays. A level is a factor of 1.2: 8 is about 430%.
+# The page shows the zoom, with a button to reset it. They talk through assets/electron-preload.js and not
+# Julia, which may be busy. Electron remembers the zoom, also after it quits, so tell each page that loads.
 const ELECTRON_ZOOM = """
 (() => {
   if (global.__variableExplorerZoom) return true;
   global.__variableExplorerZoom = true;
   electron.app.on('browser-window-created', (event, win) => {
     const page = win.webContents;
+    const tell = () => page.send('variable-explorer-zoom', Math.round(100 * page.getZoomFactor()));
+    const zoom = (level) => { page.setZoomLevel(Math.max(-4, Math.min(8, level))); tell(); };
+    page.on('did-finish-load', tell);
+    page.ipc.on('variable-explorer-zoom-reset', () => zoom(0));
     page.on('before-input-event', (e, input) => {
       if (input.type !== 'keyDown' || !input.control || input.alt || input.meta) return;
       const level = page.getZoomLevel();
-      if (input.key === '+' || input.key === '=') page.setZoomLevel(Math.min(level + 0.5, 8));
-      else if (input.key === '-' || input.key === '_') page.setZoomLevel(Math.max(level - 0.5, -4));
-      else if (input.key === '0') page.setZoomLevel(0);
+      if (input.key === '+' || input.key === '=') zoom(level + 0.5);
+      else if (input.key === '-' || input.key === '_') zoom(level - 0.5);
+      else if (input.key === '0') zoom(0);
       else return;
       e.preventDefault();
     });
