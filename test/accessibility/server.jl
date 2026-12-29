@@ -26,11 +26,13 @@ Core.eval(m, quote
         opts::Dict{Symbol,Any}
     end
     @enum Color red green blue
+    mutable struct Pen
+        color::Color
+    end
     mutable struct Settings
         rate::Float64
         name::String
         const id::Int
-        color::Color
     end
     struct Model
         settings::Settings
@@ -42,8 +44,9 @@ Core.eval(m, quote
     a_drawing = Drawing(100)
     "The struct of this run."
     a_struct = Outer("run", Inner(3, ["x", "y"]), Dict{Symbol,Any}(:lr => 0.1, :layers => [1, 2, 3]))
-    a_model = Model(Settings(0.5, "first", 7, green))
+    a_model = Model(Settings(0.5, "first", 7))
     an_enum = green
+    a_pen = Pen(green)             # not a field of `a_model`, which another check edits at the same time
     const a_const = 1
     declared::Int = 1
     enums = [red, green, blue]

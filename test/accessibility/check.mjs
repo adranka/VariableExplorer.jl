@@ -28,7 +28,7 @@ const focus = (page) => page.evaluate(() => {
   const a = document.activeElement;
   return { tag: a.tagName, role: a.getAttribute('role'), label: a.getAttribute('aria-label') || (document.getElementById(a.getAttribute('aria-labelledby'))?.querySelector('.key') || a).textContent.trim(), row: a.closest('.ag-row')?.getAttribute('row-index') };
 });
-const ready = { a_struct: '.tree', a_model: '.tree', a_dict: '.tree', a_string: '.text', a_drawing: 'img' };
+const ready = { a_struct: '.tree', a_model: '.tree', a_pen: '.tree', a_dict: '.tree', a_string: '.text', a_drawing: 'img' };
 
 async function open(page, name) {
   await row(page, name).dblclick();
@@ -172,8 +172,8 @@ const keyboard = {
     const item = (name) => page.locator('.menu').getByRole('menuitem', { name });
     const changed = (text) => until(async () => assert.match(await body(page).textContent(), text));
     // A field, with the keyboard.
-    await openSettings(page);
-    await body(page).locator('[role="treeitem"] [role="treeitem"]').nth(3).focus();
+    await open(page, 'a_pen');
+    await body(page).locator('[role="treeitem"]').first().focus();
     await page.keyboard.press('F2');
     await until(async () => assert.match((await focus(page)).label, /✓ .*green/));   // the value it has
     await axe(page, 'list of values');
@@ -233,10 +233,12 @@ const keyboard = {
     await button(page, 'Undo').click();
     await shows(' 0.5');
     // The `const` field has neither the key nor the menu item.
-    await body(page).locator('[role="treeitem"] [role="treeitem"]').nth(2).focus();
-    await page.keyboard.press('F2');
-    await page.keyboard.press('Shift+F10');
-    await page.locator('.menu').waitFor();
+    await until(async () => {                    // the tree may still be drawn again after the undo
+      await body(page).locator('[role="treeitem"] [role="treeitem"]').nth(2).focus();
+      await page.keyboard.press('F2');
+      await page.keyboard.press('Shift+F10');
+      assert.ok(await page.locator('.menu').isVisible());
+    });
     assert.equal(await page.getByRole('menuitem', { name: 'Edit value' }).count() + await editor.count(), 0);
     await page.keyboard.press('Escape');
     // In a tab of its own.
@@ -283,7 +285,9 @@ const keyboard = {
     await page.keyboard.press('ContextMenu');
     await focused(page, { role: 'menuitem', label: 'Open' });
     await page.keyboard.press('Enter');
-    await body(page).locator('.ag-cell').nth(2).click();
+    const cell = body(page).locator('.ag-cell').nth(2);
+    await until(async () => assert.match(await cell.textContent(), /\d/));      // it has another menu before
+    await cell.click();
     await page.keyboard.press('Shift+F10');
     await focused(page, { role: 'menuitem', label: 'Open cell in new tab' });
     // The menu for the format opens from this one, and gives the focus back to the cell.
@@ -443,8 +447,10 @@ const keyboard = {
     await click('a_dict');
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press(' ');
-    await until(async () => assert.equal(await page.locator('.tab.temporary').count(), 1));
-    assert.notEqual(await page.locator('.tab.temporary .label').textContent(), 'a_dict');
+    await until(async () => {
+      const shown = await page.locator('.tab.temporary .label').allTextContents();
+      assert.ok(shown.length === 1 && shown[0] !== 'a_dict');
+    });
     assert.ok(await page.evaluate(() => !!document.activeElement.closest('#vargrid')));
     await page.keyboard.press('Enter');
     await temporary([]);
@@ -459,7 +465,9 @@ const keyboard = {
     await temporary([]);
     await page.keyboard.press('Escape');
     await click('a_vector');
-    await body(page).locator('.ag-cell[col-id="c0"]').first().dblclick();
+    const cell = body(page).locator('.ag-cell[col-id="c0"]').first();
+    await until(async () => assert.match(await cell.textContent(), /\d/));      // it can't be edited before
+    await cell.dblclick();
     await temporary([]);
     await page.keyboard.press('Escape');
     await click('wide');
@@ -540,7 +548,7 @@ const keyboard = {
   },
   'filters and messages are announced': async (page) => {
     await page.locator('#filter').fill('a_s');
-    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 11'));
+    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 16'));
     await page.locator('#filter').fill('');
     await open(page, 'a_table');
     await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));
