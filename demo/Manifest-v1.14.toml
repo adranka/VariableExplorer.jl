@@ -4419,7 +4419,7 @@ version = "0.2.0"
     edition = "1.13"
 
 [[deps.VariableExplorer]]
-deps = ["Base64", "Dates", "Electron", "HTTP", "JLD2", "JSON", "LinearAlgebra", "PrecompileTools", "REPL", "Random", "Sockets", "Statistics", "Tables", "Zlib_jll"]
+deps = ["Base64", "Dates", "Electron", "HTTP", "JLD2", "JSON", "LinearAlgebra", "PrecompileTools", "REPL", "Random", "Sockets", "Statistics", "StyledStrings", "Tables", "Zlib_jll"]
 path = ".."
 uuid = "83d4ff78-634c-4899-a949-d8b415ba46d7"
 version = "1.2.0-DEV"

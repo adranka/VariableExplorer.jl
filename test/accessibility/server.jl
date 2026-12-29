@@ -1,6 +1,7 @@
 # Serves the explorer for `check.mjs`, with variables of each kind of view, and prints its address.
 
 using Dates: Date
+using StyledStrings: @styled_str
 import VariableExplorer as VE
 
 m = Module(:Demo)
@@ -58,6 +59,7 @@ Core.eval(m, quote
     bits = [isodd(i * j) for i in 1:20, j in 1:20]
     a_table = (region = repeat(["n", "s", "e"], 10), revenue = collect(1.0:30.0), n = [i % 5 == 0 ? missing : i for i in 1:30], day = [$(Date(2026)) for _ in 1:30])
     a_string = "Hello"
+    fancy = $(styled"🏖 {bold:bold} {strikethrough,(underline=(red,curly)):both} {(fg=white,bg=blue):badge} {(bg=yellow):marked} {inverse:inverse} {red,inverse:red} {link={https://julialang.org}:link} {link={javascript:alert(1)}:bad} {black:c} {red:c} {green:c} {yellow:c} {blue:c} {magenta:c} {cyan:c} {white:c} {bright_black:c} {bright_red:c} {bright_green:c} {bright_yellow:c} {bright_blue:c} {bright_magenta:c} {bright_cyan:c} {bright_white:c}")
     a_generator = (i^2 for i in 1:3)
 end)
 ex = VE._start_explorer(m, 0, false, nothing, VE.Tracker(m; isidle = () -> true))

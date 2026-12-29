@@ -38,6 +38,7 @@ using Random: Random
 using SciMLBase.SymbolicIndexingInterface: SymbolCache
 using SparseArrays: sprand, spdiagm
 using Unitful: @u_str
+using VariableExplorer.StyledStrings: @styled_str
 using UUIDs: UUID
 import BenchmarkTools
 # Both export `plot`, `lines` and more.
@@ -300,6 +301,10 @@ channel_failed = Channel{Int}(5) do ch
         put!(ch, parse(Int, s))
     end
 end
+
+# Styled strings. Edit one: its styling moves along with the text.
+styled_text = styled"{bold:Error:} no {red:file} in {italic,blue:/tmp/data}, {strikethrough:gone} {(underline=(red,curly)):typo}, {(fg=#ff8800):orange}, {(fg=white,bg=blue): badge } {inverse: inverse } {link={https://julialang.org}:link}"
+styled_cells = [styled"{green:ok}", styled"{red:failed} twice"]
 
 # Lazy iterators. Press "Read elements" to see what is in them.
 lazy_generator = (i * j for i in 1:5, j in 1:4)

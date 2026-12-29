@@ -196,6 +196,7 @@ A few things to be aware of:
 | Type | How it's shown |
 | --- | --- |
 | Numbers, strings, dates, etc. | The value itself |
+| Styled strings (`styled"{bold:text}"`) | The text with its colors, font styles and links, the raw text without them, or a table of the styles and the text each covers. In the list and in cells, only the text |
 | Vectors and matrices | A grid. With 3 or more dimensions, you pick which slice to see |
 | DataFrames and any other [Tables.jl](https://github.com/JuliaData/Tables.jl) table | A table you can sort, filter and pivot |
 | Tables that can only be read row by row, such as database cursors | Their fields. **Read rows** opens the rows as a table, but may use them up |

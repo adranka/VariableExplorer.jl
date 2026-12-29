@@ -27,9 +27,16 @@ end
 "What a tab needs to know to switch between the sections of `x`, which are in `list`."
 function section_info(@nospecialize(x), list)
     isempty(list) && return Dict{String,Any}()
+    return Dict{String,Any}("sections" => first.(list), "sectionplain" => _plainname(x), "plainfirst" => opens_plain(x))
+end
+
+"Whether the tab of `x` opens with the value itself rather than with its first section."
+opens_plain(@nospecialize(x)) = false
+
+"The name of the button that shows `x` itself."
+function _plainname(@nospecialize(x))
     kind = _viewkind(x)
-    plain = kind === :grid ? "Array" : kind === :table ? "Table" : kind === :tree ? (x isa Union{AbstractDict,AbstractSet} ? "Entries" : "Fields") : "Text"
-    return Dict{String,Any}("sections" => first.(list), "sectionplain" => plain)
+    return kind === :grid ? "Array" : kind === :table ? "Table" : kind === :tree ? (x isa Union{AbstractDict,AbstractSet} ? "Entries" : "Fields") : "Text"
 end
 
 """

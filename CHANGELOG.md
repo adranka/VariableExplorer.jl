@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Values of an `Enum` can be edited by picking one from a list: in arrays and tables, in fields of mutable structs, and as a variable.
 - The Type column shows which variables are `const`, or have a declared type such as `x::Int`.
 - A `Channel` is shown as the items waiting in it, with its state, capacity and the tasks waiting for it, instead of as its internal fields. The list notices when a task puts in or takes out an item.
+- The tab of a styled string, such as `styled"{bold,red:text}"`, shows its styling: colors, weight, italics, underlines, strikethrough, font, size and links. **Raw text** shows it without them, and **Styles** a table of what is styled and how.
 - **Read elements** shows the elements of a lazy iterator, such as a generator, `zip`, `skipmissing` or `eachline`, or one of your own types. They are read only when you press it, as that can run code or use them up. Reading stops after 100,000 elements or 5 seconds.
 - Functions that hold data are listed: closures with the variables they captured, and structs that are a `Function`, such as `Base.Fix2(+, 2)`. They open as a tree. Closures can't be saved to a JLD2 file, as they can't be called after loading it.
 

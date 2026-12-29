@@ -26,6 +26,7 @@ using OffsetArrays: OffsetArray
 import Random
 import REPL
 import Sockets
+using StyledStrings: @styled_str
 using AxisKeys: KeyedArray, NamedDimsArray, axiskeys, dimnames
 import BenchmarkTools
 import Distributions
@@ -1523,7 +1524,7 @@ end
     names = ["Table", "Sparse", "Data", "Picture", "Drawing"]
 
     d = ask("describe", "s")
-    @test d["kind"] == "tree" && d["sections"] == names && d["sectionplain"] == "Fields"
+    @test d["kind"] == "tree" && d["sections"] == names && d["sectionplain"] == "Fields" && !d["plainfirst"]
     @test SECTION_CALLS[] == 0 && !haskey(ask("describe", "n"), "sections")
     d = ask("describe", "s", at("Table"))
     @test d["kind"] == "table" && d["sections"] == names && d["type"] == VE.typestring(s) && d["size"] == "3×2" && !d["editable"]
@@ -1570,6 +1571,46 @@ end
 sectionnames(x) = first.(VE.section_list(x))
 sectionvalue(x, name) = something(VE.find_section(VE.section_list(x), name))
 sectionrows(x, name) = VE.table_slice(VE.tablecolumns(sectionvalue(x, name)), 0, 1000, 0, 100)
+
+@testset "styles of a styled string" begin
+    text = styled"a🏖 {bold,(fg=#ff8800):bé} {red:{italic:c}d} {strikethrough,inverse,(underline=(green,curly)):e} {(underline=blue):f}{underline:g} {(height=1.5,font=Arial):h} {link={https://a.b}:i} {(bg=error):j} {nosuchface:k}"
+    d = VE.describe(text)
+    @test d["kind"] == "text" && d["text"] == String(text) && !haskey(d, "note")
+    units = transcode(UInt16, String(text))
+    styles = Dict(transcode(String, units[s["from"]+1:s["to"]]) => delete!(delete!(copy(s), "from"), "to") for s in d["styles"])
+    line(kind, color = nothing) = Dict("kind" => kind, "color" => color)
+    @test styles == Dict("bé" => Dict("weight" => 700, "color" => "#ff8800"), "c" => Dict("color" => "red", "slant" => "italic"), "d" => Dict("color" => "red"),
+        "e" => Dict("strikethrough" => true, "inverse" => true, "underline" => line("curly", "green")), "f" => Dict("underline" => line("straight", "blue")),
+        "g" => Dict("underline" => line("straight")), "h" => Dict("size" => 1.5, "font" => "Arial"), "i" => Dict("link" => "https://a.b"), "j" => Dict("background" => "bright_red"))
+    @test JSON.parse(JSON.json(d["styles"])) isa Vector
+    @test only(VE.describe(SubString(text, 7, 8))["styles"])["weight"] == 700
+    @test !haskey(VE.describe("plain"), "styles")
+    A = Base.AnnotatedString
+    @test isempty(VE.describe(A("plain"))["styles"]) && isempty(VE.describe(A(""))["styles"])
+    @test isempty(VE.describe(A("bad \xff", [(1:3, :face, :bold)]))["styles"])
+    # The text is shown whatever the annotations are.
+    d = VE.describe(A("text", [(1:4, :face, 1)]))
+    @test d["text"] == "text" && !haskey(d, "styles")
+    @test VE.describe(A("text", [(1:4, :link, 1), (1:4, :other, :bold)]))["styles"] == []
+    # The text without them, and a table of what is styled and how.
+    @test sectionnames(text) == ["Raw text", "Styles"] && isempty(sectionnames(A("plain"))) && isempty(sectionnames("plain"))
+    @test sectionvalue(text, "Raw text") === String(text)
+    s = A("hé world", [(1:3, :face, :bold), (5:9, :face, [:red, :italic]), (1:2, :note, 1), (4:3, :face, :blue)])
+    @test sectionrows(s, "Styles") == [[1, 2, "hé", ":face", ":bold"], [4, 8, "world", ":face", "[:red, :italic]"], [1, 2, "hé", ":note", 1], [3, 2, "", ":face", ":blue"]]
+    @test sectionrows(SubString(s, 5, 7), "Styles") == [[1, 3, "wor", ":face", "[:red, :italic]"]]
+    m = Module(:StyledSections)
+    Core.eval(m, :(s = $s))
+    srv, ask, _ = asker(m)
+    d = ask("describe", "s")
+    @test d["plainfirst"] && d["sectionplain"] == "Styled" && d["editable"] && length(d["styles"]) == 2
+    d = ask("describe", "s", "path" => [Dict("section" => "Raw text")])
+    @test d["text"] == "hé world" && !haskey(d, "styles") && !d["editable"]
+    ask("set_value", "s", "value" => "hé, world", "version" => VE.version_of(srv.tracker, "s"))
+    @test ask("describe", "s", "path" => [Dict("section" => "Raw text")])["text"] == "hé, world"
+    n = VE.MAX_STYLED_PARTS
+    many = A("ab"^(n + 1), [(2i:2i, :face, :bold) for i in 1:n+1])
+    @test length(VE.describe(many)["styles"]) == n && occursin("first $n styles", VE.describe(many)["note"])
+end
 
 @testset "regressions" begin
     x = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]

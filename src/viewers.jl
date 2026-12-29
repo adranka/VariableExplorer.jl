@@ -733,6 +733,7 @@ function _describe(@nospecialize(x), kind::Symbol, tablecache, from::Integer)
         s, truncated = text_content(x)
         d["text"] = s
         d["truncated"] = truncated
+        merge!(d, _extra(style_info, x))
     elseif kind === :grid
         merge!(d, grid_info(x), _extra(label_info, x), _extra(view_info, x))
         note = indices_note(x)

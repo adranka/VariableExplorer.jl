@@ -28,7 +28,7 @@ const focus = (page) => page.evaluate(() => {
   const a = document.activeElement;
   return { tag: a.tagName, role: a.getAttribute('role'), label: a.getAttribute('aria-label') || (document.getElementById(a.getAttribute('aria-labelledby'))?.querySelector('.key') || a).textContent.trim(), row: a.closest('.ag-row')?.getAttribute('row-index') };
 });
-const ready = { a_struct: '.tree', a_model: '.tree', a_pen: '.tree', a_dict: '.tree', a_string: '.text', a_generator: '.readrows', a_drawing: 'img' };
+const ready = { a_struct: '.tree', a_model: '.tree', a_pen: '.tree', a_dict: '.tree', a_string: '.text', fancy: '.text', a_generator: '.readrows', a_drawing: 'img' };
 
 async function open(page, name) {
   await row(page, name).dblclick();
@@ -112,6 +112,7 @@ const views = {
     await button(page, 'Docs').click();
     await body(page).locator('.docs .admonition').waitFor();
   },
+  'styled text': (page) => open(page, 'fancy'),
   text: (page) => open(page, 'a_string'),
   editor: async (page) => { await open(page, 'a_string'); await button(page, 'Edit').click(); },
   error: async (page) => { await page.evaluate(() => toast('It failed', true)); },
@@ -134,6 +135,28 @@ const views = {
 };
 
 const keyboard = {
+  'styled text looks styled, and is still the same text': async (page) => {
+    await open(page, 'fancy');
+    const pre = body(page).locator('.text');
+    assert.match(await pre.textContent(), /^🏖 bold both badge marked inverse red link bad c/u);
+    const css = (text, name) => pre.locator('span, a, s').getByText(text, { exact: true }).last().evaluate((n, p) => getComputedStyle(n)[p], name);
+    assert.equal(await css('bold', 'fontWeight'), '700');
+    assert.equal(await css('both', 'textDecorationLine'), 'line-through');
+    const outer = await pre.locator('span', { has: page.locator('s') }).evaluate((n) => { const c = getComputedStyle(n); return [c.textDecorationLine, c.textDecorationStyle]; });
+    assert.deepEqual(outer, ['underline', 'wavy']);
+    assert.equal(await css('badge', 'backgroundColor'), 'rgb(25, 94, 179)');
+    assert.equal(await css('marked', 'color'), 'rgb(0, 0, 0)');
+    assert.deepEqual(await pre.locator('a').evaluateAll((all) => all.map((a) => a.href)), ['https://julialang.org/']);
+    await button(page, 'Raw text').click();
+    await until(async () => { assert.match(await pre.textContent(), /^🏖 bold both/u); assert.equal(await pre.locator('*').count(), 0); });
+    await button(page, 'Styles').click();
+    await body(page).locator('.ag-row .ag-cell', { hasText: /^badge$/ }).first().waitFor();
+    await button(page, 'Styled').click();
+    await pre.locator('span').first().waitFor();
+    assert.equal(await button(page, 'Styled').getAttribute('aria-pressed'), 'true');
+    await button(page, 'Edit').click();
+    await body(page).getByText('Its styling moves along with it.').waitFor();
+  },
   'the elements of an iterator are read when asked for': async (page) => {
     await open(page, 'a_generator');
     await button(page, 'Read elements').press('Enter');
@@ -555,7 +578,7 @@ const keyboard = {
   },
   'filters and messages are announced': async (page) => {
     await page.locator('#filter').fill('a_s');
-    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 17'));
+    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 18'));
     await page.locator('#filter').fill('');
     await open(page, 'a_table');
     await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));

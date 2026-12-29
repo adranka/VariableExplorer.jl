@@ -906,6 +906,71 @@ function docNodes(parent) {
   });
 }
 
+// What the 16 colors of a terminal look like as a background, and on one. Other text has those of style.css,
+// which can be read on the page in either theme.
+const TERMINAL_COLORS = {
+  black: '#1c1a23', red: '#a51c2c', green: '#25a268', yellow: '#e5a509', blue: '#195eb3', magenta: '#803d9b', cyan: '#0097a7', white: '#dddcd9',
+  bright_black: '#76757a', bright_red: '#ed333b', bright_green: '#33d079', bright_yellow: '#f6d22c', bright_blue: '#3583e4', bright_magenta: '#bf60ca', bright_cyan: '#26c6da', bright_white: '#f6f5f4',
+};
+
+// `name` is that of such a color, or `foreground`, `background` or `#rrggbb`.
+function cssColor(name, solid = false) {
+  if (name.startsWith('#')) return name;
+  if (name === 'foreground') return 'var(--fg)';
+  if (name === 'background') return 'var(--bg)';
+  return solid ? TERMINAL_COLORS[name] : `var(--ansi-${name.replace('_', '-')})`;
+}
+
+// Black or white, whichever is easier to read on `background`.
+function inkOn(background) {
+  if (background === 'var(--fg)') return 'var(--bg)';
+  if (background === 'var(--bg)') return 'var(--fg)';
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const c = parseInt(background.slice(i, i + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? '#000000' : '#ffffff';
+}
+
+const LINE_STYLES = { straight: 'solid', double: 'double', curly: 'wavy', dotted: 'dotted', dashed: 'dashed' };
+
+// The text with its styles, which are in order and don't overlap (see src/styles.jl).
+function styledNodes(text, styles) {
+  const nodes = [];
+  let at = 0;
+  for (const s of styles) {
+    if (s.from >= text.length) break;   // the text was too long to send
+    nodes.push(text.slice(at, s.from), styledNode(text.slice(s.from, s.to), s));
+    at = s.to;
+  }
+  nodes.push(text.slice(at));
+  return nodes;
+}
+
+function styledNode(text, s) {
+  const link = /^https?:/i.test(s.link || '');
+  const node = link ? el('a', { href: s.link, target: '_blank', rel: 'noopener noreferrer' }) : el('span');
+  // Within the other, as each line can have its own color and style.
+  node.append(s.strikethrough ? el('s', {}, text) : text);
+  const [color, background] = s.inverse ? [s.background, s.color || 'foreground'] : [s.color, s.background];
+  const { style } = node;
+  if (background) {
+    style.backgroundColor = cssColor(background, true);
+    style.color = color ? cssColor(color, true) : inkOn(cssColor(background, true));
+  } else if (color) style.color = cssColor(color);
+  if (s.weight) style.fontWeight = s.weight;
+  if (s.weight < 400) style.opacity = '0.8';   // few fonts have a lighter version, and terminals dim it
+  if (s.slant) style.fontStyle = s.slant;
+  if (s.size) style.fontSize = `${s.size}em`;
+  if (s.font) style.fontFamily = `${JSON.stringify(s.font)}, var(--mono)`;
+  if (s.underline) {
+    style.textDecorationLine = 'underline';
+    style.textDecorationStyle = LINE_STYLES[s.underline.kind] || 'solid';
+    if (s.underline.color) style.textDecorationColor = cssColor(s.underline.color);
+  }
+  return node;
+}
+
 class Tab {
   // `source`, the path and title of a table, makes this the tab of its pivot table.
   constructor(key, ref, path, title, source = null) {
@@ -1039,7 +1104,7 @@ class Tab {
     this.sectionInfo = d;
     this.sectionSwitch.hidden = !d.sections;
     if (!d.sections) return;
-    replaceButtons(this.sectionSwitch, [...d.sections, null].map((name) => el('button', {
+    replaceButtons(this.sectionSwitch, (d.plainfirst ? [null, ...d.sections] : [...d.sections, null]).map((name) => el('button', {
       'aria-pressed': String(name === this.section),
       title: name === null ? 'Show the value itself' : '',
       onclick: () => { this.pickedSection = true; this.showSection(name); },
@@ -1123,7 +1188,7 @@ class Tab {
         this.pickedSection = false;
         this.showSection(null);
       }
-      else if (sections.length && section === null && !this.pickedSection && !(this.desc && this.desc.sections)) {
+      else if (sections.length && section === null && !d.plainfirst && !this.pickedSection && !(this.desc && this.desc.sections)) {
         // The buttons, in case the section can't be shown.
         this.drawSections(d);
         this.showSection(sections[0]);
@@ -1333,7 +1398,7 @@ class Tab {
   renderText(d) {
     this.renderReadRows(d);
     const pre = el('pre', { class: 'text', tabindex: '0', role: 'group', 'aria-label': `Value of ${this.title}` });
-    pre.textContent = d.text;
+    pre.append(...(d.styles ? styledNodes(d.text, d.styles) : [d.text]));
     if (d.editable) pre.addEventListener('dblclick', () => { if (!window.getSelection().toString()) this.startEdit(); });
     this.content.append(pre);
     if (d.truncated) this.content.append(el('div', { class: 'banner' }, 'Too long to show in full: only the start is shown.'));
@@ -1393,7 +1458,7 @@ class Tab {
     const bar = el('div', { class: 'editbar' },
       el('button', { class: 'primary', onclick: save }, 'Save'),
       el('button', { onclick: done }, 'Cancel'),
-      el('span', { class: 'muted' }, multiline ? `${hint}. The text is saved as typed, without quotes.` : `${hint}. ${d.example}`));
+      el('span', { class: 'muted' }, multiline ? `${hint}. The text is saved as typed, without quotes.${d.styles && d.styles.length ? ' Its styling moves along with it.' : ''}` : `${hint}. ${d.example}`));
     this.clear();
     this.content.append(bar, input);
     input.focus();
