@@ -58,6 +58,7 @@ Core.eval(m, quote
     bits = [isodd(i * j) for i in 1:20, j in 1:20]
     a_table = (region = repeat(["n", "s", "e"], 10), revenue = collect(1.0:30.0), n = [i % 5 == 0 ? missing : i for i in 1:30], day = [$(Date(2026)) for _ in 1:30])
     a_string = "Hello"
+    a_generator = (i^2 for i in 1:3)
 end)
 ex = VE._start_explorer(m, 0, false, nothing, VE.Tracker(m; isidle = () -> true))
 println(VE.server_url(ex.server))

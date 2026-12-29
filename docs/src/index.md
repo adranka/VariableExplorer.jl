@@ -198,6 +198,7 @@ A few things to be aware of:
 | Vectors and matrices | A grid. With 3 or more dimensions, you pick which slice to see |
 | DataFrames and any other [Tables.jl](https://github.com/JuliaData/Tables.jl) table | A table you can sort, filter and pivot |
 | Tables that can only be read row by row, such as database cursors | Their fields. **Read rows** opens the rows as a table, but may use them up |
+| Generators, `zip`, `skipmissing` and other lazy iterators | Their fields. **Read elements** opens the elements as a grid or table, but runs the code that makes them and may use them up. It stops after 100,000 elements or about 5 seconds; press it again to read them anew, or the next ones if the iterator can be read only once |
 | Structs, dictionaries, sets and tuples | A tree. Double click an entry to open it in its own tab |
 | Functions that hold data, such as closures | A tree of the captured variables or fields. Other functions aren't listed |
 | Channels | The items waiting in it, which stay there, and a table of its state, capacity and waiting tasks. Read-only |

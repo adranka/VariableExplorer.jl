@@ -82,6 +82,11 @@ changes. When the last window closes the cache is emptied, so that it doesn't ke
 Some tables, such as database cursors, can be read only once. Nothing reads their rows until you press
 **Read rows**. What was read is kept until the variable gets another value or the last window closes.
 
+Lazy iterators work the same way with **Read elements**, as going through one can also run any code. It may
+never end, so reading stops after a number of elements, some seconds, or too much memory. That is only checked
+between elements: a single one that takes long can't be interrupted. An iterator is read again each time you press
+the button, since what it goes through may have changed. If nothing is left, what was read before stays.
+
 ### Security
 
 The server gives access to all your variables, so:

@@ -541,7 +541,7 @@ end
 # behind one of its cells (see `pivot_step`). `{"v": "table"}` is an array with names or keys
 # as a table (see `ArrayTable`), or the picture of a plot or image (see `Picture`). `{"section": name}` is a
 # section of a value (see `sections`), and `{"read": true}` the rows that were read from a table that may
-# have them only once (see `read_rows!`). Positions, not indices, so offset arrays work too.
+# have them only once, or the elements of an iterator (see `read_rows!`). Positions, not indices, so offset arrays work too.
 
 struct EntryGone <: Exception end
 Base.showerror(io::IO, ::EntryGone) = print(io, "this entry no longer exists")
@@ -633,7 +633,7 @@ end
 
 _matrix(@nospecialize(x)) = x isa AbstractMatrix ? x : throw(EntryGone())
 
-_notread(@nospecialize(x)) = throw(ArgumentError("The rows that were read are no longer kept. To read what is left, open the variable again."))
+_notread(@nospecialize(x)) = throw(ArgumentError("What was read is no longer kept. To read what is left, open the variable again."))
 
 """
 Follow `path` from `x` to the value it names. `pivot` makes pivot tables, `section` the
@@ -760,6 +760,7 @@ function _describe(@nospecialize(x), kind::Symbol, tablecache, from::Integer)
         merge!(d, _extra(view_info, x))
         # To offer to read the rows.
         _readsonce(x) && (d["readsonce"] = true)
+        _isiterator(x) && (d["iterator"] = true)
     end
     return d
 end

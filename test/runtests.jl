@@ -1202,6 +1202,84 @@ end
     @test m.c.left == 1
 end
 
+@testset "the elements of lazy iterators" begin
+    m = Module(:IteratorTest)
+    Core.eval(m, quote
+        v = [1, missing, 3]
+        ran = Ref(0)
+        g = ((ran[] += 1; 2x) for x in 1:3)
+        s = skipmissing(v)
+        z = zip([1, 2], ["a", "b"])
+        grid = (i + 10j for i in 1:2, j in 1:3)
+        rows = ((a = i, b = "x") for i in 1:2)
+        once = Iterators.Stateful([1, 2])
+        endless = Iterators.countfrom(1)
+        fails = (i < 3 ? i : error("no $i") for i in 1:5)
+        atonce = (error("never") for i in 1:5)
+        nested = (g = g, n = 1)
+        structs = (Ref(i) for i in 1:2)
+        c = Channel{Int}(1)
+        plain = [Ref(1), 1 => 2, Some(1), `ls`, r"a", 1.5, "a", Dict(1 => 2), 'c']
+    end)
+    srv, ask, edit = asker(m)
+    read = [Dict("read" => true)]
+    slice(name) = ask("slice", name, "path" => read)["rows"]
+    for name in ["g", "s", "z", "grid", "rows", "once", "endless", "fails"]
+        @test ask("describe", name)["kind"] == "tree" && ask("describe", name)["iterator"]
+        @test_throws "no longer kept" ask("describe", name, "path" => read)
+    end
+    @test !any(VE._isiterator, m.plain) && !VE._isiterator(m.c)
+    @test !haskey(ask("describe", "c"), "iterator") && !haskey(ask("describe", "v"), "iterator")
+    @test_throws ArgumentError ask("read_rows", "v")
+    # Neither the list nor opening it reads any.
+    VE.scan!(srv.tracker; full = true)
+    @test m.ran[] == 0 && length(collect(Iterators.take(m.once, 0))) == 0 && Base.peek(m.once) == 1
+
+    ask("read_rows", "g")
+    @test m.ran[] == 3 && slice("g") == [[2], [4], [6]] && m.ran[] == 3
+    d = ask("describe", "g", "path" => read)
+    @test d["kind"] == "grid" && !d["editable"] && !haskey(d, "note") && d["eltype"] == "Int64"
+    @test_throws VE.EditError edit("g", 1, 0, 2, "5")
+    ask("read_rows", "nested", "path" => [Dict("i" => 1)])
+    @test ask("describe", "nested", "path" => [Dict("i" => 1); read])["nrows"] == 3
+    foreach(n -> ask("read_rows", n), ["z", "grid", "rows", "structs"])
+    @test ask("describe", "grid", "path" => read)["dims"] == [2, 3] && slice("grid") == [[11, 21, 31], [12, 22, 32]]
+    @test ask("describe", "rows", "path" => read)["kind"] == "table" && slice("rows") == [[1, "x"], [2, "x"]]
+    @test ask("describe", "z", "path" => read)["nrows"] == 2
+    @test !any(c -> haskey(c, "editable"), ask("describe", "structs", "path" => [read; Dict("a" => [1])])["children"])
+
+    # Read again each time, also in a tab that is open, as what it goes through may have changed.
+    ask("read_rows", "s")
+    @test slice("s") == [[1], [3]]
+    push!(m.v, 4)
+    ask("read_rows", "s")
+    @test slice("s") == [[1], [3], [4]] && count(r -> r.name == "s", srv.readrows) == 1
+    # But what can be read only once isn't lost.
+    ask("read_rows", "once")
+    ask("read_rows", "once")
+    @test slice("once") == [[1], [2]] && isempty(m.once)
+    @test occursin("nothing is left", ask("describe", "once", "path" => read)["note"])
+
+    # An error keeps what came before it.
+    ask("read_rows", "fails")
+    @test slice("fails") == [[1], [2]] && occursin("no 3", ask("describe", "fails", "path" => read)["note"])
+    @test_throws "never" ask("read_rows", "atonce")
+    ask("read_rows", "endless")
+    d = ask("describe", "endless", "path" => read)
+    @test d["nrows"] == VE.MAX_READ_ELEMENTS && occursin("first 100000 elements", d["note"])
+    # Stopping doesn't lose the next element.
+    it = Iterators.Stateful(1:10)
+    @test VE.read_elements(it; limit = 4)[1] == 1:4 && VE.read_elements(it)[1] == 5:10
+    @test occursin("too long", VE.read_elements((sleep(0.05) for _ in 1:100); seconds = 0.1)[2])
+    @test length(VE.read_elements((zeros(100) for _ in 1:100); maxbytes = 2000)[1]) == 3
+    @test VE.read_elements(x for x in Any[1, 2.5])[1] isa Vector{Real}
+    @test VE.read_elements(x for x in Int[]) == ([], "")
+
+    Core.eval(m, :(g = 1))
+    VE.on_tracker_change(srv, [], ["g"], String[], true)
+    @test !any(r -> r.name == "g", srv.readrows)
+end
+
 @testset "sparse arrays" begin
     A = sparse([1, 3, 3], [2, 2, 4], [1.5, 2.5, 0.0], 100, 200)
     entries(x) = (t = VE.tablecolumns(VE.tableview(x)); VE.table_slice(t, 0, 99, 0, 9))

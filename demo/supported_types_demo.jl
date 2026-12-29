@@ -301,6 +301,14 @@ channel_failed = Channel{Int}(5) do ch
     end
 end
 
+# Lazy iterators. Press "Read elements" to see what is in them.
+lazy_generator = (i * j for i in 1:5, j in 1:4)
+lazy_zip = zip(["a", "b", "c"], 1:3)
+lazy_skipmissing = skipmissing([1, missing, 3])
+lazy_rows = ((; n, square = n^2) for n in 1:100)               # opens as a table
+lazy_endless = Iterators.countfrom(1)                         # only the start is read
+lazy_once = eachline(IOBuffer("first\nsecond\nthird"))         # nothing is left after reading it
+
 # Observables. Set `observable_points[] = rand(20, 2)`, and see both change.
 
 observable_points = CairoMakie.Observable(rand(10, 2))

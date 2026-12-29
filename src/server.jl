@@ -36,12 +36,13 @@ struct StandIns
     vars::Dict{Symbol,Any}
 end
 
-"The rows read from the table `source`, which may not have them any more. It is in the variable `name`, whose value has the `objectid` `root`."
+"The rows read from the table `source`, or the elements of an iterator, which may not have them any more. It is in the variable `name`, whose value has the `objectid` `root`."
 struct ReadRows
     name::String
     root::UInt
     source::Any
-    rows::ColumnTable
+    rows::Union{ColumnTable,AbstractArray}
+    note::String                 # what its tab says about them
 end
 
 "A connected window, and the messages that wait to be sent to it."
@@ -447,16 +448,16 @@ end
 # Rebinding a debugger's copy of a local variable wouldn't change the program's own.
 # Nor can a variable be set to a new value of what is only shown in its place (see `showas`).
 _editable(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && !srv.tracker.isprompt() && editable(srv.tracker.mod, name, path, x) &&
-    !any(s -> haskey(s, "section"), path) && !_incopy(srv, name, path) && !_isheld(srv, name, path) &&
+    !any(s -> haskey(s, "section") || haskey(s, "read"), path) && !_incopy(srv, name, path) && !_isheld(srv, name, path) &&
     (_viewkind(x) !== :text || (srv.session === nothing && _showsitself(srv, name)))
 
 """
 Whether the fields of `x`, found at `path`, can be edited, apart from what `editable_field` says of each.
 Not in a set, which finds its elements by a hash that may depend on the fields, nor if `x` is made anew
-each time it is shown, as the edit would be lost.
+each time it is shown or was read from an iterator, as the edit would be lost.
 """
 _editable_fields(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && !srv.tracker.isprompt() && _hasfields(x) &&
-    !any(s -> haskey(s, "section") || haskey(s, "e"), path) && !_incopy(srv, name, path) && !_isheld(srv, name, Any[path; Dict("f" => 1)]) &&
+    !any(s -> haskey(s, "section") || haskey(s, "e") || haskey(s, "read"), path) && !_incopy(srv, name, path) && !_isheld(srv, name, Any[path; Dict("f" => 1)]) &&
     _resolve(srv, something(lookup(srv.tracker, name)), path) === x
 
 "The struct and the number of the field that `path` leads to, or `nothing` if it isn't one that can be edited."
@@ -558,7 +559,7 @@ _resolve(srv::ExplorerServer, @nospecialize(root), path) =
     resolve_path(root, path; pivot = (x, step) -> _pivot(srv, x, step), section = (x, name) -> _section(srv, x, name), block = (x, step) -> _block(srv, x, step),
         rows = x -> (r = _readrows(srv, x); r === nothing ? _notread(x) : r))
 
-"The rows that were read from the table `x`, or `nothing`."
+"The rows that were read from the table or iterator `x`, or `nothing`."
 function _readrows(srv::ExplorerServer, @nospecialize(x))
     return @lock srv.lock begin
         i = findfirst(r -> r.source === x, srv.readrows)
@@ -566,19 +567,43 @@ function _readrows(srv::ExplorerServer, @nospecialize(x))
     end
 end
 
+"What to say about `x` if it is what was read from a table or iterator."
+function _readnote(srv::ExplorerServer, @nospecialize(x))
+    return @lock srv.lock begin
+        i = findfirst(r -> r.rows === x, srv.readrows)
+        i === nothing ? "" : srv.readrows[i].note
+    end
+end
+
 """
-Read the rows of the table `x`, which may use them up, and keep them until the variable `name` has
-another value or the last window closes. Only when the user asks for it. Rows that were read before
-are not read again, as there may be none left.
+Read the rows of the table `x`, or the elements of an iterator, which may use them up, and keep them until the
+variable `name` has another value or the last window closes. Only when the user asks for it. Rows of a table
+that were read before are not read again, as there may be none left. An iterator is, as what it goes through may
+have changed, but if it has nothing left, what was read before stays.
 """
 function read_rows!(srv::ExplorerServer, name, @nospecialize(x))
-    _readsonce(x) || throw(ArgumentError("this table doesn't have to be read first"))
-    _readrows(srv, x) === nothing || return
+    before = _readrows(srv, x)
     root = objectid(something(lookup(srv.tracker, name)))
+    if _isiterator(x)
+        elements, note = read_elements(x)
+        if isempty(elements) && before !== nothing && !isempty(before)
+            elements, note = before, "read before, as nothing is left now"
+        end
+        @lock srv.lock begin
+            filter!(r -> r.source !== x, srv.readrows)
+            push!(srv.readrows, ReadRows(name, root, x, elements, note))
+            empty!(srv.tablecache)
+        end
+        # Tabs of the elements read before show the new ones, and those of the iterator what is left of it.
+        broadcast_message(srv, Dict{String,Any}("type" => "edited", "from" => nothing))
+        return
+    end
+    _readsonce(x) || throw(ArgumentError("this value doesn't have to be read first"))
+    before === nothing || return
     cols = _readcolumns(x)
     names = collect(Symbol, Tables.columnnames(cols))
     rows = ColumnTable(names, AbstractVector[Tables.getcolumn(cols, n) for n in names])
-    @lock srv.lock push!(srv.readrows, ReadRows(name, root, x, rows))
+    @lock srv.lock push!(srv.readrows, ReadRows(name, root, x, rows, ""))
     return
 end
 
@@ -782,6 +807,10 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         end
         _note_failures!(d, failures, x)
         _add_sections!(d, srv, name, path, x)
+        # Those show what is in it already.
+        haskey(d, "sections") && delete!(d, "iterator")
+        note = isempty(path) || !haskey(last(path), "read") ? "" : _readnote(srv, x)
+        isempty(note) || _add_note!(d, note)
         d["version"] = version_of(srv.tracker, name)
         d["declared"] = isempty(path) ? declaration(srv.tracker.mod, Symbol(name)) : ""
         d["undo"] = _undo_count(srv, name, JSON.json(path))
@@ -861,7 +890,7 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         name, path, _ = _target(srv, msg)
         return documentation(srv, name, path)
     elseif type == "read_rows"
-        # It may use up the rows, which the program may still need.
+        # It may use up the rows or elements, which the program may still need.
         _check_prompt(srv)
         name, path, x = _target(srv, msg)
         read_rows!(srv, name, x)

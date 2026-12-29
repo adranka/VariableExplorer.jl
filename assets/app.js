@@ -2073,23 +2073,27 @@ class Tab {
       el('span', { role: 'status' }, `Columns ${label(c0)}–${label(c1 - 1)} of ${ncols}`), input);
   }
 
-  // Reading the rows of a database cursor uses them up, so that is left to the user.
+  // Reading the rows of a database cursor uses them up, and going through an iterator can also run any code,
+  // so that is left to the user.
   renderReadRows(d) {
-    if (!d.readsonce) return;
+    if (!d.readsonce && !d.iterator) return;
+    const what = d.iterator ? 'elements' : 'rows';
     const button = el('button', { onclick: async () => {
       button.disabled = true;
       try {
         const path = this.path, title = this.title;
         await request('read_rows', { ...this.ref, path });
-        openTab(this.ref, [...path, { read: true }], `${title} rows`);
+        openTab(this.ref, [...path, { read: true }], `${title} ${what}`);
       } catch (err) {
         toast(err.message, true);
       } finally {
         button.disabled = false;
       }
-    } }, 'Read rows');
+    } }, `Read ${what}`);
     this.content.append(el('div', { class: 'readrows' }, button,
-      el('span', { class: 'muted' }, 'This table may allow its rows to be read only once. Reading them here can leave none for your code.')));
+      el('span', { class: 'muted' }, d.iterator
+        ? 'Reading the elements runs the code that makes them. Some iterators can be read only once, which would leave none for your code.'
+        : 'This table may allow its rows to be read only once. Reading them here can leave none for your code.')));
   }
 
   renderTree(d) {
