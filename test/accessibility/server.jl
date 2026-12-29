@@ -44,6 +44,8 @@ Core.eval(m, quote
     a_struct = Outer("run", Inner(3, ["x", "y"]), Dict{Symbol,Any}(:lr => 0.1, :layers => [1, 2, 3]))
     a_model = Model(Settings(0.5, "first", 7, green))
     an_enum = green
+    const a_const = 1
+    declared::Int = 1
     enums = [red, green, blue]
     a_dict = Dict("k$i" => i for i in 1:1200)
     a_vector = collect(1.0:10_000.0)

@@ -2019,6 +2019,41 @@ end
     @test ask("slice", "t", "path" => [Dict("p" => layout)])["rows"][1:2] == [["low", 4], ["mid", 1]]
 end
 
+@testset "constants and declared types" begin
+    m = Module(:DeclaredTest)
+    Core.eval(m, quote
+        @enum Color red green
+        const c = 1
+        n::Int = 2
+        r::Real = 1
+        o::Union{Missing,Int} = 1
+        s::String = "a"
+        e::Union{Missing,Color} = red
+        x = 1
+    end)
+    srv, ask, _ = asker(m)
+    declared() = Dict(i["name"] => i["declared"] for i in VE.snapshot(srv.tracker))
+    @test declared() == Dict("c" => "const", "n" => "::Int64", "r" => "::Real", "o" => "::Union{Missing, Int64}", "s" => "::String",
+        "e" => ask("describe", "e")["declared"], "x" => "")
+    @test ask("describe", "c")["declared"] == "const" && ask("describe", "n")["declared"] == "::Int64"
+    value(name) = Base.invokelatest(getglobal, m, Symbol(name))
+    set(name, text) = (ask("set_value", name, "value" => text, "version" => VE.version_of(srv.tracker, name)); value(name))
+    @test_throws "`2.5` can't be converted to Int64. `n` is declared as `n::Int64`." set("n", "2.5")
+    @test_throws "`n` is declared as `n::Int64`" set("n", "abc")
+    @test value("n") === 2 && set("n", "3") === 3 && set("n", "4.0") === 4
+    @test set("r", "2.5") === 2.5 && set("r", "7") === 7.0
+    @test_throws "`r` is declared as `r::Real`" set("r", "\"a\"")
+    @test set("o", "missing") === missing && set("o", "5") === 5
+    @test set("s", "2") == "2" && set("x", "2.5") === 2.5
+    @test last(ask("describe", "e")["choices"]) == "missing" && set("e", "missing") === missing && set("e", "green") === value("green")
+    # The same value, declared anew.
+    VE.scan!(srv.tracker; full = true)
+    old = value("x")
+    Base.delete_binding(m, :x)
+    Core.eval(m, :(const x = $old))
+    @test [i["name"] for i in VE.scan!(srv.tracker; full = true).changed] == ["x"] && declared()["x"] == "const"
+end
+
 @testset "enums" begin
     m = Module(:EnumTest)
     Core.eval(m, quote

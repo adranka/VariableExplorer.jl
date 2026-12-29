@@ -153,6 +153,21 @@ const keyboard = {
     await page.keyboard.press('Enter');
     await focused(page, { role: 'tab', label: 'a_struct.opts' });
   },
+  'constants and declared types are marked': async (page) => {
+    const type = (name) => page.locator(`#vargrid .ag-row[row-id="${name}"] .ag-cell[col-id="type"]`).textContent();
+    assert.equal(await type('a_const'), 'const Int64');
+    assert.equal(await type('declared'), '::Int64');
+    assert.equal(await type('a_string'), 'String');
+    await row(page, 'declared').dblclick();
+    await body(page).locator('.info .type').filter({ hasText: '::Int64' }).waitFor();
+    await button(page, 'Edit').click();
+    await page.keyboard.type('2.5');
+    await page.keyboard.press('Enter');
+    await until(async () => assert.match(await page.locator('.toast').textContent(), /is declared as/));
+    await page.locator('#filter').fill('::');            // found by how it is declared
+    await row(page, 'a_const').waitFor({ state: 'hidden' });
+    assert.ok(await row(page, 'declared').isVisible());
+  },
   'an enum is picked from a list': async (page) => {
     const item = (name) => page.locator('.menu').getByRole('menuitem', { name });
     const changed = (text) => until(async () => assert.match(await body(page).textContent(), text));

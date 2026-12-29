@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The window opens with the size it had when it was last closed ([#42]).
 - Ctrl++, Ctrl+- and Ctrl+0 zoom the window on Linux and Windows, as in a browser. While zoomed, the level is shown next to the refresh button, and clicking it goes back to 100%. The zoom is remembered.
 - Values of an `Enum` can be edited by picking one from a list: in arrays and tables, in fields of mutable structs, and as a variable.
+- The Type column shows which variables are `const`, or have a declared type such as `x::Int`.
 - Functions that hold data are listed: closures with the variables they captured, and structs that are a `Function`, such as `Base.Fix2(+, 2)`. They open as a tree. Closures can't be saved to a JLD2 file, as they can't be called after loading it.
 
 ### Changed
@@ -20,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Typing a value that doesn't fit the declared type of a variable, such as 2.5 for `x::Int`, says so instead of showing an unclear error.
 - Arrays whose elements can't be set, such as a `LogRange`, `codeunits(s)` or a view of a range, are no longer offered for editing.
 - Fields of Julia's own objects, such as locks, channels and IO buffers, can no longer be edited, as that could block or crash Julia. A `Ref` or `Threads.Atomic` still can.
 

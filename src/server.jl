@@ -783,6 +783,7 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         _note_failures!(d, failures, x)
         _add_sections!(d, srv, name, path, x)
         d["version"] = version_of(srv.tracker, name)
+        d["declared"] = isempty(path) ? declaration(srv.tracker.mod, Symbol(name)) : ""
         d["undo"] = _undo_count(srv, name, JSON.json(path))
         # Not if it is shown in another way than it should be.
         field = _edited_field(srv, name, path)
@@ -792,7 +793,8 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
             d["edittext"] = edit_text(x)
             d["example"] = x isa SCALAR_TYPES ? "Type a value, such as 2.5, :name or missing." : "Type a value, such as $(edit_text(x))."
             d["editkind"] = x isa AbstractString ? "string" : "line"
-            texts = _valuechoices(field === nothing ? typeof(x) : fieldtype(typeof(field[1]), field[2]), x)
+            T = field === nothing ? declaredtype(srv.tracker.mod, Symbol(name)) : fieldtype(typeof(field[1]), field[2])
+            texts = _valuechoices(T, x)
             texts === nothing || (d["choices"] = texts)
         end
         return d

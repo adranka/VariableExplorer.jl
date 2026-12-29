@@ -352,13 +352,22 @@ end
 
 Rebind the scalar variable `name` (now `x`) to the value `text` stands for. Strings,
 symbols and characters stay what they are; a number keeps its type when the new value
-fits it, and otherwise takes the type of what was typed, as `x = 2.5` would.
+fits it, and otherwise takes the type of what was typed, as `x = 2.5` would. If the type of the
+variable is declared, as by `x::Int = 1`, the value has to fit that.
 """
 function set_variable!(mod::Module, name::AbstractString, @nospecialize(x), text::AbstractString)
     sym = Symbol(name)
     isconst(mod, sym) && throw(EditError("`$name` is a constant"))
     unit = _columnunit(typeof(x))
-    v = if x isa AbstractString
+    T = declaredtype(mod, sym)
+    v = if T !== Any
+        try
+            _parse_field(T, x, text)
+        catch err
+            err isa EditError || rethrow()
+            throw(EditError("$(chopsuffix(err.msg, ".")). `$name` is declared as `$name::$(_typetext(T))`."))
+        end
+    elseif x isa AbstractString
         String(text)
     elseif unit !== nothing
         _parse_with_unit(unit, typeof(x), text)
@@ -391,7 +400,7 @@ Set field `i` of the mutable struct `x` to the value `text` stands for, as `x.fi
 """
 set_field!(@nospecialize(x), i::Int, text::AbstractString) = _store_field!(x, i, _parse_field(fieldtype(typeof(x), i), getfield(x, i), text))
 
-# `T` is the type of the field and `v` its value. A field that can hold several types keeps the
+# `T` is the type of the field, or that a variable is declared to have, and `v` its value. One that can hold several types keeps the
 # type of its value if the text fits that, as in `_edittype`.
 function _parse_field(T::Type, @nospecialize(v), text::AbstractString)
     u = _columnunit(typeof(v))

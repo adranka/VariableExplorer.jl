@@ -92,6 +92,9 @@ can edit each element individually.
 
 Best to start playing around in the interface, but here's a summary of what you could do:
 
+The Type column also tells how a variable is declared: `const Int64` for a constant, `::Int64` for one made with
+`x::Int = 1`, and `Int64 (::Real)` if it holds an `Int64` now but was declared with a wider type.
+
 When you right click on the variable in the list, you can decide to:
 - Open the variable,
 - Copy the name of the variable,
@@ -136,7 +139,7 @@ mutable struct, right click it and choose **Edit value**, or press F2.
 A few things to know about editing:
 - Cells are changed in place, so anything else that uses the same array will see the change.
 - What you type is read as a plain value (`2.5`, `missing`, `:name`), it's never run as code.
-- The type of the array stays the same, so you can't put `2.5` in a `Vector{Int}`.
+- The type of the array stays the same, so you can't put `2.5` in a `Vector{Int}`. The same goes for a variable with a declared type, like `x::Int`.
 - Fields are set like `x.field = value` does. If the type defines its own `setproperty!`, that is what runs, so it can refuse a value or change other fields too. Undo only puts back the field you edited.
 - Only fields with a single value can be edited, like numbers, strings, dates and enums. `const` fields can't be, nor those of structs in a set.
 - Some other things can't be edited either, such as constants, ranges and other read-only arrays, strings of more than 5 million characters, fields of immutable structs and of Julia's own objects (e.g. a `Channel`), and the values of dictionaries. An array inside any of these can still be opened and edited.

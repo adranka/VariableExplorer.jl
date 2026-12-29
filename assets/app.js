@@ -296,6 +296,20 @@ let followLocals = true;   // show the locals when the program stops, unless the
 let localsTimer = null;
 let varApi = null;
 
+// The type of a variable with how it is declared: `const Int64`, `::Int64`, or `Int64 (::Real)` if other
+// types fit it too.
+function typeText(d) {
+  if (!d.declared) return d.type;
+  if (d.declared === 'const') return `const ${d.type}`;
+  return d.declared === `::${d.type}` ? d.declared : `${d.type} (${d.declared})`;
+}
+
+function typeTip(d) {
+  if (!d.declared) return d.type;
+  return d.declared === 'const' ? `${d.type}. A constant, so it can't be set to another value.`
+    : `${d.type}. Declared as ${d.name || 'x'}${d.declared}, so it can only be set to values of that type.`;
+}
+
 function varRef(name) { return { name, scope: shownScope }; }
 
 function initVariableList() {
@@ -304,7 +318,12 @@ function initVariableList() {
       { field: 'name', headerName: 'Name', sort: 'asc', comparator: (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }), cellClass: 'mono', width: 110, minWidth: 60, cellAriaRole: 'rowheader' },
       { field: 'preview', headerName: 'Value', flex: 3, minWidth: 120, cellClass: 'mono', tooltipField: 'preview' },
       { field: 'size', headerName: 'Size', width: 100, minWidth: 60, cellClass: 'mono' },
-      { field: 'type', headerName: 'Type', flex: 2, minWidth: 90, cellClass: 'mono', tooltipField: 'type' },
+      {
+        colId: 'type', headerName: 'Type', flex: 2, minWidth: 90, cellClass: 'mono',
+        valueGetter: (p) => p.data && typeText(p.data),
+        tooltipValueGetter: (p) => p.data && typeTip(p.data),
+        comparator: (a, b, m, n) => m.data.type.localeCompare(n.data.type) || a.localeCompare(b),
+      },
     ],
     defaultColDef: { resizable: true, sortable: true },
     getRowId: (p) => p.data.name,
@@ -1161,7 +1180,8 @@ class Tab {
     }
     this.desc = d;
     if (this.failedSection && this.failedSection.name === this.section) this.failedSection = null;   // it works now
-    this.typeEl.textContent = d.type;
+    this.typeEl.textContent = typeText(d);
+    this.typeEl.title = d.declared ? typeTip({ ...d, name: this.ref.name }) : '';
     this.sizeEl.textContent = [d.size, d.note, this.section === null && this.failedSection && this.failedSection.note, d.kind === 'grid' && d.unit && `in ${d.unit}`].filter(Boolean).join(' · ');
     this.exportBtn.textContent = d.kind === 'image' ? 'Export image…' : exportLabel(isGridKind(d.kind));
     this.editBtn.hidden = !(d.editable && d.kind === 'text');

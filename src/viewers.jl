@@ -96,7 +96,8 @@ end
 
 # The type of a closure has a name that Julia made up.
 # Types defined in a Pluto notebook are shown without the module it runs in.
-typestring(@nospecialize(x)) = isclosure(x) ? "Function" : _truncate(replace(sprint(show, typeof(x); context = :compact => true), r"(Main\.)?var\"workspace#\d+\"\." => ""), MAX_PREVIEW_CHARS)
+typestring(@nospecialize(x)) = isclosure(x) ? "Function" : _typetext(typeof(x))
+_typetext(@nospecialize(T)) = _truncate(replace(sprint(show, T; context = :compact => true), r"(Main\.)?var\"workspace#\d+\"\." => ""), MAX_PREVIEW_CHARS)
 
 """
     sizestring(x) -> String

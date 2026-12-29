@@ -95,7 +95,22 @@ function _scaninfo(t::Tracker, @nospecialize(x))
     end
 end
 
-_sameinfo(a, b) = a["type"] == b["type"] && a["size"] == b["size"] && a["preview"] == b["preview"] && a["kind"] == b["kind"]
+_sameinfo(a, b) = a["type"] == b["type"] && a["size"] == b["size"] && a["preview"] == b["preview"] && a["kind"] == b["kind"] &&
+    a["declared"] == b["declared"]
+
+"The type that the global `name` is declared to have, as by `name::Int = 1`, or `Any`."
+declaredtype(mod::Module, name::Symbol) = Core.get_binding_type(mod, name)
+
+"What the list adds to the type of the variable `name`: `const`, a declared type such as `::Int64`, or nothing."
+function declaration(mod::Module, name::Symbol)
+    return try
+        isconst(mod, name) && return "const"
+        T = declaredtype(mod, name)
+        T === Any ? "" : "::" * _typetext(T)
+    catch
+        ""
+    end
+end
 
 """
 The variables of `mod` that the explorer shows, as name => value.
@@ -169,6 +184,7 @@ function scan!(t::Tracker; full::Bool = false, command::Bool = false)
                 break
             end
             info["name"] = String(n)
+            info["declared"] = Base.invokelatest(declaration, t.mod, n)
             # `t.lock` isn't held while a value is read, as requests need it too.
             @lock t.lock begin
                 if entry === nothing
