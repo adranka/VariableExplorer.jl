@@ -645,35 +645,16 @@ end
     @test ct.cols.a == [1, 9]
     @test_throws VE.EditError VE.set_cell!([(a = 1,)], 1, 0, "2")   # rows are immutable
 
-    # Cells that hold a vector.
-    x = [[1, 2, 3], [4, 5, 6]]
-    first_x = x[1]
-    @test VE.set_cell!(x, 1, 0, "[1, 2]") == [1, 2]
-    @test x == [[1, 2], [4, 5, 6]] && first_x == [1, 2, 3]      # a new vector
-    for text in ("[]", "Int64[]", "Int[]")
-        @test VE.set_cell!(x, 1, 0, text) == Int[]
+    # An array in a cell is edited in its own tab.
+    for x in ([[1, 2], [3]], Any[[1, 2], "s"], [[1 2; 3 4]], (a = [[1, 2], missing],)), text in ("[1, 5]", "Int64[1]", "[1 2; 3 5]", "hello")
+        before = deepcopy(x)
+        @test_throws "Open cell in new tab" VE.set_cell!(x, 1, 0, text)
+        @test isequal(x, before)
     end
-    @test_throws "`2.5` can't be converted to Int64" VE.set_cell!(x, 1, 0, "[1, 2.5]")
-    @test_throws "Type it like [a, b]" VE.set_cell!(x, 1, 0, "[1 2]")
-    @test_throws "Type it like [a, b]" VE.set_cell!(x, 1, 0, "Float64[1]")
-    @test_throws "plain values" VE.set_cell!(x, 1, 0, "[run(`ls`)]")
-    @test_throws "not all elements are shown" VE.set_cell!([collect(1:50)], 1, 0, VE.cellvalue(collect(1:50)))
-    @test_throws "Open the cell" VE.set_cell!([[1 2; 3 4]], 1, 0, "[1 2; 3 5]")
-    # The text that the grid shows gives the same vector, also where it is rounded.
-    for v in ([1 / 3, 2.0, Inf], Float32[1 / 3, 2], ["a", "b\"c"], Union{Missing,Int}[1, missing], [true, false], UInt8[1, 2],
-        [:a, :b], ['a'], Any[1, "a", 1 / 3], [[1 / 3], [2.0, 1 / 7]], Float64[], [big"1" / 3])
-        new = VE.set_cell!([v], 1, 0, VE.cellvalue(v))
-        @test isequal(new, v) && typeof(new) === typeof(v) && new !== v
-    end
-    @test VE.set_cell!([[1 / 3, 1 / 7, 2.0]], 1, 0, "[0.142857, 5]") == [1 / 7, 5.0]
-    @test VE.set_cell!([[[1 / 3, 2.0]]], 1, 0, "[[0.333333, 3.0]]") == [[1 / 3, 3.0]]
-    y = Any[[1, 2], "s"]
-    @test VE.set_cell!(y, 1, 0, "[3]") == [3] && y[1] isa Vector{Int}
-    @test VE.set_cell!(y, 1, 0, "Int64[4]") == [4] && y[1] isa Vector{Int}
-    @test VE.set_cell!([["a…"]], 1, 0, "[\"b…\"]") == ["b…"]
-    @test VE.set_cell!(Any[[1]], 1, 0, "hello [x]") == "hello [x]"
-    @test VE.set_cell!(y, 1, 0, "5") === 5
-    @test VE.set_cell!((a = [missing, [1]],), 1, 0, "[2]") == [2]
+    @test_throws "holds a Vector{Int64}" VE.set_cell!([[1]], 1, 0, "2.5")
+    @test_throws "can't be typed in a cell" VE.set_cell!([missing, [1]], 1, 0, "[2]")
+    @test VE.set_cell!([missing, [1]], 2, 0, "missing") === missing
+    @test VE.set_cell!(Any[[1]], 1, 0, "5") === 5
 
     m = Module(:EditTest)
     Core.eval(m, :(x = 1.0; n = 1; s = "text"; sym = :a; c = 'c'; z = nothing; const K = 3))

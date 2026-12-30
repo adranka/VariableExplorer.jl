@@ -7,7 +7,7 @@
 #
 # What the user types is parsed as a literal (`2.5`, `missing`, `:sym`, `"text"`) and
 # never evaluated, so the window can't run code. Types with a `tryparse` method, such as
-# `Date`, are read with that. A cell that holds a vector takes a list of literals (`[1, 2]`).
+# `Date`, are read with that.
 
 struct EditError <: Exception
     msg::String
@@ -138,8 +138,7 @@ edit_text(@nospecialize(x)) = (u = _columnunit(typeof(x))) !== nothing ? repr(u.
 
 Turn the text `s` into a value that can be stored where values of type `T` go. Text for
 a string column is taken as typed, without quotes; types with a `tryparse` method, such as
-`Date`, are read with it; that of an `Enum` is the name of a value; a `Vector` is a list of literals, such as
-`[1, 2]`; anything else is parsed as a literal. Throws an `EditError` when `s` isn't a value of type `T`.
+`Date`, are read with it; that of an `Enum` is the name of a value; anything else is parsed as a literal. Throws an `EditError` when `s` isn't a value of type `T`.
 """
 function parse_value(::Type{T}, s::AbstractString) where {T}
     t = strip(s)
@@ -163,84 +162,14 @@ function parse_value(::Type{T}, s::AbstractString) where {T}
         v === nothing || return v
         S <: Union{Number,AbstractChar} || throw(EditError("`$t` isn't a valid $(_typename(S))$(_example(S))"))
     end
-    S <: Vector && isconcretetype(S) && return _parse_vector(S, t)
     v = _literal(t)
     if v === _NOT_LITERAL
         # In a column that can hold any value, text that isn't a literal is a string.
         String <: T && return String(s)
-        S <: AbstractArray && throw(EditError("a $(_typename(S)) can't be typed here. Open the cell to edit its elements."))
+        S <: AbstractArray && throw(EditError("a $(_typename(S)) can't be typed in a cell"))
         throw(EditError("`$t` isn't a valid $(_typename(S))"))
     end
     return _convert(T, v, t)
-end
-
-# Whether `t` is written as a vector: `[1, 2]`, or `Float32[1.0]` but not other text with brackets.
-_looksvector(t::AbstractString) = startswith(t, '[') || endswith(t, ']') && Meta.isexpr(Meta.parse(t; raise = false), :ref)
-
-# A vector of literals, such as `[1, 2]`, or `Float32[1.0, 2.0]` as the grid shows some.
-function _parse_vector(::Type{S}, t) where {S<:Vector}
-    # As Julia prints a long vector. A string in it can have a `…` too.
-    occursin("  …  ", t) && throw(EditError("not all elements are shown here. Open the cell to edit them, or type the whole vector."))
-    ex = try
-        Meta.parse(t; raise = false)
-    catch
-        nothing
-    end
-    return _vector_value(S, ex, t)
-end
-
-function _vector_value(::Type{Vector{E}}, ex, t) where {E}
-    items = if Meta.isexpr(ex, :vect)
-        ex.args
-    elseif Meta.isexpr(ex, :ref) && _namestype(ex.args[1], E)
-        ex.args[2:end]
-    else
-        throw(EditError("`$t` isn't a valid $(_typename(Vector{E})). Type it like [a, b], with plain values."))
-    end
-    return E[_element_value(E, item) for item in items]
-end
-
-_namestype(ex, E) = ex === :Int && E === Int || any(c -> ex == Meta.parse(sprint(show, E; context = :compact => c); raise = false), (true, false))
-
-function _element_value(::Type{E}, ex) where {E}
-    t = string(ex)
-    P = _plaintype(E)
-    P <: Vector && isconcretetype(P) && Meta.isexpr(ex, (:vect, :ref)) && return _vector_value(P, ex, t)
-    v = _literal_value(ex)
-    v === _NOT_LITERAL && throw(EditError("the element `$t` can't be typed here, only plain values like 2.5 or \"text\". Open the cell to edit its elements."))
-    return _convert(E, v, t)
-end
-
-# The grid shows the numbers of a vector rounded. Those that were left as shown keep their exact value.
-function _keepexact(v::Vector, old::Vector)
-    typeof(v) === typeof(old) || return v
-    shown = try
-        parse_value(typeof(old), cellvalue(old))
-    catch err
-        err isa EditError || rethrow()
-        return v        # not shown in full, so all of `v` was typed
-    end
-    return _restore!(v, shown, old)
-end
-
-function _restore!(v::Vector, shown::Vector, old::Vector)
-    length(shown) == length(old) || return v
-    same(x, y) = typeof(x) === typeof(y) && isequal(x, y)
-    for (i, x) in pairs(v)
-        if x isa AbstractFloat
-            # At its own position first, as others may look the same. It moves if elements before it are added or removed.
-            j = i <= length(shown) && same(x, shown[i]) ? i : findfirst(y -> same(x, y), shown)
-            j === nothing || (v[i] = old[j])
-        elseif x isa Vector
-            j = i <= length(shown) && same(x, shown[i]) ? i : findfirst(y -> same(x, y), shown)
-            if j !== nothing
-                v[i] = old[j]
-            elseif i <= length(shown) && shown[i] isa Vector && old[i] isa Vector
-                _restore!(x, shown[i], old[i])
-            end
-        end
-    end
-    return v
 end
 
 # How to type a date or time, whose format isn't obvious.
@@ -327,14 +256,24 @@ function _parse_element(a, idx, text)
     values === nothing || return _pick(values, text, eltype(a))
     u = _columnunit(eltype(a))
     u === nothing || return _parse_with_unit(u, eltype(a), text)
-    v = parse_value(_edittype(a, idx, text), text)
-    if v isa Vector
-        cell = readcell(a, idx...)
-        return cell !== nothing && something(cell) isa Vector ? _keepexact(v, something(cell)) : v
-    end
+    _check_array_cell(a, idx, text)
+    v = parse_value(_edittype(a, idx), text)
     v isa AbstractString && _plaintype(eltype(a)) !== String || return v
     cell = readcell(a, idx...)
     return cell === nothing ? v : _liketext(something(cell), v)
+end
+
+# The elements of an array in a cell are edited in a tab of its own. It can only be replaced here, by a literal that the
+# cell can hold, such as `missing`. Other text, such as `[1, 2]`, would be stored as a string in a column of any value.
+function _check_array_cell(a, idx, text)
+    T = eltype(a)
+    typeintersect(T, AbstractArray) === Union{} && return
+    cell = readcell(a, idx...)
+    cell !== nothing && something(cell) isa AbstractArray || return
+    v = _literal(strip(text))
+    v === _NOT_LITERAL || _plaintype(T) <: AbstractArray && !(v isa T) || return
+    throw(EditError("this cell holds a $(_typename(typeof(something(cell)))), which can't be edited here. " *
+                    "To edit its elements, right click the cell and choose \"Open cell in new tab\"."))
 end
 
 function _pick(values, text, T)
@@ -354,15 +293,13 @@ function _parse_with_unit(u, T, text)
 end
 
 # The type to read a new value as. A cell of a column that can hold any value keeps its type
-# if that is an `Enum` or has a `tryparse` method: a `Date` must not turn into a string. Nor must a
-# vector, if another is typed.
-function _edittype(a, idx, text)
+# if that is an `Enum` or has a `tryparse` method: a `Date` must not turn into a string.
+function _edittype(a, idx)
     T = eltype(a)
     isconcretetype(_plaintype(T)) && return T
     cell = readcell(a, idx...)
     cell === nothing && return T
     v = something(cell)
-    v isa Vector && _looksvector(strip(text)) && return typeof(v)
     v isa SCALAR_TYPES || !(v isa Enum || _hastryparse(typeof(v))) ? T : Union{typeof(v),typeintersect(T, Union{Missing,Nothing})}
 end
 
