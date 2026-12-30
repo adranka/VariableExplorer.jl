@@ -999,6 +999,8 @@ class Tab {
     this.stale = false;
     this.loading = false;
     this.desc = null;
+    this.editing = false;        // whether an editor is shown, so that nothing may be drawn over it
+    this.editor = null;          // the open editor of a text, also while another section or view is shown
     this.gridApi = null;
     this.colStart = 0;
     this.slice = null;           // what an array with over 2 dimensions shows: { pos, r, c }
@@ -1078,6 +1080,8 @@ class Tab {
     this.colStart = other.colStart || 0;
     this.viewEl.textContent = '';
     this.closeSummary();
+    if (this.editor) { this.desc = null; this.clear(); }
+    this.switchEditor();
     this.load();
   }
 
@@ -1097,7 +1101,33 @@ class Tab {
     this.viewEl.textContent = '';
     this.desc = null;
     this.clear();
+    this.switchEditor();
     this.load();
+  }
+
+  // After another section or view was picked, whose path is now that of the tab: show the open editor
+  // again if it belongs here. Elsewhere it is kept as it is, with what was typed.
+  switchEditor() {
+    this.editing = !!this.editor && JSON.stringify(this.path) === JSON.stringify(this.editor.path);
+    if (!this.editing) return;
+    this.desc = this.editor.desc;
+    this.drawInfo(this.desc);
+    this.showEditor();
+  }
+
+  showEditor() {
+    const { nodes, faces } = this.editor;
+    this.editBtn.hidden = true;
+    this.content.append(...nodes);
+    if (faces) faces.start();
+  }
+
+  // Say where the edit is that isn't saved yet, if that is another section or view than the one shown.
+  editNote(d) {
+    if (!this.editor || this.editing || !this.editor.changed()) return '';
+    const { section } = this.editor;
+    const where = section === this.section ? d.plainview : section ?? d.sectionplain;
+    return where ? `your edit in ${where} isn't saved yet` : '';
   }
 
   drawSections(d) {
@@ -1183,6 +1213,9 @@ class Tab {
       this.setGone(false);
       this.loadDocs();
       if (section !== this.section) return;   // the user switched meanwhile, which loads the other one
+      // Don't throw away what the user is typing, also if the variable is something else now. If the value
+      // changed meanwhile, saving is refused because the version is old. The tab loads again after the edit.
+      if (this.editing) { this.redrawTree ||= redrawTree; return; }
       const sections = this.pivot ? [] : d.sections || [];
       if (section !== null && !sections.includes(section)) {   // the variable is something else now
         this.pickedSection = false;
@@ -1208,6 +1241,7 @@ class Tab {
         this.stale = true;
         if (!this.desc) this.showError('Julia is running a command. This tab loads when it finishes.');
       }
+      else if (this.editing) this.stale = true;   // as above
       else if (section !== null && section === this.section && !this.pickedSection && err.message !== 'not connected' && err.message !== 'disconnected') {
         // The tab opened with this section by itself, so show the value instead.
         this.failedSection = { name: section, note: `${section} can't be shown: ${err.message.split('\n')[0].slice(0, 200)}` };
@@ -1231,9 +1265,6 @@ class Tab {
   }
 
   render(d, redrawTree = false) {
-    // Don't throw away what the user is typing. If the value changed meanwhile, saving
-    // is refused because the version is old, and the tab then reloads.
-    if (this.editing) { this.redrawTree ||= redrawTree; return; }
     const prev = this.desc;
     this.applySlice(d);
     // Nothing to redraw if only the version moved (for example after an in-place edit
@@ -1245,30 +1276,7 @@ class Tab {
     }
     this.desc = d;
     if (this.failedSection && this.failedSection.name === this.section) this.failedSection = null;   // it works now
-    this.typeEl.textContent = typeText(d);
-    this.typeEl.title = d.declared ? typeTip({ ...d, name: this.ref.name }) : '';
-    this.sizeEl.textContent = [d.size, d.note, this.section === null && this.failedSection && this.failedSection.note, d.kind === 'grid' && d.unit && `in ${d.unit}`].filter(Boolean).join(' · ');
-    this.exportBtn.textContent = d.kind === 'image' ? 'Export image…' : exportLabel(isGridKind(d.kind));
-    this.editBtn.hidden = !(d.editable && d.kind === 'text');
-    this.undoBtn.hidden = !d.undo;
-    this.sizeBtn.hidden = d.kind !== 'image' || !!d.error;
-    this.drawSections(d);
-    this.viewSwitch.hidden = !d.tableview;
-    if (d.tableview) {
-      const stored = d.tableview !== 'Table';
-      this.viewBtns[0].textContent = d.plainview || 'Array';
-      this.viewBtns[1].textContent = d.tableview;
-      this.viewBtns[0].title = stored ? 'Show as a grid, with its zeros' : 'Show as a grid, with its keys as row and column headers';
-      this.viewBtns[1].title = stored ? 'Show as a table, with one row for each value that is stored' : 'Show as a table, with one row for each element';
-      if (d.plainview) {
-        this.viewBtns[0].title = `Show as ${{ Array: 'a grid of its colors', Fields: 'a tree of its fields', Text: 'text' }[d.plainview]}`;
-        this.viewBtns[1].title = 'Show as a picture';
-      }
-    }
-    this.viewBtns.forEach((b, k) => b.setAttribute('aria-pressed', String(this.asTable === (k === 1))));
-    // The totals among its rows would count twice in a summary of a pivot table.
-    this.summaryBtn.hidden = !isGridKind(d.kind) || !d.ncols || !!this.pivot;
-    this.pivotBtn.hidden = d.kind !== 'table' || !d.ncols || !!this.pivot;
+    this.drawInfo(d);
     if (this.pivot && this.pivot.isEmpty()) { this.showPivotHint(); return; }
     if (this.summary && !this.findSummaryColumn(d)) this.closeSummary();
     const sameShape = prev && prev.kind === d.kind && (d.kind === 'grid' || d.kind === 'table') &&
@@ -1298,6 +1306,34 @@ class Tab {
       restore();
       setTimeout(restore, 150);   // again once re-opened tree entries have loaded
     }
+  }
+
+  // The bar above the content: the type, the size and the buttons.
+  drawInfo(d) {
+    this.typeEl.textContent = typeText(d);
+    this.typeEl.title = d.declared ? typeTip({ ...d, name: this.ref.name }) : '';
+    this.sizeEl.textContent = [d.size, d.note, this.section === null && this.failedSection && this.failedSection.note, d.kind === 'grid' && d.unit && `in ${d.unit}`, this.editNote(d)].filter(Boolean).join(' · ');
+    this.exportBtn.textContent = d.kind === 'image' ? 'Export image…' : exportLabel(isGridKind(d.kind));
+    this.editBtn.hidden = !(d.editable && d.kind === 'text');
+    this.undoBtn.hidden = !d.undo;
+    this.sizeBtn.hidden = d.kind !== 'image' || !!d.error;
+    this.drawSections(d);
+    this.viewSwitch.hidden = !d.tableview;
+    if (d.tableview) {
+      const stored = d.tableview !== 'Table';
+      this.viewBtns[0].textContent = d.plainview || 'Array';
+      this.viewBtns[1].textContent = d.tableview;
+      this.viewBtns[0].title = stored ? 'Show as a grid, with its zeros' : 'Show as a grid, with its keys as row and column headers';
+      this.viewBtns[1].title = stored ? 'Show as a table, with one row for each value that is stored' : 'Show as a table, with one row for each element';
+      if (d.plainview) {
+        this.viewBtns[0].title = `Show as ${{ Array: 'a grid of its colors', Fields: 'a tree of its fields', Text: 'text' }[d.plainview]}`;
+        this.viewBtns[1].title = 'Show as a picture';
+      }
+    }
+    this.viewBtns.forEach((b, k) => b.setAttribute('aria-pressed', String(this.asTable === (k === 1))));
+    // The totals among its rows would count twice in a summary of a pivot table.
+    this.summaryBtn.hidden = !isGridKind(d.kind) || !d.ncols || !!this.pivot;
+    this.pivotBtn.hidden = d.kind !== 'table' || !d.ncols || !!this.pivot;
   }
 
   // Make `d` describe the slice shown, keeping the user's choice while it still exists.
@@ -1425,18 +1461,21 @@ class Tab {
     const d = this.desc;
     if (!d || !d.editable || d.kind !== 'text' || this.editing) return;
     if (d.choices) { this.pickValue(this.editBtn, d, this.path, this.title); return; }
+    const { path, title, section } = this;
     this.editing = true;
     this.setTemporary(false);
-    this.editBtn.hidden = true;
     const multiline = d.editkind === 'string';
     const input = multiline
-      ? el('textarea', { class: 'editor', spellcheck: 'false', 'aria-label': `New value of ${this.title}` })
-      : el('input', { class: 'editor line', spellcheck: 'false', 'aria-label': `New value of ${this.title}` });
+      ? el('textarea', { class: 'editor', spellcheck: 'false', 'aria-label': `New value of ${title}` })
+      : el('input', { class: 'editor line', spellcheck: 'false', 'aria-label': `New value of ${title}` });
     input.value = d.edittext;
-    const faces = d.facenames && new FaceEditor(input, d.facenames, (args) => request('restyle', { ...this.ref, path: this.path, version: d.version, ...args }));
+    const start = input.value;   // an <input> or <textarea> changes some line breaks
+    const faces = d.facenames && new FaceEditor(input, d.facenames, (args) => request('restyle', { ...this.ref, path, version: d.version, ...args }));
     const done = () => {
+      if (this.editor !== editor) return;
+      this.editor = null;
+      if (this.editing) this.edited = true;   // not if it was saved while another section is shown
       this.editing = false;
-      this.edited = true;
       this.desc = null;   // draw it again whatever comes back
       this.load();
     };
@@ -1444,9 +1483,9 @@ class Tab {
       try {
         if (faces) faces.pause();
         const styling = faces ? { styling: faces.steps } : {};
-        if (this.path.length) await this.setField(this.path, d, input.value, styling);
+        if (path.length) await this.setField(path, d, input.value, styling);
         else await request('set_value', { ...this.ref, value: input.value, version: d.version, from: this.editId, ...styling });
-        toast(`Changed ${this.title}`);
+        toast(`Changed ${title}`);
         done();
       } catch (err) {
         toast(err.message, true);
@@ -1464,8 +1503,9 @@ class Tab {
       el('button', { onclick: done }, 'Cancel'),
       el('span', { class: 'muted' }, multiline ? `${hint}. The text is saved as typed, without quotes.${d.styles && d.styles.length ? ' Its styling moves along with it.' : ''}` : `${hint}. ${d.example}`));
     this.clear();
-    this.content.append(bar, input);
-    if (faces) { this.content.append(faces.root); faces.start(); }
+    const editor = { path, section, desc: d, faces, nodes: [bar, input, ...(faces ? [faces.root] : [])], changed: () => input.value !== start || !!faces && faces.steps.length > 0 };
+    this.editor = editor;
+    this.showEditor();
     input.focus();
     if (!multiline) input.select();
   }
@@ -1654,12 +1694,15 @@ class Tab {
   async editCell(e, colIndex, rowfirst, isTable) {
     const col = colIndex.get(e.column.getColId());
     const row = isTable ? e.data._r : e.data._r - rowfirst + 1;
+    const tab = this.path;
     try {
       const res = await request('set_cell', {
         ...this.ref, path: this.editedPath, row, col,
-        tab: this.path, value: e.newValue == null ? '' : String(e.newValue), version: this.desc.version,
+        tab, value: e.newValue == null ? '' : String(e.newValue), version: this.desc.version,
         old: this.editedValue, from: this.editId,
       });
+      // Another section or view may be shown by now, which leaving the cell for it has saved.
+      if (!this.desc || JSON.stringify(tab) !== JSON.stringify(this.path)) return;
       this.desc.version = res.version;
       this.undoBtn.hidden = !res.undo;
       if (JSON.stringify(this.editedPath) !== JSON.stringify(this.gridPath())) return;   // another slice is shown now
@@ -1678,9 +1721,10 @@ class Tab {
   // Undo the last edit made in this tab, and show the cell.
   async undo() {
     let res;
+    const { path, title } = this;
     this.redrawTree = true;   // as in `setField`
     try {
-      res = await request('undo', { ...this.ref, path: this.path, from: this.editId });
+      res = await request('undo', { ...this.ref, path, from: this.editId });
     } catch (err) {
       toast(err.message, true);
       if (!err.busy) this.markStale();   // the edit was dropped, so the button may go
@@ -1692,6 +1736,11 @@ class Tab {
       return;
     }
     const d = this.desc;
+    if (!d || JSON.stringify(path) !== JSON.stringify(this.path)) {   // another section or view is shown by now
+      this.markStale();
+      toast(`Undid the last edit of ${title}`);
+      return;
+    }
     if (!isGridKind(d.kind) || !this.gridApi) {   // the tab of a single cell
       this.markStale();
       toast(`Undid the edit of ${this.title}: back to ${res.value === '' ? 'empty text' : res.value}`);

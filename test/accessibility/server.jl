@@ -42,6 +42,21 @@ Core.eval(m, quote
         width::Int
     end
     Base.show(io::IO, ::MIME"image/svg+xml", d::Drawing) = print(io, "<svg xmlns='http://www.w3.org/2000/svg' width='$(d.width)' height='50'><rect width='40' height='40'/></svg>")
+    # A picture that can also be typed.
+    struct Shape
+        width::Int
+    end
+    Base.print(io::IO, x::Shape) = print(io, x.width)
+    Base.tryparse(::Type{Shape}, s::AbstractString) = (n = tryparse(Int, s); n === nothing ? nothing : Shape(n))
+    Base.show(io::IO, ::MIME"image/svg+xml", x::Shape) = show(io, MIME"image/svg+xml"(), Drawing(x.width))
+    # An array that can be edited and has sections.
+    struct Parts <: AbstractVector{Float64}
+        v::Vector{Float64}
+    end
+    Base.size(x::Parts) = size(x.v)
+    Base.getindex(x::Parts, i::Int) = x.v[i]
+    Base.setindex!(x::Parts, v, i::Int) = (x.v[i] = v)
+    $VE.sections(x::Parts) = ("Doubled" => () -> 2 .* x.v,)
     a_drawing = Drawing(100)
     "The struct of this run."
     a_struct = Outer("run", Inner(3, ["x", "y"]), Dict{Symbol,Any}(:lr => 0.1, :layers => [1, 2, 3]))
@@ -63,6 +78,9 @@ Core.eval(m, quote
     styled_cells = $([styled"{red:ju}", styled"{blue:lia}"])
     small_dict = Dict("rate" => 0.5)
     restyled = $(styled"one two three")
+    two_parts = $(styled"{red:red} and blue")
+    typed_shape = Shape(20)
+    with_parts = Parts([1.0, 2.0])
     a_generator = (i^2 for i in 1:3)
 end)
 ex = VE._start_explorer(m, 0, false, nothing, VE.Tracker(m; isidle = () -> true))

@@ -28,7 +28,7 @@ const focus = (page) => page.evaluate(() => {
   const a = document.activeElement;
   return { tag: a.tagName, role: a.getAttribute('role'), label: a.getAttribute('aria-label') || (document.getElementById(a.getAttribute('aria-labelledby'))?.querySelector('.key') || a).textContent.trim(), row: a.closest('.ag-row')?.getAttribute('row-index') };
 });
-const ready = { a_struct: '.tree', a_model: '.tree', a_pen: '.tree', a_dict: '.tree', a_string: '.text', fancy: '.text', restyled: '.text', small_dict: '.tree', a_generator: '.readrows', a_drawing: 'img' };
+const ready = { a_struct: '.tree', a_model: '.tree', a_pen: '.tree', a_dict: '.tree', a_string: '.text', fancy: '.text', two_parts: '.text', restyled: '.text', small_dict: '.tree', a_generator: '.readrows', a_drawing: 'img' };
 
 async function open(page, name) {
   await row(page, name).dblclick();
@@ -208,6 +208,97 @@ const keyboard = {
     await until(async () => assert.equal(await preview.locator('span').count(), 0));
     await page.locator('.tabbody.active textarea').press('Escape');
     await shown.locator('span').waitFor();
+  },
+  'an edit stays open while another section is shown': async (page) => {
+    await open(page, 'two_parts');
+    await button(page, 'Edit').click();
+    const field = body(page).locator('textarea'), note = body(page).getByText('your edit in Styled isn\'t saved yet');
+    await button(page, 'Raw text').click();
+    await body(page).getByLabel('Value of two_parts Raw text').waitFor();
+    assert.equal(await note.count(), 0);         // nothing was typed
+    await button(page, 'Styled').click();
+    await field.fill('red and new');
+    await button(page, 'Font face').click();
+    await body(page).getByLabel('slant', { exact: true }).selectOption('italic');
+    for (const [name, shown] of [['Raw text', '.text'], ['Styles', '.ag-row .ag-cell']]) {
+      await button(page, name).click();
+      await body(page).locator(shown).first().waitFor();
+      await note.waitFor();
+      assert.equal(await field.count(), 0);
+      await button(page, 'Styled').click();
+      assert.equal(await field.inputValue(), 'red and new');
+      assert.ok(await button(page, 'Edit').isHidden() && await button(page, 'Summary').isHidden());
+      await body(page).getByLabel('Preview').locator('span[style*="italic"]').first().waitFor();
+    }
+    // The panel still follows the selection.
+    await field.evaluate((n) => { n.focus(); n.setSelectionRange(0, 3); });
+    await body(page).getByText('For “red”').waitFor();
+    await button(page, 'Save').click();
+    await body(page).getByLabel('Value of two_parts').locator('span[style*="italic"]').first().waitFor();
+    assert.equal(await body(page).getByLabel('Value of two_parts').textContent(), 'red and new');
+    await button(page, 'Raw text').click();
+    await until(async () => assert.equal(await body(page).locator('.text').textContent(), 'red and new'));
+    assert.equal(await note.count(), 0);
+    // Cancelled after coming back.
+    await button(page, 'Styled').click();
+    await button(page, 'Edit').click();
+    await field.fill('gone');
+    await button(page, 'Styles').click();
+    await button(page, 'Styled').click();
+    await button(page, 'Cancel').click();
+    await until(async () => assert.equal(await body(page).getByLabel('Value of two_parts').textContent(), 'red and new'));
+  },
+  'an edit stays open while the picture is shown': async (page) => {
+    await row(page, 'typed_shape').dblclick();
+    await body(page).locator('img').waitFor();
+    await button(page, 'Text').click();
+    await button(page, 'Edit').click();
+    const field = body(page).locator('input.editor');
+    await field.fill('30');
+    await button(page, 'Image').click();
+    await body(page).locator('img').waitFor();
+    await body(page).getByText('your edit in Text isn\'t saved yet').waitFor();
+    await button(page, 'Text').click();
+    assert.equal(await field.inputValue(), '30');
+    await button(page, 'Save').click();
+    await until(async () => assert.match(await body(page).locator('.text').textContent(), /30/));
+    await button(page, 'Image').click();
+    await body(page).locator('img').waitFor();
+  },
+  'an edit survives a variable that became something else, or fails to load': async (page) => {
+    await open(page, 'a_string');
+    await button(page, 'Edit').click();
+    const field = body(page).locator('textarea');
+    await field.fill('typed');
+    for (const reply of ['Promise.resolve({ ...d, sections: ["A"], sectionplain: "Fields", plainfirst: false })',
+      'Promise.resolve({ ...d, tableview: "Picture", plainview: "Text", opentable: true })', 'Promise.reject(new Error("no value"))']) {
+      await page.evaluate(async (code) => {
+        const tab = activeTab(), d = tab.desc, original = request;
+        request = (type, ...args) => type === 'describe' ? new Function('d', `return ${code}`)(d) : original(type, ...args);
+        try { await tab.load(); } finally { request = original; }
+      }, reply);
+      assert.equal(await field.inputValue(), 'typed');
+    }
+    await field.press('Escape');
+    await body(page).getByLabel('Value of a_string').waitFor();
+  },
+  'a cell is saved by switching to another section': async (page) => {
+    await open(page, 'with_parts');
+    const cell = body(page).locator('.ag-cell[col-id="c0"]').first();
+    await button(page, 'Array').click();
+    await until(async () => assert.match(await cell.textContent(), /^1/));
+    await cell.dblclick();
+    await cell.locator('input').fill('7.5');
+    await button(page, 'Doubled').click({ delay: 50 });   // as by hand: the grid saves shortly after the button is pressed
+    await until(async () => assert.match(await cell.textContent(), /^15/));
+    await button(page, 'Array').click();
+    await until(async () => assert.match(await cell.textContent(), /^7\.5/));
+    assert.equal(await page.locator('.toast.bad:visible').count(), 0);
+    // Undone just before switching.
+    await button(page, 'Undo').click();
+    await button(page, 'Doubled').click();
+    await until(async () => assert.match(await cell.textContent(), /^2/));
+    await until(async () => assert.match(await page.locator('.toast').textContent(), /Undid the (last )?edit of with_parts/));
   },
   'a value of a dictionary is edited in a tree': async (page) => {
     await open(page, 'small_dict');
@@ -658,7 +749,7 @@ const keyboard = {
   },
   'filters and messages are announced': async (page) => {
     await page.locator('#filter').fill('a_s');
-    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 21'));
+    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 24'));
     await page.locator('#filter').fill('');
     await open(page, 'a_table');
     await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));
