@@ -150,7 +150,7 @@ A few things to know about editing:
 
 Click **Edit** in the tab of a styled string, and then **Font face** below the text. It changes the part of the text
 that is selected, or all of it if nothing is. The preview shows the result, and nothing is stored until you press **Save**.
-This works for variables and for fields of mutable structs that are open in their own tab, but not in the cells of an array or table.
+This works for variables, and for fields of mutable structs and cells of arrays and tables that are open in their own tab. For a cell, right click it and choose **Open cell in new tab**.
 
 An attribute that is **not set** comes from somewhere else. That is what **inherit** is for: it lists named faces, such
 as `error` or `bold`, and each fills in what the face doesn't set itself. For example, a face that inherits from `error`

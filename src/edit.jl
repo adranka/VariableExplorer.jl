@@ -61,6 +61,14 @@ except for a `Ref` or `Atomic`: a changed field of a lock or an `IOBuffer` can b
 _hasfields(@nospecialize(x)) = ismutable(x) && !(x isa Union{AbstractDict,AbstractSet}) &&
     (x isa Union{Ref,Threads.Atomic} || !_isjulias(typeof(x))) && _viewkind(x) === :tree
 
+"Whether the cell at `row` and `col` of `x`, which can be edited, holds a value that can be typed in a tab of its own."
+function editable_cell(@nospecialize(x), row::Integer, col::Integer)
+    cell = cell_content(x, row, col)
+    cell === nothing && return false
+    v = something(cell)
+    return _viewkind(v) === :text && _typeable(v) && _showas(v) === v
+end
+
 "Whether the type `T` is defined by Julia itself or its standard library."
 function _isjulias(T::Type)
     m = Base.moduleroot(parentmodule(T))
@@ -204,6 +212,19 @@ Set the cell at position `row` (counted from 1, in the original order) and colum
 function set_cell!(@nospecialize(x), row::Integer, col::Integer, text::AbstractString)
     a, idx = _cell_location(x, row, col)
     _store!(a, _parse_element(a, idx, text), idx)
+    return something(readcell(a, idx...))
+end
+
+"""
+    set_opened_cell!(x, row, col, text, old) -> new value
+
+As `set_cell!`, for a cell that is open in its own tab, where text is taken as typed, also in a column that can hold
+any value. A string gets the type and styling of `old`.
+"""
+function set_opened_cell!(@nospecialize(x), row::Integer, col::Integer, text::AbstractString, @nospecialize(old))
+    a, idx = _cell_location(x, row, col)
+    values = _choices(a)
+    _store!(a, values === nothing ? _parse_field(eltype(a), old, text) : _pick(values, text, eltype(a)), idx)
     return something(readcell(a, idx...))
 end
 
@@ -406,7 +427,7 @@ type and styling of `old`.
 set_field!(@nospecialize(x), i::Int, text::AbstractString, @nospecialize(old = getfield(x, i))) =
     _store_field!(x, i, _parse_field(fieldtype(typeof(x), i), old, text))
 
-# `T` is the type of the field, or that a variable is declared to have, and `v` its value. One that can hold several types keeps the
+# `T` is the type of the field or of the elements of an array, or that a variable is declared to have, and `v` its value. One that can hold several types keeps the
 # type of its value if the text fits that, as in `_edittype`.
 function _parse_field(T::Type, @nospecialize(v), text::AbstractString)
     u = _columnunit(typeof(v))

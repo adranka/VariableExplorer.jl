@@ -45,6 +45,14 @@ class FaceEditor {
     this.update();
   }
 
+  // While the text is saved, after which Julia would refuse to preview the old version. `pause(false)` goes on.
+  pause(on = true) {
+    this.paused = on;
+    this.asked++;            // ignore the reply to come
+    clearTimeout(this.timer);
+    if (!on) this.update();
+  }
+
   toggle() {
     this.panel.hidden = this.clearBtn.hidden = !this.panel.hidden;
     this.button.setAttribute('aria-expanded', String(!this.panel.hidden));
@@ -60,7 +68,7 @@ class FaceEditor {
 
   async update() {
     clearTimeout(this.timer);
-    if (!this.input.isConnected) return;
+    if (this.paused || !this.input.isConnected) return;
     const n = ++this.asked, value = this.input.value, { from, to, all } = this.range();
     let reply;
     try {

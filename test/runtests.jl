@@ -3348,6 +3348,67 @@ end
     @test isempty(marked("s")) && occursin("read-only", set("s", [at(S, :rate)], "1"; old = "0.1")["error"])
 end
 
+@testset "editing a cell in its own tab" begin
+    A = Base.AnnotatedString
+    m = Module(:OpenedCells)
+    Core.eval(m, quote
+        x = [$(styled"{red:ju}"), $(styled"{blue:lia}")]
+        any = Any["5", 1, [1, 2], missing]
+        cube = zeros(Int, 2, 3, 4)
+        offset = $(OffsetArray([1.0, 2.0], -1:0))
+        t = (a = [1, 2], b = ["x", "y"])
+        rows = [(a = 1, b = "x")]
+        fixed = 1:3
+        lengths = [1.0, 2.0] .* $(u"m")
+        cats = $(CategoricalArrays.categorical(["a", "b"]))
+        nested = Dict(:k => [["a"]])
+        tuple = (1, 2)
+    end)
+    srv, ask, edit = asker(m)
+    at(i...) = [Dict("a" => collect(i))]
+    editable(name, path) = ask("describe", name, "path" => path)["editable"]
+    function set(name, path, text; old = ask("describe", name, "path" => path)["edittext"], more...)
+        return ask("set_field", name, "path" => path, "value" => text, "old" => old, "version" => VE.version_of(srv.tracker, name), (string(k) => v for (k, v) in more)...)
+    end
+    # Styling, and the array stays the same one.
+    array = m.x
+    d = ask("describe", "x", "path" => at(2))
+    @test d["editable"] && d["editkind"] == "string" && "bold" in d["facenames"] && d["undo"] == 0
+    r = set("x", at(2), "lia!"; styling = [Dict("text" => "lia", "from" => 0, "to" => 1, "set" => Dict("weight" => "bold"))])
+    @test r["undo"] == 1 && m.x === array && String(m.x[2]) == "lia!" && String(m.x[1]) == "ju"
+    @test VE.face_info(m.x[2], 0, 1)["weight"] == "bold" && VE.face_info(m.x[2], 1, 4)["inherit"] == ["blue"]
+    @test ask("describe", "x", "path" => at(2))["undo"] == 1
+    @test ask("undo", "x", "path" => at(2))["undo"] == 0 && m.x[2] == styled"{blue:lia}"
+    # Text stays text, and other values are read as in a cell.
+    set("any", at(1), "6")
+    @test m.any[1] === "6"
+    set("any", at(2), "2.5")
+    @test m.any[2] === 2.5 && editable("any", at(4))
+    # More dimensions, other indices, tables, units, categories and arrays inside others.
+    set("cube", at(2, 3, 4), "7")
+    @test m.cube[2, 3, 4] == 7 && sum(m.cube) == 7
+    ask("undo", "cube", "path" => at(2, 3, 4))
+    @test iszero(m.cube)
+    set("offset", at(2), "9")
+    @test m.offset[0] == 9
+    set("t", [Dict("t" => [2, 2])], "z\nz")
+    @test m.t.b == ["x", "z\nz"]
+    set("lengths", at(1), "3")
+    @test m.lengths == [3.0, 2.0] .* u"m"
+    # Categories are shown as fields, so they are only edited in the grid, unless that changes.
+    editable("cats", at(1)) && (set("cats", at(1), "b"); @test m.cats == ["b", "b"])
+    set("nested", [Dict("k" => VE._keyid(m.nested, :k)); at(1); at(1)], "b")
+    @test m.nested[:k] == [["b"]]
+    # Not where the grid can't be edited either.
+    @test !editable("rows", [Dict("t" => [1, 2])]) && !editable("fixed", at(1)) && !editable("tuple", [Dict("i" => 1)])
+    @test_throws "can't be edited" set("fixed", at(1), "2"; old = "1")
+    @test_throws "isn't a valid" set("cube", at(1, 1, 1), "a")
+    m.offset[0] = 1
+    @test_throws "cell changed since" set("offset", at(2), "3"; old = "9.0")
+    srv.readonly = true
+    @test !editable("x", at(1))
+end
+
 @testset "nothing is read while a command runs" begin
     m = Module(:BusyTest)
     Core.eval(m, :(v = [1, 2]))

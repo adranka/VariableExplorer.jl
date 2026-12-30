@@ -1420,7 +1420,7 @@ class Tab {
     this.sizeBtn.setAttribute('aria-pressed', String(this.actualSize));
   }
 
-  // Edit a number, string, symbol or character variable, which Julia rebinds, or a field that holds one.
+  // Edit a number, string, symbol or character variable, which Julia rebinds, or a field or cell that holds one.
   startEdit() {
     const d = this.desc;
     if (!d || !d.editable || d.kind !== 'text' || this.editing) return;
@@ -1442,6 +1442,7 @@ class Tab {
     };
     const save = async () => {
       try {
+        if (faces) faces.pause();
         const styling = faces ? { styling: faces.steps } : {};
         if (this.path.length) await this.setField(this.path, d, input.value, styling);
         else await request('set_value', { ...this.ref, value: input.value, version: d.version, from: this.editId, ...styling });
@@ -1450,6 +1451,7 @@ class Tab {
       } catch (err) {
         toast(err.message, true);
         if (/changed since/.test(err.message)) done();
+        else if (faces) faces.pause(false);
       }
     };
     input.addEventListener('keydown', (e) => {
@@ -1490,7 +1492,7 @@ class Tab {
     }));
   }
 
-  // Set the field of a mutable struct at `path`, which `d` described when the edit started.
+  // Set the field of a mutable struct, or the cell, at `path`, which `d` described when the edit started.
   setField(path, d, value, styling = {}) {
     this.redrawTree = true;   // before Julia sends an `update`, so that the tree is drawn again only once
     return request('set_field', { ...this.ref, path, tab: this.path, value, old: d.edittext, version: d.version, from: this.editId, ...styling });
@@ -1690,7 +1692,11 @@ class Tab {
       return;
     }
     const d = this.desc;
-    if (!isGridKind(d.kind) || !this.gridApi) { this.markStale(); return; }
+    if (!isGridKind(d.kind) || !this.gridApi) {   // the tab of a single cell
+      this.markStale();
+      toast(`Undid the edit of ${this.title}: back to ${res.value === '' ? 'empty text' : res.value}`);
+      return;
+    }
     d.version = res.version;
     this.undoBtn.hidden = !res.undo;
     // Go to the slice and the page of columns the cell is in.

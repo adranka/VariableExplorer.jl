@@ -200,6 +200,7 @@ const keyboard = {
     await button(page, 'Save').click();
     const shown = body(page).getByLabel('Value of restyled');
     await until(async () => assert.equal(await shown.locator('span').textContent(), 'two'));
+    assert.equal(await page.locator('.toast.bad:visible').count(), 0);   // as by a preview that was asked for too late
     assert.equal(await shown.textContent(), 'so one two three');
     await button(page, 'Edit').click();
     await button(page, 'Font face').click();
@@ -207,6 +208,22 @@ const keyboard = {
     await until(async () => assert.equal(await preview.locator('span').count(), 0));
     await page.locator('.tabbody.active textarea').press('Escape');
     await shown.locator('span').waitFor();
+  },
+  'a cell is edited in its own tab': async (page) => {
+    await open(page, 'styled_cells');
+    await body(page).locator('.ag-cell[col-id="c0"]', { hasText: 'lia' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Open cell in new tab' }).click();
+    const shown = body(page).getByLabel('Value of styled_cells[2]');
+    await shown.waitFor();
+    await button(page, 'Edit').click();
+    await button(page, 'Font face').click();
+    await body(page).getByLabel('slant', { exact: true }).selectOption('italic');
+    await body(page).getByLabel('Preview').locator('span[style*="italic"]').waitFor();
+    await button(page, 'Save').click();
+    await shown.locator('span[style*="italic"]').waitFor();
+    await button(page, 'Undo').click();
+    await until(async () => assert.equal(await shown.locator('span[style*="italic"]').count(), 0));
+    await until(async () => assert.match(await page.locator('.toast').textContent(), /Undid the edit of styled_cells\[2\]/));
   },
   'the elements of an iterator are read when asked for': async (page) => {
     await open(page, 'a_generator');
@@ -629,7 +646,7 @@ const keyboard = {
   },
   'filters and messages are announced': async (page) => {
     await page.locator('#filter').fill('a_s');
-    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 19'));
+    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 20'));
     await page.locator('#filter').fill('');
     await open(page, 'a_table');
     await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));
