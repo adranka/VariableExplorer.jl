@@ -127,6 +127,10 @@ function announce(text) {
   announceTimer = setTimeout(() => { box.textContent = text; }, 50);
 }
 
+// An error as the window shows it. Those of Julia start with a lowercase letter, as is usual there. A name or
+// code at the start stays as it is.
+function errorText(message) { return message.replace(/^[a-z]+(?=[\s'])/, (word) => word[0].toUpperCase() + word.slice(1)); }
+
 // Set the text of an element that is read when it changes, which it isn't if it stays the same.
 function setText(node, text) { if (node.textContent !== text) node.textContent = text; }
 
@@ -481,7 +485,7 @@ async function refresh() {
     if (busy && endRefresh()) toast('Julia is running a command. The variables refresh when it finishes.');
   } catch (err) {
     endRefresh();
-    toast(err.message === 'not connected' || err.message === 'disconnected' ? 'Not connected to Julia, so the variables can\'t be refreshed.' : err.message, true);
+    toast(err.message === 'not connected' || err.message === 'disconnected' ? 'Not connected to Julia, so the variables can\'t be refreshed.' : errorText(err.message), true);
   }
 }
 
@@ -1256,10 +1260,10 @@ class Tab {
           this.sizeEl.textContent = '';
           for (const b of [this.viewSwitch, this.editBtn, this.undoBtn]) b.hidden = true;
         }
-        this.showError(err.message);
+        this.showError(errorText(err.message));
       }
       else if (err.message === 'not connected' || err.message === 'disconnected') this.stale = true;
-      else this.showError(err.message);
+      else this.showError(errorText(err.message));
     } finally {
       this.loading = false;
       if (this.reloadAfter) { this.reloadAfter = false; this.load(); }
@@ -1445,7 +1449,7 @@ class Tab {
   // A plot or an image, made to fit the tab. A click shows it at its own size, and back.
   // It is an <img>, so scripts in an SVG don't run.
   renderImage(d) {
-    if (d.error) { this.showError(d.error); return; }
+    if (d.error) { this.showError(errorText(d.error)); return; }
     const img = el('img', { src: d.image, alt: `Picture of ${this.title}`, draggable: 'false', title: 'Click to switch between fitting the tab and actual size' });
     const box = el('div', { class: `picture${d.pixels ? ' pixels' : ''}${this.actualSize ? ' actual' : ''}`, tabindex: '0', role: 'group', 'aria-label': 'Picture' }, img);
     this.sizeBtn.setAttribute('aria-pressed', String(!!this.actualSize));
@@ -1490,7 +1494,7 @@ class Tab {
         toast(`Changed ${title}`);
         done();
       } catch (err) {
-        toast(err.message, true);
+        toast(errorText(err.message), true);
         if (/changed since/.test(err.message)) done();
         else if (faces) faces.pause(false);
       }
@@ -1522,7 +1526,7 @@ class Tab {
         else await request('set_value', { ...this.ref, value, version: d.version, from: this.editId });
         toast(`Changed ${title}`);
       } catch (err) {
-        toast(err.message, true);
+        toast(errorText(err.message), true);
       }
       this.edited = true;
       this.markStale();
@@ -1547,7 +1551,7 @@ class Tab {
     try {
       d = await request('describe', { ...this.ref, path });
     } catch (err) {
-      toast(err.message, true);
+      toast(errorText(err.message), true);
       return;
     }
     if (this.editing || !this.tree) return;
@@ -1585,7 +1589,7 @@ class Tab {
         toast(`Changed ${title}`);
         close();
       } catch (err) {
-        toast(err.message, true);
+        toast(errorText(err.message), true);
         state = 'open';
         if (leaving || document.activeElement !== input || /changed since/.test(err.message)) close();
       }
@@ -1715,7 +1719,7 @@ class Tab {
       }
       this.loadSummary();
     } catch (err) {
-      toast(err.message, true);
+      toast(errorText(err.message), true);
       if (/changed since/.test(err.message)) this.markStale();
     }
   }
@@ -1728,7 +1732,7 @@ class Tab {
     try {
       res = await request('undo', { ...this.ref, path, from: this.editId });
     } catch (err) {
-      toast(err.message, true);
+      toast(errorText(err.message), true);
       if (!err.busy) this.markStale();   // the edit was dropped, so the button may go
       return;
     }
@@ -1895,7 +1899,7 @@ class Tab {
           })
           .catch((err) => {
             if (err.busy) toast('Julia is running a command. These rows load when it finishes.');
-            else if (!err.gone && err.message !== 'not connected' && err.message !== 'disconnected') toast(err.message, true);
+            else if (!err.gone && err.message !== 'not connected' && err.message !== 'disconnected') toast(errorText(err.message), true);
             params.failCallback();
           });
       },
@@ -2073,7 +2077,7 @@ class Tab {
     try {
       data = await request('summary', { ...this.ref, path: this.gridPath(), col: s.col, ...(this.view || {}) });
     } catch (err) {
-      data = { error: err.busy ? 'Julia is running a command. The summary updates when it finishes.' : err.message };
+      data = { error: err.busy ? 'Julia is running a command. The summary updates when it finishes.' : errorText(err.message) };
     }
     if (turn !== this.summaryTurn || !this.summary) return;   // a newer request is on its way
     s.data = data;
@@ -2162,7 +2166,7 @@ class Tab {
       docs = await request('docs', { ...this.ref, path: this.rootPath });
     } catch (err) {
       if (this.docsShown) return;   // keep what is there
-      error = err.busy ? 'Julia is running a command. The documentation loads when it finishes.' : err.message;
+      error = err.busy ? 'Julia is running a command. The documentation loads when it finishes.' : errorText(err.message);
       if (err.busy) this.stale = true;
     }
     if (turn !== this.docsTurn || pane !== this.docs) return;
@@ -2210,7 +2214,7 @@ class Tab {
         await request('read_rows', { ...this.ref, path });
         openTab(this.ref, [...path, { read: true }], `${title} ${what}`);
       } catch (err) {
-        toast(err.message, true);
+        toast(errorText(err.message), true);
       } finally {
         button.disabled = false;
       }
@@ -2310,7 +2314,7 @@ class Tab {
         list.scrollIntoView({ block: 'start' });
         if (focused) list.querySelector('[role="treeitem"]')?.focus({ preventScroll: true });
       } catch (err) {
-        toast(err.message, true);
+        toast(errorText(err.message), true);
       }
     };
     show(d);
@@ -2368,7 +2372,7 @@ class Tab {
         li.append(sub);
         this.updateTree();
       } catch (err) {
-        sub = el('div', { class: 'error' }, err.message);
+        sub = el('div', { class: 'error' }, errorText(err.message));
         li.append(sub);
       }
     };
@@ -2662,7 +2666,7 @@ async function copyValue(t, mode = 'copy') {
     const what = t.range ? t.what || 'the selected cells' : mode === 'julia' ? `${t.title} as Julia code` : t.title;
     await copyText(text, `Copied ${what}${t.view && !t.range ? ', as sorted and filtered' : ''}`);
   } catch (err) {
-    toast(err.message, true);
+    toast(errorText(err.message), true);
   } finally {
     done();
   }
@@ -2694,7 +2698,7 @@ async function exportValue(t) {
     a.click();
     a.remove();
   } catch (err) {
-    toast(err.gone ? `${t.title} no longer exists` : err.message, true);
+    toast(err.gone ? `${t.title} no longer exists` : errorText(err.message), true);
   }
 }
 
@@ -2742,7 +2746,7 @@ async function saveVariables(ref = { scope: shownScope }) {
     a.remove();
     if (info.skipped.length) toast(`The file has ${countVariables(info.saved.length)}, but not:\n${skippedText(info.skipped)}`, true);
   } catch (err) {
-    toast(err.message, true);
+    toast(errorText(err.message), true);
   } finally {
     done();
     saving = false;
@@ -2770,7 +2774,7 @@ async function loadVariables(file) {
     lines.push(...res.hints);
     toast(lines.join('\n'), lines.length > 1);
   } catch (err) {
-    toast(err.message, true);
+    toast(errorText(err.message), true);
   } finally {
     done();
     button.disabled = !!shownScope;
@@ -2802,7 +2806,7 @@ async function fixTypes() {
     lines.push(...res.hints);
     toast(lines.join('\n') || 'Nothing to fix', !!(res.left.length || res.skipped.length || res.hints.length));
   } catch (err) {
-    toast(err.message, true);
+    toast(errorText(err.message), true);
   } finally {
     done();
     button.disabled = false;

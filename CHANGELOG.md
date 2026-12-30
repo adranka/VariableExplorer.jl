@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - The constants that `@enum` defines for its values are no longer listed. Variables that hold one of them still are.
+- Error messages in the window start with a capital letter.
 
 ### Fixed
 

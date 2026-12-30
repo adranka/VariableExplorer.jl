@@ -300,6 +300,22 @@ const keyboard = {
     await until(async () => assert.match(await cell.textContent(), /^2/));
     await until(async () => assert.match(await page.locator('.toast').textContent(), /Undid the (last )?edit of with_parts/));
   },
+  'typing in a cell that holds an array says to open it': async (page) => {
+    await open(page, 'vectors');
+    const cell = body(page).locator('.ag-cell[col-id="c0"]').first();
+    await until(async () => assert.match(await cell.textContent(), /1, 2, 3/));
+    await cell.dblclick();
+    await cell.locator('input').fill('[1, 2]');
+    await page.keyboard.press('Enter');
+    await until(async () => assert.match(await page.locator('.toast.bad').textContent(), /^This cell holds a Vector\{Int64\}.*Open cell in new tab/));
+    await until(async () => assert.match(await cell.textContent(), /1, 2, 3/));
+    // Code at the start of a message stays as it is.
+    await open(page, 'declared');
+    await button(page, 'Edit').click();
+    await body(page).locator('textarea, input').first().fill('x + 1');
+    await button(page, 'Save').click();
+    await until(async () => assert.match(await page.locator('.toast.bad').last().textContent(), /^`x \+ 1` isn't a valid/));
+  },
   'a value of a dictionary is edited in a tree': async (page) => {
     await open(page, 'small_dict');
     const shows = (text) => until(async () => assert.ok((await body(page).locator('[role="treeitem"] .val').first().textContent()).endsWith(text)));
@@ -767,7 +783,7 @@ const keyboard = {
   },
   'filters and messages are announced': async (page) => {
     await page.locator('#filter').fill('a_s');
-    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 24'));
+    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 25'));
     await page.locator('#filter').fill('');
     await open(page, 'a_table');
     await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));
