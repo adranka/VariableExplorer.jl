@@ -134,7 +134,7 @@ Everything can also be done with the [keyboard](accessibility.md).
 
 To edit, double click a cell (or just start typing on it) and press Enter. Ctrl+Z undoes it. For a
 variable with a single value, like a number or a string, click **Edit** in its tab instead. For a field of a
-mutable struct, right click it and choose **Edit value**, or press F2.
+mutable struct or a value of a dictionary, right click it and choose **Edit value**, or press F2.
 
 A few things to know about editing:
 - Cells are changed in place, so anything else that uses the same array will see the change.
@@ -142,15 +142,15 @@ A few things to know about editing:
 - The type of the array stays the same, so you can't put `2.5` in a `Vector{Int}`. The same goes for a variable with a declared type, like `x::Int`.
 - Strings keep their type too, such as `SubstitutionString`. The styling of a styled string (`styled"{bold:text}"`) moves along with its text. New text looks like the text it replaces, or like what is right before it. To change the styling itself, see [below](#Styled-Strings).
 - Fields are set like `x.field = value` does. If the type defines its own `setproperty!`, that is what runs, so it can refuse a value or change other fields too. Undo only puts back the field you edited.
-- Only fields with a single value can be edited, like numbers, strings, dates and enums. `const` fields can't be, nor those of structs in a set.
-- Some other things can't be edited either, such as constants, ranges and other read-only arrays, strings of more than 5 million characters, fields of immutable structs and of Julia's own objects (e.g. a `Channel`), and the values of dictionaries. An array inside any of these can still be opened and edited.
+- Only fields and dictionary entries with a single value can be edited, like numbers, strings, dates and enums. `const` fields can't be, nor those of structs in a set.
+- Some other things can't be edited either, such as constants, ranges and other read-only arrays, strings of more than 5 million characters, fields of immutable structs and of Julia's own objects (e.g. a `Channel`), keys of dictionaries, and values of dictionaries that are read-only (e.g. `Base.ImmutableDict`) or in a set. An array inside any of these can still be opened and edited.
 - Cells opened from a selection can be edited like the original, unless the table was sorted or filtered.
 
 #### Styled Strings
 
 Click **Edit** in the tab of a styled string, and then **Font face** below the text. It changes the part of the text
 that is selected, or all of it if nothing is. The preview shows the result, and nothing is stored until you press **Save**.
-This works for variables, and for fields of mutable structs and cells of arrays and tables that are open in their own tab. For a cell, right click it and choose **Open cell in new tab**.
+This works for variables, and for fields of mutable structs, values of dictionaries and cells of arrays and tables that are open in their own tab. For a cell, right click it and choose **Open cell in new tab**.
 
 An attribute that is **not set** comes from somewhere else. That is what **inherit** is for: it lists named faces, such
 as `error` or `bold`, and each fills in what the face doesn't set itself. For example, a face that inherits from `error`

@@ -61,6 +61,7 @@ Core.eval(m, quote
     a_string = "Hello"
     fancy = $(styled"🏖 {bold:bold} {strikethrough,(underline=(red,curly)):both} {(fg=white,bg=blue):badge} {(bg=yellow):marked} {inverse:inverse} {red,inverse:red} {link={https://julialang.org}:link} {link={javascript:alert(1)}:bad} {black:c} {red:c} {green:c} {yellow:c} {blue:c} {magenta:c} {cyan:c} {white:c} {bright_black:c} {bright_red:c} {bright_green:c} {bright_yellow:c} {bright_blue:c} {bright_magenta:c} {bright_cyan:c} {bright_white:c}")
     styled_cells = $([styled"{red:ju}", styled"{blue:lia}"])
+    small_dict = Dict("rate" => 0.5)
     restyled = $(styled"one two three")
     a_generator = (i^2 for i in 1:3)
 end)

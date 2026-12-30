@@ -1420,7 +1420,7 @@ class Tab {
     this.sizeBtn.setAttribute('aria-pressed', String(this.actualSize));
   }
 
-  // Edit a number, string, symbol or character variable, which Julia rebinds, or a field or cell that holds one.
+  // Edit a number, string, symbol or character variable, which Julia rebinds, or a field, dictionary or cell that holds one.
   startEdit() {
     const d = this.desc;
     if (!d || !d.editable || d.kind !== 'text' || this.editing) return;
@@ -1492,7 +1492,7 @@ class Tab {
     }));
   }
 
-  // Set the field of a mutable struct, or the cell, at `path`, which `d` described when the edit started.
+  // Set the field of a mutable struct, the value of a dictionary, or the cell, at `path`, which `d` described when the edit started.
   setField(path, d, value, styling = {}) {
     this.redrawTree = true;   // before Julia sends an `update`, so that the tree is drawn again only once
     return request('set_field', { ...this.ref, path, tab: this.path, value, old: d.edittext, version: d.version, from: this.editId, ...styling });

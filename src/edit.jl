@@ -61,6 +61,28 @@ except for a `Ref` or `Atomic`: a changed field of a lock or an `IOBuffer` can b
 _hasfields(@nospecialize(x)) = ismutable(x) && !(x isa Union{AbstractDict,AbstractSet}) &&
     (x isa Union{Ref,Threads.Atomic} || !_isjulias(typeof(x))) && _viewkind(x) === :tree
 
+"Whether the values of the dictionary `d` can be replaced, as by `d[key] = value`."
+_hassetentry(d::AbstractDict) = hasmethod(setindex!, Tuple{typeof(d),valtype(d),keytype(d)})
+# The method of these is for whatever they are made of, such as the keyword arguments of a function.
+_hassetentry(d::Base.Pairs) = (a = values(d); a isa AbstractArray && _hassetindex(a))
+
+"The value of `key` in `d` as `Some(value)`, or `nothing` if it has none."
+entry_content(d::AbstractDict, @nospecialize(key)) = haskey(d, key) ? Some(d[key]) : nothing
+
+"""
+Whether the entry of `d`, whose values can be replaced, with this key and value holds one that can be typed. Not if the
+key isn't found, as after a change of the key itself: setting it would add another entry.
+"""
+function editable_entry(d::AbstractDict, @nospecialize(key), @nospecialize(v))
+    _viewkind(v) === :text && _typeable(v) && _showas(v) === v || return false
+    return try
+        found = entry_content(d, key)
+        found !== nothing && something(found) === v
+    catch
+        false
+    end
+end
+
 "Whether the cell at `row` and `col` of `x`, which can be edited, holds a value that can be typed in a tab of its own."
 function editable_cell(@nospecialize(x), row::Integer, col::Integer)
     cell = cell_content(x, row, col)
@@ -311,7 +333,18 @@ struct FieldEdit
     new::Any
 end
 
-const Edit = Union{CellEdit,FieldEdit}
+"An edit of a value of a dictionary that can be undone. `path` leads to the entry."
+struct EntryEdit
+    name::String
+    tab::String
+    root::UInt
+    path::Any
+    object::UInt     # `objectid` of the dictionary, to notice that another took its place
+    old::Any
+    new::Any
+end
+
+const Edit = Union{CellEdit,FieldEdit,EntryEdit}
 
 "The value of a cell as `Some(value)`, or `nothing` if it is `#undef`."
 function cell_content(@nospecialize(x), row::Integer, col::Integer)
@@ -338,6 +371,14 @@ function undo_field!(@nospecialize(x), i::Int, e::FieldEdit)
     x === e.object.value || throw(EditError("can't undo: the struct was replaced after the edit"))
     isdefined(x, i) && isequal(getfield(x, i), e.new) || throw(EditError("can't undo: the field changed after the edit"))
     return _store_field!(x, i, e.old)
+end
+
+"Put back the value that `key` of the dictionary `d` had before the edit `e`, and return it. Refused as for a cell."
+function undo_entry!(d::AbstractDict, @nospecialize(key), e::EntryEdit)
+    objectid(d) == e.object || throw(EditError("can't undo: the dictionary was replaced after the edit"))
+    found = entry_content(d, key)
+    found !== nothing && isequal(something(found), e.new) || throw(EditError("can't undo: the entry changed after the edit"))
+    return _store_entry!(d, key, e.old)
 end
 
 "The array that stores a cell, and the cell's index in it."
@@ -427,7 +468,7 @@ type and styling of `old`.
 set_field!(@nospecialize(x), i::Int, text::AbstractString, @nospecialize(old = getfield(x, i))) =
     _store_field!(x, i, _parse_field(fieldtype(typeof(x), i), old, text))
 
-# `T` is the type of the field or of the elements of an array, or that a variable is declared to have, and `v` its value. One that can hold several types keeps the
+# `T` is the type of the field, of the elements of an array or the values of a dictionary, or that a variable is declared to have, and `v` its value. One that can hold several types keeps the
 # type of its value if the text fits that, as in `_edittype`.
 function _parse_field(T::Type, @nospecialize(v), text::AbstractString)
     u = _columnunit(typeof(v))
@@ -462,3 +503,65 @@ function _store_field!(@nospecialize(x), i::Int, @nospecialize(v))
     end
     return getfield(x, i)
 end
+
+function _store_entry!(d::AbstractDict, @nospecialize(key), @nospecialize(v))
+    try
+        d[key] = v
+    catch err
+        throw(EditError("can't change it: " * sprint(showerror, err)))
+    end
+    # As it was stored. It can be gone, as from a dictionary that drops entries by itself.
+    return something(entry_content(d, key), Some(v))
+end
+
+# ---------------------------------------------------------------------------
+# What a tab of a single value, or an entry of a tree, is of. The server finds it, and checks that it can be edited.
+
+"Field `i` of the mutable struct `x`."
+struct FieldPlace
+    x::Any
+    i::Int
+end
+
+"A cell of `x`, with the row and column as in `set_cell!`. `path` leads to `x`."
+struct CellPlace
+    x::Any
+    row::Int
+    col::Int
+    path::Any
+end
+
+"The value of `key` in the dictionary `d`."
+struct EntryPlace
+    d::AbstractDict
+    key::Any
+end
+
+const Place = Union{FieldPlace,CellPlace,EntryPlace}
+
+placename(::FieldPlace) = "field"
+placename(::CellPlace) = "cell"
+placename(::EntryPlace) = "entry"
+
+"The value that is there now."
+place_value(p::FieldPlace) = getfield(p.x, p.i)
+place_value(p::CellPlace) = something(cell_content(p.x, p.row, p.col))
+place_value(p::EntryPlace) = something(entry_content(p.d, p.key))
+
+"The texts to pick from for what holds `v`, or `nothing` if its value is typed."
+place_choices(p::FieldPlace, @nospecialize(v)) = _valuechoices(fieldtype(typeof(p.x), p.i), v)
+place_choices(p::EntryPlace, @nospecialize(v)) = _valuechoices(valtype(p.d), v)
+function place_choices(p::CellPlace, @nospecialize(v))
+    a, _ = _cell_location(p.x, p.row, p.col)
+    return @something(_choicetexts(_choices(a), eltype(a)), Some(_valuechoices(eltype(a), v)))
+end
+
+"Store the value that `text` stands for, and return it. A string gets the type and styling of `old`."
+set_place!(p::FieldPlace, text::AbstractString, @nospecialize(old)) = set_field!(p.x, p.i, text, old)
+set_place!(p::CellPlace, text::AbstractString, @nospecialize(old)) = set_opened_cell!(p.x, p.row, p.col, text, old)
+set_place!(p::EntryPlace, text::AbstractString, @nospecialize(old)) = _store_entry!(p.d, p.key, _parse_field(valtype(p.d), old, text))
+
+"The edit to undo, for the place that `path` leads to."
+place_edit(p::FieldPlace, name, tab, root, path, @nospecialize(old), @nospecialize(new)) = FieldEdit(name, tab, root, path, WeakRef(p.x), old, new)
+place_edit(p::CellPlace, name, tab, root, path, @nospecialize(old), @nospecialize(new)) = CellEdit(name, tab, root, p.path, p.row, p.col, Some(old), new)
+place_edit(p::EntryPlace, name, tab, root, path, @nospecialize(old), @nospecialize(new)) = EntryEdit(name, tab, root, path, objectid(p.d), old, new)

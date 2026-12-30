@@ -558,9 +558,12 @@ function _element(s::AbstractSet, id::AbstractString)
     throw(EntryGone())
 end
 
-function _entry(d::AbstractDict, id::AbstractString)
+_entry(d::AbstractDict, id::AbstractString) = last(_find_entry(d, id))
+
+"The key with that `_keyid` and its value."
+function _find_entry(d::AbstractDict, id::AbstractString)
     for (k, v) in d
-        _keyid(d, k) == id && return v
+        _keyid(d, k) == id && return k, v
     end
     throw(EntryGone())
 end
@@ -575,7 +578,7 @@ function children(@nospecialize(x), from::Integer = 0)
     total = x isa Union{AbstractDict,AbstractSet} ? length(x) : nfields(x)
     entry = clamp(from, 0, max(total - 1, 0))
     start = entry - entry % MAX_TREE_CHILDREN
-    page(itr) = Iterators.take(Iterators.drop(itr, start), MAX_TREE_CHILDREN)
+    page(itr) = _treepage(itr, start)
     out = if x isa AbstractDict
         Dict{String,Any}[_child(_truncate(cellvalue_string(k), MAX_PREVIEW_CHARS), v, Dict("k" => _keyid(x, k))) for (k, v) in page(x)]
     elseif x isa AbstractSet
@@ -585,6 +588,8 @@ function children(@nospecialize(x), from::Integer = 0)
     end
     return Dict{String,Any}("children" => out, "total" => total, "from" => start, "pagesize" => MAX_TREE_CHILDREN)
 end
+
+_treepage(itr, start::Integer) = Iterators.take(Iterators.drop(itr, start), MAX_TREE_CHILDREN)
 
 "Field `i` of a struct, or element `i` of a tuple, named tuple or pair."
 function _fieldchild(@nospecialize(x), i::Int)

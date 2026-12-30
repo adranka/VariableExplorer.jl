@@ -3,7 +3,7 @@
 module DictionariesExt
 
 import VariableExplorer
-using Dictionaries: AbstractDictionary, AbstractIndices
+using Dictionaries: AbstractDictionary, AbstractIndices, issettable
 
 struct Entries{K,V,D<:AbstractDictionary{K,V}} <: AbstractDict{K,V}
     parent::D
@@ -26,6 +26,11 @@ Base.iterate(x::Entries, state...) = iterate(Iterators.map(k -> _pair(x.parent, 
 Base.haskey(x::Entries, k) = haskey(x.parent, k)
 Base.getindex(x::Entries, k) = x.parent[k]
 Base.get(x::Entries, k, default) = get(x.parent, k, default)
+
+# Only the value of a key that is there already can be set.
+Base.setindex!(x::Entries, v, k) = (x.parent[k] = v; x)
+VariableExplorer._hassetentry(x::Entries) = issettable(x.parent)
+VariableExplorer.entry_content(x::Entries, k) = haskey(x, k) && isassigned(x.parent, k) ? Some(x.parent[k]) : nothing
 
 # As the package itself prints them.
 Base.show(io::IO, x::Wrapped) = show(io, x.parent)

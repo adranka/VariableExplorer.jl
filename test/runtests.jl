@@ -3348,6 +3348,100 @@ end
     @test isempty(marked("s")) && occursin("read-only", set("s", [at(S, :rate)], "1"; old = "0.1")["error"])
 end
 
+@testset "editing values of dictionaries" begin
+    D = Dictionaries
+    m = Module(:DictValues)
+    Core.eval(m, quote
+        d = Dict("a" => 1, "b" => 2)
+        any = Dict{Any,Any}(:x => "5", 2 => [1, 2], nothing => nothing, 1.5 => $(styled"{red:hi}"))
+        id = IdDict([1] => 1.0)
+        sorted = $(DataStructures.SortedDict("b" => 1, "a" => 2))
+        ordered = $(DataStructures.OrderedDict("b" => 1, "a" => 2))
+        fixed = Base.ImmutableDict("a" => 1)
+        kwargs = pairs((a = 1,))
+        indexed = pairs([1, 2])
+        inset = Set([Dict("a" => 1)])
+        nested = (Dict("in" => Dict("deep" => 1)),)
+        big = Dict(i => i for i in 1:2500)
+        moved = Dict([1] => 1)
+        dict = $(D.Dictionary(["b", "a"], [1, 2]))
+        unset = $(similar(D.Dictionary(["b", "a"], [1, 2]), String))
+        mapped = $(map(x -> x + 1, D.Dictionary(["b"], [1])))
+        lazy = $(D.MappedDictionary{String,Int,typeof(-),Tuple{D.Dictionary{String,Int}}}(-, (D.Dictionary(["b"], [1]),)))
+        filtered = $(D.filterview(>(1), D.Dictionary(["b", "a"], [1, 2])))
+    end)
+    srv, ask, _ = asker(m)
+    entries(name, path = []; from = 0) = ask("children", name, "path" => path, "from" => from)["children"]
+    marked(name, path = []; more...) = [c["label"] for c in entries(name, path; more...) if get(c, "editable", false)]
+    at(name, label, path = []) = Any[path; only(c["step"] for c in entries(name, path) if c["label"] == label)]
+    function set(name, path, text; old = ask("describe", name, "path" => path)["edittext"], tab = path[1:end-1], more...)
+        return ask("set_field", name, "path" => path, "value" => text, "old" => old, "tab" => tab, "version" => VE.version_of(srv.tracker, name), (string(k) => v for (k, v) in more)...)
+    end
+    undo(name, path = []) = ask("undo", name, "path" => path)
+
+    # In place, and the value keeps its type.
+    same = m.d
+    @test Set(marked("d")) == Set(["\"a\"", "\"b\""]) && any(c -> get(c, "editable", false), ask("describe", "d")["children"])
+    r = set("d", at("d", "\"a\""), "7")
+    @test r["undo"] == 1 && r["value"] == 7 && m.d === same && m.d == Dict("a" => 7, "b" => 2)
+    @test_throws "isn't a valid" set("d", at("d", "\"a\""), "x")
+    @test_throws "can't be converted" set("d", at("d", "\"a\""), "2.5")
+    r = undo("d")
+    @test r["field"] == "\"a\"" && r["value"] == 1 && r["undo"] == 0 && m.d == Dict("a" => 1, "b" => 2)
+    # From the tab of the value itself.
+    path = at("d", "\"b\"")
+    @test ask("describe", "d", "path" => path)["editable"]
+    @test set("d", path, "3"; tab = path)["undo"] == 1 && ask("describe", "d", "path" => path)["undo"] == 1
+    undo("d", path)
+    @test m.d["b"] == 2
+
+    @test Set(marked("any")) == Set([":x", "nothing", "1.5"])
+    set("any", at("any", ":x"), "6")
+    set("any", at("any", "nothing"), "1")
+    @test m.any[:x] === "6" && m.any[nothing] === 1
+    set("any", at("any", "1.5"), "hi!"; styling = [Dict("text" => "hi", "from" => 0, "to" => 2, "set" => Dict("weight" => "bold"))])
+    @test String(m.any[1.5]) == "hi!" && VE.face_info(m.any[1.5], 0, 3)["weight"] == "bold"
+    for (name, label) in (("id", "[1]"), ("sorted", "\"b\""), ("ordered", "\"b\""), ("indexed", "1"), ("dict", "\"b\""))
+        before = [c["label"] for c in entries(name)]
+        set(name, at(name, label), "9")
+        @test [c["label"] for c in entries(name)] == before && 9 in values(getglobal(m, Symbol(name)))
+        undo(name)
+        @test !(9 in values(getglobal(m, Symbol(name))))
+    end
+    deep = at("nested", "\"in\"", [Dict("i" => 1)])
+    set("nested", at("nested", "\"deep\"", deep), "5")
+    @test m.nested[1]["in"]["deep"] == 5
+    @test length(marked("big"; from = 2400)) == 500
+
+    # What can't be set, or would be lost.
+    for name in ("fixed", "kwargs", "unset", "lazy", "filtered")
+        @test isempty(marked(name))
+    end
+    @test_throws "can't be edited" set("fixed", at("fixed", "\"a\""), "2"; old = "1")
+    @test marked("mapped") == ["\"b\""]           # a copy with its own values
+    @test isempty(marked("inset", [only(entries("inset"))["step"]]))
+    # A changed key isn't found any more, and setting it would add an entry.
+    push!(only(keys(m.moved)), 2)
+    @test isempty(marked("moved"))
+
+    # Refused if something else changed meanwhile.
+    path = at("d", "\"a\"")
+    m.d["a"] = 5
+    @test_throws "entry changed since" set("d", path, "6"; old = "1")
+    set("d", path, "6")
+    m.d["a"] = 8
+    @test_throws "entry changed" undo("d")
+    set("d", path, "6")
+    delete!(m.d, "a")
+    @test_throws "entry is gone" undo("d")
+    @test !haskey(m.d, "a")
+    set("nested", at("nested", "\"deep\"", deep), "6")
+    m.nested[1]["in"] = Dict("deep" => 6)
+    @test_throws "dictionary was replaced" undo("nested", deep)
+    srv.readonly = true
+    @test isempty(marked("d"))
+end
+
 @testset "editing a cell in its own tab" begin
     A = Base.AnnotatedString
     m = Module(:OpenedCells)

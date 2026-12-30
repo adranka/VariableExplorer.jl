@@ -461,20 +461,37 @@ _editable_fields(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.reado
     !any(s -> haskey(s, "section") || haskey(s, "e") || haskey(s, "read"), path) && !_incopy(srv, name, path) && !_isheld(srv, name, Any[path; Dict("f" => 1)]) &&
     _resolve(srv, something(lookup(srv.tracker, name)), path) === x
 
-"The struct and the number of the field that `path` leads to, or `nothing` if it isn't one that can be edited."
-function _edited_field(srv::ExplorerServer, name, path)
-    !isempty(path) && haskey(last(path), "f") || return nothing
-    x = _resolve(srv, something(lookup(srv.tracker, name)), path[1:end-1])
-    i = Int(last(path)["f"])::Int
-    return _editable_fields(srv, name, path[1:end-1], x) && editable_field(x, i) ? (x, i) : nothing
+"""
+Whether the values of the dictionary `x`, found at `path`, can be edited, apart from what `editable_entry` says of each. Not if it is in a
+set or made anew, as for a struct.
+"""
+_editable_entries(srv::ExplorerServer, name, path, @nospecialize(x)) = !srv.readonly && !srv.tracker.isprompt() && x isa AbstractDict &&
+    _viewkind(x) === :tree && _hassetentry(x) && !any(s -> haskey(s, "section") || haskey(s, "e") || haskey(s, "read"), path) &&
+    !_incopy(srv, name, path) && !_isheld(srv, name, path) && _resolve(srv, something(lookup(srv.tracker, name)), path) === x
+
+"The field, cell or entry that `path` leads to, or `nothing` if it isn't one that can be edited."
+function _edited_place(srv::ExplorerServer, name, path)
+    isempty(path) && return nothing
+    haskey(last(path), "f") && return _edited_field(srv, name, path)
+    haskey(last(path), "k") && return _edited_entry(srv, name, path)
+    return _edited_cell(srv, name, path)
 end
 
-"""
-The cell that `path` leads to, or `nothing` if it isn't one that can be edited: the path of the grid it is in, which for an array with
-more than two dimensions is a slice, that grid, and the row and column as in `set_cell!`.
-"""
+function _edited_entry(srv::ExplorerServer, name, path)
+    x = _resolve(srv, something(lookup(srv.tracker, name)), path[1:end-1])
+    _editable_entries(srv, name, path[1:end-1], x) || return nothing
+    key, v = _find_entry(x, last(path)["k"])
+    return editable_entry(x, key, v) ? EntryPlace(x, key) : nothing
+end
+
+function _edited_field(srv::ExplorerServer, name, path)
+    x = _resolve(srv, something(lookup(srv.tracker, name)), path[1:end-1])
+    i = Int(last(path)["f"])::Int
+    return _editable_fields(srv, name, path[1:end-1], x) && editable_field(x, i) ? FieldPlace(x, i) : nothing
+end
+
+# A cell of an array with more than two dimensions is taken as one of a slice.
 function _edited_cell(srv::ExplorerServer, name, path)
-    isempty(path) && return nothing
     step, grid = last(path), path[1:end-1]
     at = Int.(@something(get(step, "a", nothing), get(step, "t", nothing), Int[]))
     isempty(at) && return nothing
@@ -482,12 +499,18 @@ function _edited_cell(srv::ExplorerServer, name, path)
     row, col = at[1], length(at) == 1 ? 0 : at[2] - 1
     x = _resolve(srv, something(lookup(srv.tracker, name)), grid)
     _viewkind(x) in (:grid, :table) && _editable(srv, name, grid, x) && editable_cell(x, row, col) || return nothing
-    return (; path = grid, x, row, col)
+    return CellPlace(x, row, col, grid)
 end
 
-"Say in `d`, which has a page of the entries of `x`, which of them are fields that can be edited."
-function _mark_fields!(d, srv::ExplorerServer, name, path, @nospecialize(x))
-    haskey(d, "children") && _editable_fields(srv, name, path, x) || return d
+"Say in `d`, which has a page of the entries of `x`, which of them can be edited."
+function _mark_editable!(d, srv::ExplorerServer, name, path, @nospecialize(x))
+    haskey(d, "children") || return d
+    if _editable_entries(srv, name, path, x)
+        for (child, (k, v)) in zip(d["children"], _treepage(x, d["from"]))
+            editable_entry(x, k, v) && (child["editable"] = true)
+        end
+    end
+    _editable_fields(srv, name, path, x) || return d
     for child in d["children"]
         step = child["step"]
         step !== nothing && haskey(step, "f") && editable_field(x, step["f"]) && (child["editable"] = true)
@@ -791,6 +814,17 @@ function _undo!(srv::ExplorerServer, name::String, tab::String, from = nothing)
         reply = _after_edit(srv, name, cellvalue(v), from)
         return merge!(reply, Dict{String,Any}("path" => e.path, "field" => string(fieldname(typeof(x), i)), "undo" => _undo_count(srv, name, tab)))
     end
+    if e isa EntryEdit
+        d = _resolve(srv, root, e.path[1:end-1])
+        key, _ = try
+            _find_entry(d, last(e.path)["k"])
+        catch
+            throw(EditError("can't undo: the entry is gone"))
+        end
+        v = undo_entry!(d, key, e)
+        reply = _after_edit(srv, name, cellvalue(v), from)
+        return merge!(reply, Dict{String,Any}("path" => e.path, "field" => _truncate(cellvalue_string(key), MAX_PREVIEW_CHARS), "undo" => _undo_count(srv, name, tab)))
+    end
     x = _resolve(srv, root, e.path)
     v = undo_cell!(x, e)
     reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, e.row, e.col)), v), from)
@@ -835,22 +869,15 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         d["declared"] = isempty(path) ? declaration(srv.tracker.mod, Symbol(name)) : ""
         d["undo"] = _undo_count(srv, name, JSON.json(path))
         # Not if it is shown in another way than it should be.
-        field = _edited_field(srv, name, path)
-        cell = _edited_cell(srv, name, path)
-        d["editable"] = d["kind"] == string(_viewkind(x)) && (_editable(srv, name, path, x) || field !== nothing || cell !== nothing)
-        _mark_fields!(d, srv, name, path, x)
+        place = _edited_place(srv, name, path)
+        d["editable"] = d["kind"] == string(_viewkind(x)) && (_editable(srv, name, path, x) || place !== nothing)
+        _mark_editable!(d, srv, name, path, x)
         if d["editable"] && d["kind"] == "text"
             d["edittext"] = edit_text(x)
             d["example"] = x isa SCALAR_TYPES ? "Type a value, such as 2.5, :name or missing." : "Type a value, such as $(edit_text(x))."
             d["editkind"] = x isa AbstractString ? "string" : "line"
             x isa StyledText && (d["facenames"] = _facenames())
-            if cell !== nothing
-                a, _ = _cell_location(cell.x, cell.row, cell.col)
-                texts = _choicetexts(_choices(a), eltype(a))
-                texts === nothing && (texts = _valuechoices(eltype(a), x))
-            else
-                texts = _valuechoices(field === nothing ? declaredtype(srv.tracker.mod, Symbol(name)) : fieldtype(typeof(field[1]), field[2]), x)
-            end
+            texts = place === nothing ? _valuechoices(declaredtype(srv.tracker.mod, Symbol(name)), x) : place_choices(place, x)
             texts === nothing || (d["choices"] = texts)
         end
         return d
@@ -912,7 +939,7 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         return Dict{String,Any}("filename" => export_filename(title, x), "dir" => pwd())
     elseif type == "children"
         name, path, x = _target(srv, msg)
-        return _mark_fields!(children(x, Int(get(msg, "from", 0))), srv, name, path, x)
+        return _mark_editable!(children(x, Int(get(msg, "from", 0))), srv, name, path, x)
     elseif type == "docs"
         name, path, _ = _target(srv, msg)
         return documentation(srv, name, path)
@@ -940,27 +967,19 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         reply["undo"] = _undo_count(srv, name, tab)
         return reply
     elseif type == "set_field"
-        # name, the path of a field of a mutable struct, or of a cell that is open in its own tab, the typed value, the version and the text (`old`)
+        # name, the path of a field of a mutable struct, a value of a dictionary, or a cell that is open in its own tab, the typed value, the version and the text (`old`)
         # that the editor started with, the path of the tab, and the changes of a text's styling (see faces.jl).
         name, path, _ = _target(srv, msg)
         _check_edit(srv, name, msg)
-        # A field is a tuple, and a cell a named one.
-        found = @something(_edited_field(srv, name, path), _edited_cell(srv, name, path), throw(EditError("this part of `$name` can't be edited")))
-        old = found isa Tuple ? getfield(found[1], found[2]::Int) : something(cell_content(found.x, found.row, found.col))
+        place = @something(_edited_place(srv, name, path), throw(EditError("this part of `$name` can't be edited")))
+        old = place_value(place)
         edit_text(old) == get(msg, "old", nothing) ||
-            throw(EditError("this $(found isa Tuple ? "field" : "cell") changed since this tab loaded it. The tab now shows its new value."))
+            throw(EditError("this $(placename(place)) changed since this tab loaded it. The tab now shows its new value."))
         root = objectid(something(lookup(srv.tracker, name)))
         _check_idle(srv)
-        text, like = string(msg["value"]), restyle(old, _steps(msg))
+        v = set_place!(place, string(msg["value"]), restyle(old, _steps(msg)))
         tab = JSON.json(get(msg, "tab", path))
-        if found isa Tuple
-            x, i = found[1], found[2]::Int
-            v = set_field!(x, i, text, like)
-            _record_edit(srv, FieldEdit(name, tab, root, path, WeakRef(x), old, v))
-        else
-            v = set_opened_cell!(found.x, found.row, found.col, text, like)
-            _record_edit(srv, CellEdit(name, tab, root, found.path, found.row, found.col, Some(old), v))
-        end
+        _record_edit(srv, place_edit(place, name, tab, root, path, old, v))
         reply = _after_edit(srv, name, cellvalue(v), get(msg, "from", nothing))
         reply["undo"] = _undo_count(srv, name, tab)
         return reply
@@ -975,7 +994,7 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         reply["face"] = face_info(s, Int(msg["from"]), Int(msg["to"]))
         return reply
     elseif type == "undo"
-        # name and the path of the tab whose last edit of a cell or field to undo.
+        # name and the path of the tab whose last edit of a cell, field or entry to undo.
         return _undo!(srv, string(msg["name"]), JSON.json(something(get(msg, "path", nothing), Any[])), get(msg, "from", nothing))
     elseif type == "set_value"
         # Rebinds a top-level scalar variable: name, the typed value, the version, and the changes of a text's styling.
