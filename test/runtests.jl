@@ -3278,6 +3278,19 @@ end
     end
 end
 
+@testset "a function for each type of message" begin
+    @test issubset(VE.EDITS, keys(VE.HANDLERS)) && issubset(VE.VALUELESS, keys(VE.HANDLERS))
+    # Every request that the page makes has one.
+    page = read(joinpath(pkgdir(VE), "assets", "app.js"), String)
+    requests = Set(m[1] for m in eachmatch(r"\brequest\('(\w+)'", page))
+    @test "describe" in requests && issubset(requests, keys(VE.HANDLERS))
+    m = Module(:Handlers)
+    Core.eval(m, :(v = [1, 2]))
+    srv, ask, _ = asker(m)
+    @test VE.on_slice(srv, Dict("name" => "v", "r0" => 0, "r1" => 1, "c0" => 0, "c1" => 1))["rows"] == [[1]]
+    @test_throws "unknown message type `nonsense`" ask("nonsense", "v")
+end
+
 @testset "cached tables are kept" begin
     # Otherwise a table that replaces one that is gone could get its `objectid`, and show its columns or order.
     m = Module(:KeptTables)

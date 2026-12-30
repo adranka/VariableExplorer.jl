@@ -829,180 +829,249 @@ function _undo!(srv::ExplorerServer, name::String, tab::String, from = nothing)
     return reply
 end
 
-function dispatch(srv::ExplorerServer, type::String, msg)
-    if type == "list"
-        return snapshot(srv.tracker)
-    elseif type == "log"
-        # An error in the page, or one that it showed.
-        @debug "In the window" exception = _truncate(string(get(msg, "text", "")), 5000)
-        return nothing
-    elseif type == "refresh"
-        # The `update` that follows says when it is done.
-        busy = !srv.tracker.isidle()
-        _request_rescan(srv)
-        return Dict{String,Any}("busy" => busy)
-    end
-    return with_values(() -> _dispatch(srv, type, msg), srv)
+# ---------------------------------------------------------------------------
+# Requests of the window, a function for each type of message
+#
+# Each gets the message, and returns the data of the reply.
+
+"All variables, for the list."
+on_list(srv::ExplorerServer, msg) = snapshot(srv.tracker)
+
+"Log an error in the page, or one that it showed."
+function on_log(::ExplorerServer, msg)
+    @debug "In the window" exception = _truncate(string(get(msg, "text", "")), 5000)
+    return nothing
 end
 
-function _dispatch(srv::ExplorerServer, type::String, msg)
-    if type == "describe"
-        ((name, path, x), d), failures = _with_failures() do
-            local name, path, x      # not those outside, which are set from what this returns
-            target = name, path, x = _target(srv, msg)
-            described = describe(x; tablecache = v -> _columns(srv, name, path, v), from = Int(get(msg, "from", 0)))
-            # To say so if it fails, which the list doesn't.
-            max(slowlevel(x), slowlevel(something(lookup(srv.tracker, name), x))) == 0 && _attempt(_preview, x, "")
-            target, described
-        end
-        _note_failures!(d, failures, x)
-        _add_sections!(d, srv, name, path, x)
-        # Those show what is in it already, but not its properties.
-        haskey(d, "sections") && d["sections"] != ["Properties"] && delete!(d, "iterator")
-        note = isempty(path) || !haskey(last(path), "read") ? "" : _readnote(srv, x)
-        isempty(note) || _add_note!(d, note)
-        d["version"] = version_of(srv.tracker, name)
-        d["declared"] = isempty(path) ? declaration(srv.tracker.mod, Symbol(name)) : ""
-        d["undo"] = _undo_count(srv, name, JSON.json(path))
-        # Not if it is shown in another way than it should be.
-        place = _edited_place(srv, name, path)
-        d["editable"] = d["kind"] == string(_viewkind(x)) && (_editable(srv, name, path, x) || place !== nothing)
-        _mark_editable!(d, srv, name, path, x)
-        if d["editable"] && d["kind"] == "text"
-            d["edittext"] = edit_text(x)
-            d["example"] = x isa SCALAR_TYPES ? "Type a value, such as 2.5, :name or missing." : "Type a value, such as $(edit_text(x))."
-            d["editkind"] = x isa AbstractString ? "string" : "line"
-            x isa StyledText && (d["facenames"] = _facenames())
-            texts = place === nothing ? _valuechoices(declaredtype(srv.tracker.mod, Symbol(name)), x) : place_choices(place, x)
-            texts === nothing || (d["choices"] = texts)
-        end
-        return d
-    elseif type == "slice"
-        name, path, x = _target(srv, msg)
-        r0, r1 = Int(msg["r0"]), Int(msg["r1"])
-        c0, c1 = Int(msg["c0"]), Int(msg["c1"])
-        kind = _viewkind(x)
-        reply = Dict{String,Any}("version" => version_of(srv.tracker, name))
-        if kind === :grid
-            reply["rows"] = grid_slice(x, r0, r1, c0, c1)
-            merge!(reply, _extra(slice_labels, x, r0, r1, c0, c1))
-            step = isempty(path) ? nothing : last(path)
-            if step !== nothing && haskey(step, "s")
-                # The keys of the slice itself, which the slice no longer has.
-                whole = _resolve(srv, something(lookup(srv.tracker, name)), path[1:end-1])
-                reply["at"] = position_labels(whole, step["s"])
-            end
-        elseif kind === :table
-            cols = _columns(srv, name, path, x)
-            rows = _view_rows(srv, name, path, x, cols, msg)
-            reply["rows"] = table_slice(cols, r0, r1, c0, c1; rows)
-            if rows !== nothing
-                # The row numbers of the original table, and how many rows pass the filters.
-                reply["index"] = rows[clamp(r0 + 1, 1, length(rows) + 1):clamp(r1, 0, length(rows))]
-                reply["total"] = length(rows)
-            end
-            x isa PivotTable && (reply["ids"] = pivot_row_ids(x, r0, r1; rows))
-        else
-            throw(ArgumentError("`$name` is not shown as a grid"))
-        end
-        return reply
-    elseif type == "summary"
-        # Statistics and plots of column `col` (from 0), of the rows that pass the filters.
-        name, path, x = _target(srv, msg)
-        col = Int(msg["col"])
-        if _viewkind(x) === :table
-            cols = _columns(srv, name, path, x)
-            names = Tables.columnnames(cols)
-            0 <= col < length(names) || throw(ArgumentError("no column $col"))
-            rows = _view_rows(srv, name, path, x, cols, msg)
-            d = column_summary(Tables.getcolumn(cols, collect(names)[col+1]), rows)
-            x isa StoredTable && (d["pattern"] = stored_pattern(x.array))
-            return d
-        elseif _viewkind(x) === :grid && ndims(x) <= 2
-            d = column_summary(ndims(x) == 2 ? view(x, :, _at(axes(x, 2), col + 1)) : vec(x))
-            d["pattern"] = matrix_pattern(x)
-            return d
-        end
-        throw(ArgumentError("`$name` is not shown as a grid"))
-    elseif type == "pivot_items"
-        # The items of a `field` of a table, whose text contains `search`, to filter a pivot by.
-        name, path, x = _target(srv, msg)
-        _viewkind(x) === :table || throw(ArgumentError("`$name` is not shown as a table"))
-        return pivot_items(_columns(srv, name, path, x), msg["field"], string(get(msg, "search", "")))
-    elseif type == "export_info"
-        name, path, x = _target(srv, msg)
-        title = string(something(get(msg, "title", nothing), name))
-        return Dict{String,Any}("filename" => export_filename(title, x), "dir" => pwd())
-    elseif type == "children"
-        name, path, x = _target(srv, msg)
-        return _mark_editable!(children(x, Int(get(msg, "from", 0))), srv, name, path, x)
-    elseif type == "docs"
-        name, path, _ = _target(srv, msg)
-        return documentation(srv, name, path)
-    elseif type == "read_rows"
-        # It may use up the rows or elements, which the program may still need.
-        _check_prompt(srv)
-        name, path, x = _target(srv, msg)
-        read_rows!(srv, name, x)
-        return nothing
-    elseif type == "set_cell"
-        # name, path, row (counted from 1 in the original order), col (from 0), the typed
-        # value, the version and cell value (`old`) the window saw, and the path of the tab.
-        name, path, x = _target(srv, msg)
-        _check_edit(srv, name, msg)
-        _editable(srv, name, path, x) || throw(EditError("`$name` can't be edited here"))
-        row, col = Int(msg["row"]), Int(msg["col"])
-        check_shown(x, row, col, get(msg, "old", nothing))
-        root = objectid(something(lookup(srv.tracker, name)))
-        old = cell_content(x, row, col)
-        _check_idle(srv)
-        v = set_cell!(x, row, col, string(msg["value"]))
-        tab = JSON.json(get(msg, "tab", path))
-        _record_edit(srv, CellEdit(name, tab, root, path, row, col, old, v))
-        reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, row, col)), v), get(msg, "from", nothing))
-        reply["undo"] = _undo_count(srv, name, tab)
-        return reply
-    elseif type == "set_field"
-        # name, the path of a field of a mutable struct, a value of a dictionary, or a cell that is open in its own tab, the typed value, the version and the text (`old`)
-        # that the editor started with, the path of the tab, and the changes of a text's styling (see faces.jl).
-        name, path, _ = _target(srv, msg)
-        _check_edit(srv, name, msg)
-        place = @something(_edited_place(srv, name, path), throw(EditError("this part of `$name` can't be edited")))
-        old = place_value(place)
-        edit_text(old) == get(msg, "old", nothing) ||
-            throw(EditError("this $(placename(place)) changed since this tab loaded it. The tab now shows its new value."))
-        root = objectid(something(lookup(srv.tracker, name)))
-        _check_idle(srv)
-        v = set_place!(place, string(msg["value"]), restyle(old, _steps(msg)))
-        tab = JSON.json(get(msg, "tab", path))
-        _record_edit(srv, place_edit(place, name, tab, root, path, old, v))
-        reply = _after_edit(srv, name, cellvalue(v), get(msg, "from", nothing))
-        reply["undo"] = _undo_count(srv, name, tab)
-        return reply
-    elseif type == "restyle"
-        # What a text would look like with the typed value and the changes of its styling so far, without
-        # changing it, and the face of the part from `from` up to `to`.
-        name, _, x = _target(srv, msg)
-        _check_edit(srv, name, msg)
-        s = _liketext(restyle(x, _steps(msg)), string(msg["value"]))
-        s isa StyledText || throw(EditError("`$name` isn't a styled string"))
-        reply = style_info(s)
-        reply["face"] = face_info(s, Int(msg["from"]), Int(msg["to"]))
-        return reply
-    elseif type == "undo"
-        # name and the path of the tab whose last edit of a cell, field or entry to undo.
-        return _undo!(srv, string(msg["name"]), JSON.json(something(get(msg, "path", nothing), Any[])), get(msg, "from", nothing))
-    elseif type == "set_value"
-        # Rebinds a top-level scalar variable: name, the typed value, the version, and the changes of a text's styling.
-        name, path, x = _target(srv, msg)
-        _check_edit(srv, name, msg)
-        _editable(srv, name, path, x) && isempty(path) && _viewkind(x) === :text ||
-            throw(EditError("`$name` can't be edited here"))
-        _check_idle(srv)
-        v = set_variable!(srv.tracker.mod, name, restyle(x, _steps(msg)), string(msg["value"]))
-        return _after_edit(srv, name, cellvalue(v), get(msg, "from", nothing))
+"Read all values again. The `update` that follows says when it is done."
+function on_refresh(srv::ExplorerServer, msg)
+    busy = !srv.tracker.isidle()
+    _request_rescan(srv)
+    return Dict{String,Any}("busy" => busy)
+end
+
+"What a tab needs to start showing a value."
+function on_describe(srv::ExplorerServer, msg)
+    ((name, path, x), d), failures = _with_failures() do
+        local name, path, x      # not those outside, which are set from what this returns
+        target = name, path, x = _target(srv, msg)
+        described = describe(x; tablecache = v -> _columns(srv, name, path, v), from = Int(get(msg, "from", 0)))
+        # To say so if it fails, which the list doesn't.
+        max(slowlevel(x), slowlevel(something(lookup(srv.tracker, name), x))) == 0 && _attempt(_preview, x, "")
+        target, described
     end
-    throw(ArgumentError("unknown message type `$type`"))
+    _note_failures!(d, failures, x)
+    _add_sections!(d, srv, name, path, x)
+    # Those show what is in it already, but not its properties.
+    haskey(d, "sections") && d["sections"] != ["Properties"] && delete!(d, "iterator")
+    note = isempty(path) || !haskey(last(path), "read") ? "" : _readnote(srv, x)
+    isempty(note) || _add_note!(d, note)
+    d["version"] = version_of(srv.tracker, name)
+    d["declared"] = isempty(path) ? declaration(srv.tracker.mod, Symbol(name)) : ""
+    d["undo"] = _undo_count(srv, name, JSON.json(path))
+    # Not if it is shown in another way than it should be.
+    place = _edited_place(srv, name, path)
+    d["editable"] = d["kind"] == string(_viewkind(x)) && (_editable(srv, name, path, x) || place !== nothing)
+    _mark_editable!(d, srv, name, path, x)
+    if d["editable"] && d["kind"] == "text"
+        d["edittext"] = edit_text(x)
+        d["example"] = x isa SCALAR_TYPES ? "Type a value, such as 2.5, :name or missing." : "Type a value, such as $(edit_text(x))."
+        d["editkind"] = x isa AbstractString ? "string" : "line"
+        x isa StyledText && (d["facenames"] = _facenames())
+        texts = place === nothing ? _valuechoices(declaredtype(srv.tracker.mod, Symbol(name)), x) : place_choices(place, x)
+        texts === nothing || (d["choices"] = texts)
+    end
+    return d
+end
+
+"The rows from `r0` up to `r1` and columns from `c0` up to `c1` of a grid or table, sorted and filtered."
+function on_slice(srv::ExplorerServer, msg)
+    name, path, x = _target(srv, msg)
+    r0, r1 = Int(msg["r0"]), Int(msg["r1"])
+    c0, c1 = Int(msg["c0"]), Int(msg["c1"])
+    kind = _viewkind(x)
+    reply = Dict{String,Any}("version" => version_of(srv.tracker, name))
+    if kind === :grid
+        reply["rows"] = grid_slice(x, r0, r1, c0, c1)
+        merge!(reply, _extra(slice_labels, x, r0, r1, c0, c1))
+        step = isempty(path) ? nothing : last(path)
+        if step !== nothing && haskey(step, "s")
+            # The keys of the slice itself, which the slice no longer has.
+            whole = _resolve(srv, something(lookup(srv.tracker, name)), path[1:end-1])
+            reply["at"] = position_labels(whole, step["s"])
+        end
+    elseif kind === :table
+        cols = _columns(srv, name, path, x)
+        rows = _view_rows(srv, name, path, x, cols, msg)
+        reply["rows"] = table_slice(cols, r0, r1, c0, c1; rows)
+        if rows !== nothing
+            # The row numbers of the original table, and how many rows pass the filters.
+            reply["index"] = rows[clamp(r0 + 1, 1, length(rows) + 1):clamp(r1, 0, length(rows))]
+            reply["total"] = length(rows)
+        end
+        x isa PivotTable && (reply["ids"] = pivot_row_ids(x, r0, r1; rows))
+    else
+        throw(ArgumentError("`$name` is not shown as a grid"))
+    end
+    return reply
+end
+
+"Statistics and plots of column `col` (from 0), of the rows that pass the filters."
+function on_summary(srv::ExplorerServer, msg)
+    name, path, x = _target(srv, msg)
+    col = Int(msg["col"])
+    if _viewkind(x) === :table
+        cols = _columns(srv, name, path, x)
+        names = Tables.columnnames(cols)
+        0 <= col < length(names) || throw(ArgumentError("no column $col"))
+        rows = _view_rows(srv, name, path, x, cols, msg)
+        d = column_summary(Tables.getcolumn(cols, collect(names)[col+1]), rows)
+        x isa StoredTable && (d["pattern"] = stored_pattern(x.array))
+        return d
+    elseif _viewkind(x) === :grid && ndims(x) <= 2
+        d = column_summary(ndims(x) == 2 ? view(x, :, _at(axes(x, 2), col + 1)) : vec(x))
+        d["pattern"] = matrix_pattern(x)
+        return d
+    end
+    throw(ArgumentError("`$name` is not shown as a grid"))
+end
+
+"The items of a `field` of a table, whose text contains `search`, to filter a pivot by."
+function on_pivot_items(srv::ExplorerServer, msg)
+    name, path, x = _target(srv, msg)
+    _viewkind(x) === :table || throw(ArgumentError("`$name` is not shown as a table"))
+    return pivot_items(_columns(srv, name, path, x), msg["field"], string(get(msg, "search", "")))
+end
+
+"The file name to suggest for an export, and the folder."
+function on_export_info(srv::ExplorerServer, msg)
+    name, path, x = _target(srv, msg)
+    title = string(something(get(msg, "title", nothing), name))
+    return Dict{String,Any}("filename" => export_filename(title, x), "dir" => pwd())
+end
+
+"The page of entries of a tree that holds entry `from`."
+function on_children(srv::ExplorerServer, msg)
+    name, path, x = _target(srv, msg)
+    return _mark_editable!(children(x, Int(get(msg, "from", 0))), srv, name, path, x)
+end
+
+"The docstrings of a variable and its type."
+function on_docs(srv::ExplorerServer, msg)
+    name, path, _ = _target(srv, msg)
+    return documentation(srv, name, path)
+end
+
+"Read the rows of a table or the elements of an iterator, which may use them up (see `read_rows!`)."
+function on_read_rows(srv::ExplorerServer, msg)
+    # It may use up the rows or elements, which the program may still need.
+    _check_prompt(srv)
+    name, path, x = _target(srv, msg)
+    read_rows!(srv, name, x)
+    return nothing
+end
+
+"""
+Change a cell. `msg` has the name, path, row (counted from 1 in the original order), col (from 0), the typed value, the
+version and cell value (`old`) that the window saw, and the path of the tab.
+"""
+function on_set_cell(srv::ExplorerServer, msg)
+    name, path, x = _target(srv, msg)
+    _check_edit(srv, name, msg)
+    _editable(srv, name, path, x) || throw(EditError("`$name` can't be edited here"))
+    row, col = Int(msg["row"]), Int(msg["col"])
+    check_shown(x, row, col, get(msg, "old", nothing))
+    root = objectid(something(lookup(srv.tracker, name)))
+    old = cell_content(x, row, col)
+    _check_idle(srv)
+    v = set_cell!(x, row, col, string(msg["value"]))
+    tab = JSON.json(get(msg, "tab", path))
+    _record_edit(srv, CellEdit(name, tab, root, path, row, col, old, v))
+    reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, row, col)), v), get(msg, "from", nothing))
+    reply["undo"] = _undo_count(srv, name, tab)
+    return reply
+end
+
+"""
+Change a field of a mutable struct, a value of a dictionary, or a cell that is open in its own tab. `msg` has the name,
+its path, the typed value, the version and the text (`old`) that the editor started with, the path of the tab, and the
+changes of a text's styling (see faces.jl).
+"""
+function on_set_field(srv::ExplorerServer, msg)
+    name, path, _ = _target(srv, msg)
+    _check_edit(srv, name, msg)
+    place = @something(_edited_place(srv, name, path), throw(EditError("this part of `$name` can't be edited")))
+    old = place_value(place)
+    edit_text(old) == get(msg, "old", nothing) ||
+        throw(EditError("this $(placename(place)) changed since this tab loaded it. The tab now shows its new value."))
+    root = objectid(something(lookup(srv.tracker, name)))
+    _check_idle(srv)
+    v = set_place!(place, string(msg["value"]), restyle(old, _steps(msg)))
+    tab = JSON.json(get(msg, "tab", path))
+    _record_edit(srv, place_edit(place, name, tab, root, path, old, v))
+    reply = _after_edit(srv, name, cellvalue(v), get(msg, "from", nothing))
+    reply["undo"] = _undo_count(srv, name, tab)
+    return reply
+end
+
+"""
+What a text would look like with the typed value and the changes of its styling so far, without changing it, and the
+face of the part from `from` up to `to`.
+"""
+function on_restyle(srv::ExplorerServer, msg)
+    name, _, x = _target(srv, msg)
+    _check_edit(srv, name, msg)
+    s = _liketext(restyle(x, _steps(msg)), string(msg["value"]))
+    s isa StyledText || throw(EditError("`$name` isn't a styled string"))
+    reply = style_info(s)
+    reply["face"] = face_info(s, Int(msg["from"]), Int(msg["to"]))
+    return reply
+end
+
+"Undo the last edit of a cell, field or entry that was made in the tab with this name and path."
+function on_undo(srv::ExplorerServer, msg)
+    return _undo!(srv, string(msg["name"]), JSON.json(something(get(msg, "path", nothing), Any[])), get(msg, "from", nothing))
+end
+
+"""
+Rebind a top-level scalar variable. `msg` has the name, the typed value, the version, and the changes of a text's
+styling.
+"""
+function on_set_value(srv::ExplorerServer, msg)
+    name, path, x = _target(srv, msg)
+    _check_edit(srv, name, msg)
+    _editable(srv, name, path, x) && isempty(path) && _viewkind(x) === :text ||
+        throw(EditError("`$name` can't be edited here"))
+    _check_idle(srv)
+    v = set_variable!(srv.tracker.mod, name, restyle(x, _steps(msg)), string(msg["value"]))
+    return _after_edit(srv, name, cellvalue(v), get(msg, "from", nothing))
+end
+
+"The function that answers each type of message."
+const HANDLERS = Dict{String,Function}(
+    "list" => on_list,
+    "log" => on_log,
+    "refresh" => on_refresh,
+    "describe" => on_describe,
+    "slice" => on_slice,
+    "summary" => on_summary,
+    "pivot_items" => on_pivot_items,
+    "export_info" => on_export_info,
+    "children" => on_children,
+    "docs" => on_docs,
+    "read_rows" => on_read_rows,
+    "set_cell" => on_set_cell,
+    "set_field" => on_set_field,
+    "restyle" => on_restyle,
+    "undo" => on_undo,
+    "set_value" => on_set_value,
+)
+
+"The data to reply to a message of this `type`."
+function dispatch(srv::ExplorerServer, type::String, msg)
+    handler = get(HANDLERS, type, nothing)
+    handler === nothing && throw(ArgumentError("unknown message type `$type`"))
+    return type in VALUELESS ? handler(srv, msg) : with_values(() -> handler(srv, msg), srv)
 end
 
 # ---------------------------------------------------------------------------
