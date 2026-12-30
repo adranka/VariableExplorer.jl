@@ -145,6 +145,7 @@ function parse_value(::Type{T}, s::AbstractString) where {T}
     t == "missing" && Missing <: T && return missing
     t == "nothing" && Nothing <: T && return nothing
     S = _plaintype(T)
+    S === Union{} && throw(EditError("only `$(Missing <: T ? "missing" : "nothing")` can be stored here, not `$t`"))
     if S <: AbstractString
         return _convert(T, String(s), t)
     elseif S <: AbstractChar && length(s) == 1
@@ -164,6 +165,7 @@ function parse_value(::Type{T}, s::AbstractString) where {T}
     end
     v = _literal(t)
     if v === _NOT_LITERAL
+        _overflows(t) && throw(EditError("`$t` is too large for a number. To store it as text, type it in quotes."))
         # In a column that can hold any value, text that isn't a literal is a string.
         String <: T && return String(s)
         S <: AbstractArray && throw(EditError("a $(_typename(S)) can't be typed in a cell"))
@@ -202,6 +204,11 @@ function _literal(t::AbstractString)
     return _literal_value(ex)
 end
 
+const BIG_LITERALS = Dict{Symbol,DataType}(Symbol("@int128_str") => Int128, Symbol("@uint128_str") => UInt128, Symbol("@big_str") => BigInt)
+
+# Whether `t`, which isn't a literal, looks like a number with an exponent. Its type can't hold it then, as with `1e400`.
+_overflows(t::AbstractString) = occursin(r"^[+-]?(\d+(_\d+)*\.?(\d+(_\d+)*)?|\.\d+(_\d+)*)[eEf][+-]?\d+$", t)
+
 function _literal_value(ex)
     ex isa Union{Number,AbstractString,AbstractChar} && return ex
     ex isa QuoteNode && ex.value isa Symbol && return ex.value
@@ -219,6 +226,11 @@ function _literal_value(ex)
     if Meta.isexpr(ex, :call, 3) && ex.args[1] === :(//)
         a, b = _literal_value(ex.args[2]), _literal_value(ex.args[3])
         a isa Integer && b isa Integer && !iszero(b) && return a // b
+    end
+    # An integer that doesn't fit an `Int` is parsed as a call of one of these, with its digits.
+    if Meta.isexpr(ex, :macrocall, 3) && ex.args[1] isa GlobalRef && ex.args[1].mod === Core && ex.args[3] isa String
+        T = get(BIG_LITERALS, ex.args[1].name, nothing)
+        T === nothing || return something(tryparse(T, replace(ex.args[3], '_' => "")), _NOT_LITERAL)
     end
     return _NOT_LITERAL
 end

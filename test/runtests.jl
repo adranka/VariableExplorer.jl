@@ -1980,6 +1980,8 @@ SciMLBase.SymbolicIndexingInterface.all_variable_symbols(::NamesWithSum) = [:a, 
 end
 
 @testset "line plots" begin
+    svg = repr(MIME"image/svg+xml"(), VE.Plot([1, 2], [1, 2], :curve; xlabel = "a < b & c", marks = ["x<y" => 1.5]))
+    @test occursin("a &lt; b &amp; c", svg) && occursin("x&lt;y", svg) && !occursin("x<y", svg)
     svg(lines; kwargs...) = String(first(VE.draw(VE.LinePlot(lines; kwargs...))))
     # A gap where a value isn't finite, and names that would break the SVG.
     s = svg([("a<b", [1.0, 2, 3, 4, 5], [1.0, 2, NaN, -4, 5]), ("c", [1.0, 5], [0.0, 0])]; xlabel = "x & y")
@@ -3036,6 +3038,10 @@ end
 
     s = VE.column_summary(1:VE.MAX_SUMMARY_ROWS+1000)                          # sampled
     @test s["sampled"] == VE.MAX_SUMMARY_ROWS && s["min"] == 1 && s["max"] == s["rows"]
+    # The groups are of rows of the whole column, not of the sample.
+    long = VE.column_summary(range(1, 2; length = 2 * VE.MAX_SUMMARY_ROWS))
+    starts = first.(long["line"][1:2:end])
+    @test all(d -> abs(d - long["linegroup"]) <= 2, diff(starts))
     @test s["line"][end] == [s["rows"], s["rows"]]                             # real positions
 
     s = VE.column_summary(["b", "a", "b", missing, ""])
@@ -3276,6 +3282,25 @@ end
     finally
         VE.stop_server(srv)
     end
+end
+
+@testset "typing numbers that don't fit the usual types" begin
+    typed(text, a = Any[1]) = VE.set_cell!(a, 1, 0, text)
+    @test typed("99999999999999999999") === Int128(99999999999999999999) && typed("-99_999_999_999_999_999_999") === -Int128(99999999999999999999)
+    @test typed("0xffffffffffffffffffff") === 0xffffffffffffffffffff
+    @test typed("1"^50) == parse(BigInt, "1"^50) && typed("1"^50) isa BigInt
+    @test typed("99999999999999999999//3") == 33333333333333333333
+    @test typed("9223372036854775807") === typemax(Int64)
+    for text in ("1e400", "-1e400", "1_0e400", "1f99")
+        @test_throws "too large for a number" typed(text)
+    end
+    # Text that only looks a bit like these.
+    @test [typed(t) for t in ("Infinity", "inf", "1e400 m", "big\"1\"", "\"1e400\"")] == ["Infinity", "inf", "1e400 m", "big\"1\"", "1e400"]
+    @test_throws "can't be converted to Int64" typed("99999999999999999999", [1])
+    @test typed("1e400", ["a"]) == "1e400"
+    @test_throws "only `missing` can be stored here" typed("5", [missing])
+    @test_throws "only `nothing` can be stored here" typed("5", [nothing])
+    @test typed("missing", [missing]) === missing
 end
 
 @testset "a function for each type of message" begin

@@ -43,7 +43,7 @@ function Base.show(io::IO, ::MIME"image/svg+xml", p::Plot)
     for v in plot_ticks(x0, x1, 8)
         print(io, """<path d="M$(X(v)) $(h - bottom)v5" stroke="#888"/><text x="$(X(v))" y="$(h - bottom + 20)" text-anchor="middle">$(text(v))</text>""")
     end
-    isempty(p.xlabel) || print(io, """<text x="$((left + w - right) / 2)" y="$(h - 12)" text-anchor="middle">$(p.xlabel)</text>""")
+    isempty(p.xlabel) || print(io, """<text x="$((left + w - right) / 2)" y="$(h - 12)" text-anchor="middle">$(_escape(p.xlabel))</text>""")
     if p.kind === :histogram
         print(io, "<path d=\"")
         for (k, y) in enumerate(p.y)
@@ -62,7 +62,7 @@ function Base.show(io::IO, ::MIME"image/svg+xml", p::Plot)
     for (k, (label, v)) in enumerate(p.marks)
         color, at = MARK_COLORS[mod1(k, end)], left + 200 * (k - 1)
         x0 <= v <= x1 && print(io, """<path d="M$(X(v)) $(top)V$(h - bottom)" stroke="$color" stroke-width="1.5" stroke-dasharray="5 3"/>""")
-        print(io, """<path d="M$at 20h20" stroke="$color" stroke-width="1.5" stroke-dasharray="5 3"/><text x="$(at + 26)" y="24">$label</text>""")
+        print(io, """<path d="M$at 20h20" stroke="$color" stroke-width="1.5" stroke-dasharray="5 3"/><text x="$(at + 26)" y="24">$(_escape(label))</text>""")
     end
     print(io, """<path d="M$left $(h - bottom)H$(w - right)" stroke="#888"/></svg>""")
     return

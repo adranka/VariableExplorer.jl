@@ -39,6 +39,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Loading a JLD2 file no longer crashes Julia if a variable in it has a task inside, such as a channel that a task was waiting for. Such variables are left out when saving and loading, and a message says so.
 - Saving a variable with a file, stream, process or timer inside, such as `Any[open(file)]`, warns that it won't work once loaded. It is closed when it is loaded: using it could crash Julia, or change an unrelated file.
 - A table inside another value, such as `Any[rows]`, that a background task replaces no longer sometimes shows the rows, or the sorting and filtering, of the table that was there before.
+- Typing an integer too large for an `Int`, such as `99999999999999999999`, in a column that can hold any value stores the number, as an `Int128` or `BigInt`. It stored the text. A number that is too large for a `Float64`, such as `1e400`, gives an error.
+- The note below the line plot of a column with more than 10 million rows says how many rows each group has. The number was too small.
 - **Read rows** is no longer offered for a channel of named tuples. It took out all items, and waited for more.
 - The window no longer flashes white when it opens in the dark theme.
 - Fields of Julia's own objects, such as locks, channels and IO buffers, can no longer be edited, as that could block or crash Julia. A `Ref` or `Threads.Atomic` still can.

@@ -41,7 +41,10 @@ function column_summary(col::AbstractVector, rows = nothing)
     elseif T <: Real && T !== Bool && _summarize_numbers!(d, values, present)
         d["kind"] = "number"
         # Positions in the whole column, not in the sample.
-        sample === nothing || foreach(p -> p[1] = sample[p[1]], d["line"])
+        if sample !== nothing
+            foreach(p -> p[1] = sample[p[1]], d["line"])
+            d["linegroup"] = round(Int, d["linegroup"] * d["rows"] / length(sample))
+        end
     elseif all(v -> v isa Union{Date,DateTime}, present)
         d["kind"] = "time"
         _summarize_times!(d, T === Date || T === DateTime ? present : DateTime.(present))
