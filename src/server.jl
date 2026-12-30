@@ -622,6 +622,7 @@ that were read before are not read again, as there may be none left. An iterator
 have changed, but if it has nothing left, what was read before stays.
 """
 function read_rows!(srv::ExplorerServer, name, @nospecialize(x))
+    _check_channels(x)
     before = _readrows(srv, x)
     root = objectid(something(lookup(srv.tracker, name)))
     if _isiterator(x)

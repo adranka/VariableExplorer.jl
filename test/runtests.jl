@@ -1365,6 +1365,31 @@ end
     @test VE.read_elements(x for x in Any[1, 2.5])[1] isa Vector{Real}
     @test VE.read_elements(x for x in Int[]) == ([], "")
 
+    # Those that would take items out of a channel aren't read.
+    Core.eval(m, quote
+        ch = Channel{Int}(5)
+        rowch = Channel{@NamedTuple{a::Int}}(5)
+        foreach(i -> (put!(ch, i); put!(rowch, (a = i,))), 1:2)
+        captures(c) = (take!(c) for _ in 1:2)
+        struct Wraps
+            c::Channel{Int}
+        end
+        Base.iterate(w::Wraps, s...) = iterate(w.c, s...)
+        overch = (x^2 for x in ch)
+        zipch = zip(1:2, ch)
+        flatch = Iterators.flatten([ch])
+        takesch = captures(ch)
+        wrapsch = Wraps(ch)
+        filterch = Iterators.filter(r -> true, rowch)       # a table
+    end)
+    VE.scan!(srv.tracker; full = true)
+    for name in ["overch", "zipch", "flatch", "takesch", "wrapsch", "filterch", "rowch"]
+        @test_throws VE.EditError ask("read_rows", name)
+        @test_throws "no longer kept" ask("describe", name, "path" => read)
+    end
+    @test Base.n_avail(m.ch) == 2 && Base.n_avail(m.rowch) == 2
+    @test !haskey(ask("describe", "rowch"), "readsonce")
+
     Core.eval(m, :(g = 1))
     VE.on_tracker_change(srv, [], ["g"], String[], true)
     @test !any(r -> r.name == "g", srv.readrows)

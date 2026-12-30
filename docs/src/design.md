@@ -87,6 +87,9 @@ never end, so reading stops after a number of elements, some seconds, or too muc
 between elements: a single one that takes long can't be interrupted. An iterator is read again each time you press
 the button, since what it goes through may have changed. If nothing is left, what was read before stays.
 
+An iterator with a channel inside, such as `(x^2 for x in channel)`, isn't read. It would take out items that the
+program needs, and then wait for more. A channel that the code of an iterator uses as a global variable isn't noticed.
+
 ### Security
 
 The server gives access to all your variables, so:

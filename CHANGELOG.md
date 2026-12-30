@@ -21,7 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Typing in a cell that holds an array, such as `[1, 2]` in a `Vector{Vector{Int}}`, says to open the cell to edit its elements. In a column that can hold any value, the text used to replace the array.
 - The tab of a struct whose type defines its own properties, with a method for `propertynames`, has a **Properties** button next to **Fields**. It opens a table of what `x.name` gives for each. They are read only when you press it, as that can run any code. Add a method to `VariableExplorer.showproperties` to show or hide the button for your own type.
 - Julia code in docstrings has colors, if it is in a block marked as `julia`, `julia-repl` or `jldoctest`. Of a block copied from the REPL, only what was typed has them.
-- **Read elements** shows the elements of a lazy iterator, such as a generator, `zip`, `skipmissing` or `eachline`, or one of your own types. They are read only when you press it, as that can run code or use them up. Reading stops after 100,000 elements or 5 seconds.
+- **Read elements** shows the elements of a lazy iterator, such as a generator, `zip`, `skipmissing` or `eachline`, or one of your own types. They are read only when you press it, as that can run code or use them up. Reading stops after 100,000 elements or 5 seconds. An iterator with a channel inside isn't read, as that would take out its items.
 - Functions that hold data are listed: closures with the variables they captured, and structs that are a `Function`, such as `Base.Fix2(+, 2)`. They open as a tree. Closures can't be saved to a JLD2 file, as they can't be called after loading it.
 
 ### Changed
@@ -37,6 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Switching to another section or view of a tab, such as **Raw text** or **Image**, while its text is being edited no longer leaves the tab blank. The edit stays open, and a note says that it isn't saved yet. It also stays open if the variable becomes something else or can't be shown meanwhile.
 - Links in docstrings and styled strings open in your default browser instead of another Electron window. Right click one to copy it.
 - Loading a JLD2 file no longer crashes Julia if a variable in it has a task inside, such as a channel that a task was waiting for. Such variables are left out when saving and loading, and a message says so.
+- **Read rows** is no longer offered for a channel of named tuples. It took out all items, and waited for more.
 - The window no longer flashes white when it opens in the dark theme.
 - Fields of Julia's own objects, such as locks, channels and IO buffers, can no longer be edited, as that could block or crash Julia. A `Ref` or `Threads.Atomic` still can.
 

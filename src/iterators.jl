@@ -17,6 +17,18 @@ const NOT_LAZY = Union{AbstractArray,AbstractDict,AbstractSet,Tuple,NamedTuple,P
 _isiterator(@nospecialize(x)) = !(x isa NOT_LAZY) && !_readsonce(x) && hasmethod(iterate, Tuple{typeof(x)})
 
 """
+Throw an error if going through `x`, an iterator or a table, takes items out of a channel. The program may need them,
+and it waits for more when there are none: even if that took too long, the next one put in would be taken.
+"""
+function _check_channels(@nospecialize(x))
+    # A cursor of a database can have a channel for its own use.
+    _readsonce(x) && !(x isa AbstractChannel) && !(parentmodule(typeof(x)) in (Base, Base.Iterators)) && return
+    _anyinside(v -> v isa AbstractChannel, x) || return
+    throw(EditError("there is a channel inside. Reading this could take out items that your program needs, and wait for more. " *
+                    "To see the items without taking them out, open the channel itself."))
+end
+
+"""
 The elements of the iterator `x`, and a note that says why there may be more, which is empty if there aren't.
 An error after the first element ends the reading, as those before it may not come again.
 """

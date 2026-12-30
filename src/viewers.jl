@@ -765,7 +765,7 @@ function _describe(@nospecialize(x), kind::Symbol, tablecache, from::Integer)
     if kind in (:text, :tree)
         merge!(d, _extra(view_info, x))
         # To offer to read the rows.
-        _readsonce(x) && (d["readsonce"] = true)
+        _readsonce(x) && !(x isa AbstractChannel) && (d["readsonce"] = true)
         _isiterator(x) && (d["iterator"] = true)
     end
     return d
