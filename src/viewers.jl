@@ -589,7 +589,15 @@ function children(@nospecialize(x), from::Integer = 0)
     return Dict{String,Any}("children" => out, "total" => total, "from" => start, "pagesize" => MAX_TREE_CHILDREN)
 end
 
-_treepage(itr, start::Integer) = Iterators.take(Iterators.drop(itr, start), MAX_TREE_CHILDREN)
+# A comprehension over a dictionary makes an array of its length and fills it without checking bounds. If a
+# background task adds entries meanwhile, that writes past the end and can crash Julia. So this adds them one by one.
+function _treepage(itr, start::Integer)
+    out = Any[]
+    for x in Iterators.take(Iterators.drop(itr, start), MAX_TREE_CHILDREN)
+        push!(out, x)
+    end
+    return out
+end
 
 "Field `i` of a struct, or element `i` of a tuple, named tuple or pair."
 function _fieldchild(@nospecialize(x), i::Int)

@@ -31,6 +31,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Opening a dictionary or set no longer crashes Julia if a background task adds entries to it at that moment.
+- Values are no longer read or edited while the REPL is still showing the result of a command.
+- A variable whose `length` or `size` is `missing` no longer stops the list from updating.
+- Stack traces of commands in the REPL no longer have an extra line while the explorer is open.
 - Typing a value that doesn't fit the declared type of a variable, such as 2.5 for `x::Int`, says so instead of showing an unclear error.
 - Editing a styled string, such as `styled"{bold:text}"`, keeps its styling, and strings of other types than `String`, such as a `SubstitutionString`, keep their type. They turned into a plain `String`. If the text doesn't fit the type, a message says so.
 - Arrays whose elements can't be set, such as a `LogRange`, `codeunits(s)` or a view of a range, are no longer offered for editing.

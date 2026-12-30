@@ -114,7 +114,8 @@ function _show_short(x::AbstractArray)
     u === nothing || return string(_show_start(collect(unitless(a)), 4000), ' ', u.label)
     wraps(i) = isassigned(a, i) && _plainvalue(a[i]) !== a[i]
     if all(i -> isassigned(a, i), eachindex(a)) && any(wraps, eachindex(a))
-        return _show_start([_plainvalue(v) for v in a], 4000)
+        # A copy, as writing past the end of the new array could crash Julia if a background task makes `a` longer.
+        return _show_start([_plainvalue(v) for v in copy(a)], 4000)
     end
     return _show_start(a, 4000)
 end

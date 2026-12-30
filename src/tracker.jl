@@ -1,7 +1,7 @@
 # Finds variables that were added, changed or removed in a module.
 #
 # Two things trigger a scan:
-#   * A REPL hook. Each command gets a call prepended that signals a watcher task; when the
+#   * A REPL hook. It is called before each command and signals a watcher task; when the
 #     REPL is idle again the watcher asks for a full scan, which also recomputes every
 #     preview so that in-place edits such as `v[1] = 99` show up.
 #   * A timer, every `poll_interval` seconds, that catches what the hook can't see:
@@ -73,6 +73,13 @@ function _fingerprint(@nospecialize(x))
     return (objectid(x), typeof(x), shape)
 end
 
+# A type can give anything as its size. `==` isn't `true` or `false` for `missing`, and may throw for others.
+_samefingerprint(@nospecialize(a), @nospecialize(b)) = try
+    isequal(a, b)::Bool
+catch
+    a === b
+end
+
 """
 What the list shows of `x`, or `nothing` if a command has started. If working it out takes too
 long, the list goes on without the preview.
@@ -89,7 +96,12 @@ function _scaninfo(t::Tracker, @nospecialize(x))
         end
     catch err
         err isa Busy && return nothing
-        err isa TookTooLong || rethrow()
+        err isa InterruptException && rethrow()
+        if !(err isa TookTooLong)
+            # One value must not keep the others from being listed.
+            @debug "VariableExplorer: can't describe a value" exception = (err, catch_backtrace())
+            return _typeinfo(x)
+        end
         info = partial[]
         mark_slow!(x, info === nothing ? 2 : 1)
         late[] = true
@@ -179,7 +191,7 @@ function scan!(t::Tracker; full::Bool = false, command::Bool = false)
         interrupted = false
         for (n, v, fp) in current
             entry = @lock t.lock get(t.vars, n, nothing)
-            entry === nothing || full || entry.fingerprint != fp || continue
+            entry === nothing || full || !_samefingerprint(entry.fingerprint, fp) || continue
             info = _scaninfo(t, v)
             if info === nothing
                 interrupted = true
@@ -195,7 +207,7 @@ function scan!(t::Tracker; full::Bool = false, command::Bool = false)
                     t.vars[n] = VarEntry(fp, info)
                     push!(added, info)
                 else
-                    if entry.fingerprint != fp || !_sameinfo(info, entry.info)
+                    if !_samefingerprint(entry.fingerprint, fp) || !_sameinfo(info, entry.info)
                         info["version"] = t.nextversion
                         t.nextversion += 1
                         entry.info = info
@@ -266,14 +278,12 @@ end
 _repl_backend() = isdefined(Base, :active_repl_backend) ? Base.active_repl_backend : nothing
 
 """
-Whether the REPL is waiting for input. `in_eval` alone isn't enough: the REPL leaves it
-set when a command throws, so also check whether the backend is waiting for the next
-command.
+Whether the REPL is waiting for input: its backend waits for the next command. Its field `in_eval` doesn't
+tell, as it is already unset while the backend shows a result, and stays set when a command throws.
 """
 function repl_idle(backend = _repl_backend())
     backend === nothing && return true
     try
-        backend.in_eval || return true
         return !isempty(backend.repl_channel.cond_take.waitq)
     catch
         return true
@@ -327,9 +337,9 @@ function request_scan(t::Tracker, kind::Symbol)
     return
 end
 
-# Called at the start of every REPL command (the hook prepends a call to it), in the REPL's own
-# task. So it must not start a task: that changes the random numbers of the tasks that the user
-# starts, also after `Random.seed!`. Nor may it throw, as the command then wouldn't run.
+# The hook calls this right before every REPL command, in the REPL's own task. So it must not start a
+# task: that changes the random numbers of the tasks that the user starts, also after `Random.seed!`.
+# Nor may it throw, as the command then wouldn't run.
 function _command_started(t::Tracker)
     REPL_TASK[] = current_task()
     _signal(t)
@@ -377,22 +387,29 @@ function _wait_while(busy)
     end
 end
 
+# The command is returned as it was, so that it runs, and its stack traces look, as without the explorer.
 function _make_hook(t::Tracker)
-    return function variable_explorer_hook(ast)
-        return Expr(:toplevel, Expr(:call, _command_started, t), ast)
+    return function variable_explorer_hook(command)
+        _command_started(t)
+        return command
     end
 end
+
+# Since Julia 1.14 a command isn't an `Expr`, and is turned into one and back if there is any function in the
+# list for those, which loses where its parts were in the text.
+_transforms(backend) = hasproperty(backend, :syntax_transforms) ? backend.syntax_transforms : backend.ast_transforms
+_new_transforms() = isdefined(REPL, :repl_syntax_transforms) ? REPL.repl_syntax_transforms : REPL.repl_ast_transforms
 
 function install_hook!(t::Tracker)
     t.hook === nothing || return
     t.hook = _make_hook(t)
     backend = _repl_backend()
     if backend !== nothing
-        push!(backend.ast_transforms, t.hook)
+        push!(_transforms(backend), t.hook)
     else
         # No REPL yet (for example when called from startup.jl): the REPL copies this
         # list when it starts.
-        push!(REPL.repl_ast_transforms, t.hook)
+        push!(_new_transforms(), t.hook)
     end
     return
 end
@@ -400,8 +417,8 @@ end
 function remove_hook!(t::Tracker)
     t.hook === nothing && return
     backend = _repl_backend()
-    backend !== nothing && filter!(h -> h !== t.hook, backend.ast_transforms)
-    filter!(h -> h !== t.hook, REPL.repl_ast_transforms)
+    backend !== nothing && filter!(h -> h !== t.hook, _transforms(backend))
+    filter!(h -> h !== t.hook, _new_transforms())
     t.hook = nothing
     return
 end

@@ -769,6 +769,40 @@ end
     @test desc["truncated"] == false
 end
 
+# As one that a background task adds entries to while it is read.
+struct GrowingDict <: AbstractDict{Int,Int} end
+Base.length(::GrowingDict) = 1
+Base.iterate(::GrowingDict, i = 1) = i > 300 ? nothing : (i => i, i + 1)
+struct GrowingSet <: AbstractSet{Int} end
+Base.length(::GrowingSet) = 1
+Base.iterate(::GrowingSet, i = 1) = i > 300 ? nothing : (i, i + 1)
+
+@testset "entries added while a page of them is read" begin
+    # Pkg.test checks all bounds, so writing past the end of the page throws here instead of crashing.
+    for x in (GrowingDict(), GrowingSet())
+        @test length(VE.children(x)["children"]) == min(300, VE.MAX_TREE_CHILDREN)
+    end
+end
+
+struct MissingLength <: AbstractDict{Int,Int} end
+Base.length(::MissingLength) = missing
+Base.iterate(::MissingLength, _ = 1) = nothing
+struct NoInfo end
+VE.listinfo(::NoInfo; partial = nothing) = error("no info")
+
+@testset "a variable that can't be compared or described doesn't stop the list" begin
+    m = Module(:MissingLengthTest)
+    Core.eval(m, :(bad = $(MissingLength()); noinfo = $(NoInfo())))
+    t = VE.Tracker(m)
+    @test sort([a["name"] for a in VE.scan!(t).added]) == ["bad", "noinfo"]
+    @test t.vars[:noinfo].info["type"] == "NoInfo"
+    Core.eval(m, :(later = 1))
+    r = VE.scan!(t)
+    @test [a["name"] for a in r.added] == ["later"] && isempty(r.changed)
+    Core.eval(m, :(bad = 2))
+    @test [c["name"] for c in VE.scan!(t).changed] == ["bad"]
+end
+
 @testset "tracker" begin
     m = Module(:TrackerTest)
     events = []
@@ -4440,15 +4474,10 @@ end
     m = Module(:HookTest)
     t = VE.Tracker(m)
     hook = VE._make_hook(t)
-    ex = hook(:(y = 41 + 1))
-    @test Meta.isexpr(ex, :toplevel)
-    # The command still runs and returns its value.
-    @test Core.eval(m, ex) == 42
-    @test Core.eval(m, :y) == 42
-    # Statements that must be at top level keep working.
-    @test Core.eval(m, hook(:(struct HookStruct; a::Int; end))) === nothing
-    @test isdefined(m, :HookStruct)
-    @test Core.eval(m, hook(:(using Test))) === nothing
+    # It signals the watcher and leaves the command as it was.
+    ex = :(y = 41 + 1)
+    @test hook(ex) === ex && ex == :(y = 41 + 1)
+    @test isready(t.started) && VE.REPL_TASK[] === current_task()
     @test VE.repl_idle(nothing)
     # It starts no task, which would change the random numbers of the user's own.
     state = current_task().rngState4
@@ -4464,6 +4493,11 @@ end
     VE._wait_while(() -> (calls[] += 1; time() < stop))
     @test 5 < calls[] < 30
 end
+
+struct Shown
+    f::Any
+end
+Base.show(io::IO, x::Shown) = (x.f(); print(io, "shown"))
 
 # In a real REPL whose keyboard is a stream, as it relies on some of the REPL's internals.
 @testset "tracking a REPL" begin
@@ -4482,16 +4516,16 @@ end
         setbackend(nothing)
         early = VE.Tracker(Module())
         VE.install_hook!(early)
-        @test early.hook in REPL.REPLBackend().ast_transforms
+        @test early.hook in VE._transforms(REPL.REPLBackend())
         VE.remove_hook!(early)
-        @test isempty(filter(h -> nameof(h) === :variable_explorer_hook, REPL.REPLBackend().ast_transforms))
+        @test isempty(filter(h -> nameof(h) === :variable_explorer_hook, VE._transforms(REPL.REPLBackend())))
 
         task = @async REPL.run_repl(repl, setbackend; backend_on_current_task = false)
         @test until(() -> VE._repl_backend() !== nothing && !isempty(VE._repl_backend().repl_channel.cond_take.waitq))
         backend = VE._repl_backend()
         @test VE.repl_idle()
         VE.start!(t; poll_interval = 0)          # so only the hook asks for scans
-        @test t.hook in backend.ast_transforms
+        @test t.hook in VE._transforms(backend)
 
         write(keyboard, "repltest_v = [1, 2]\n")
         @test until(() -> commands() == 1) && preview(:repltest_v) == "[1, 2]"
@@ -4515,6 +4549,16 @@ end
         # A new task has the same generator, but no hook.
         expected = fetch(Threads.@spawn (Random.seed!(1); fetch(Threads.@spawn rand(UInt64))))
         @test Base.invokelatest(getglobal, Main, :repltest_random) == expected
+        # Values aren't read while the REPL shows a result, which it does after the command has ended.
+        gate, shown = Base.Event(), Base.Event()
+        Core.eval(Main, :(displaytest = $(Shown(() -> (notify(shown); wait(gate))))))
+        ncommands = commands()
+        write(keyboard, "displaytest\n")
+        wait(shown)
+        @test !VE._repl_backend().in_eval && !VE.repl_idle()
+        notify(gate)
+        @test until(() -> commands() == ncommands + 1) && VE.repl_idle()
+        Core.eval(Main, :(displaytest = nothing))
         # If an interrupt hits one of the explorer's tasks, another takes over. The task itself must fail,
         # as Julia then passes the interrupt on to the command.
         interrupted = copy(t.tasks)
@@ -4595,7 +4639,7 @@ end
         loops = copy(t.tasks)
         VE.stop!(t)
         @test until(() -> all(istaskdone, loops))
-        @test isempty(filter(h -> nameof(h) === :variable_explorer_hook, backend.ast_transforms))
+        @test isempty(filter(h -> nameof(h) === :variable_explorer_hook, VE._transforms(backend)))
     finally
         VE.stop!(t)
         write(keyboard, "\x04")                  # Ctrl+D
@@ -4662,11 +4706,7 @@ end
 end
 
 # Calls a function each time it is shown.
-struct Shown
-    f::Any
-end
-Base.show(io::IO, x::Shown) = (x.f(); print(io, "shown"))
-# The same, for other types, as what is slow is remembered for a type.
+# As `Shown`, for other types, as what is slow is remembered for a type.
 struct Sleepy
     f::Any
 end
