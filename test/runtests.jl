@@ -4812,6 +4812,37 @@ end
     @test VE.slowlevel(slow) == 0
 end
 
+struct SlowLength <: AbstractDict{Int,Int}
+    calls::Base.RefValue{Int}
+end
+Base.length(d::SlowLength) = (d.calls[] += 1; sleep(0.25); 0)
+Base.iterate(::SlowLength, _ = 1) = nothing
+
+@testset "a slow length is left out of the timed scans" begin
+    m = Module(:SlowLengthTest)
+    calls = Ref(0)
+    Core.eval(m, :(slow = $(SlowLength(calls)); d = Dict(1 => 1)))
+    t = VE.Tracker(m; isidle = () -> true)
+    try
+        # As if no command follows: only what the timer does.
+        foreach(_ -> VE.scan!(t), 1:3)
+        @test t.vars[:slow].info["size"] == "" && occursin("SlowLength", t.vars[:slow].info["type"])
+        calls[] = 0
+        @test isempty(VE.scan!(t).changed) && isempty(VE.scan!(t; full = true).changed) && calls[] == 0
+        # Other variables, and another value, are still noticed.
+        Core.eval(m, :(d[2] = 2))
+        @test [c["name"] for c in VE.scan!(t).changed] == ["d"]
+        Core.eval(m, :(slow = $(SlowLength(Ref(0)))))
+        @test [c["name"] for c in VE.scan!(t).changed] == ["slow"]
+        # A new method gets another chance.
+        @eval Base.length(::SlowLength) = 0
+        VE.scan!(t; full = true)
+        @test t.vars[:slow].info["size"] == "0 entries"
+    finally
+        VE.forget_slow!()
+    end
+end
+
 struct SlowText end
 Base.show(io::IO, ::SlowText) = (sleep(0.3); print(io, "slow"))
 

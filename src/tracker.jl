@@ -58,17 +58,17 @@ function fingerprint(@nospecialize(x))
     return held === x ? fp : (fp, _fingerprint(held))
 end
 
+# The timed scans call this often, also while the user types, so a size that is slow to find out is left out.
 function _fingerprint(@nospecialize(x))
-    shape = try
-        if x isa AbstractArray
-            size(x)
-        elseif x isa Union{AbstractDict,AbstractSet}
-            length(x)
-        elseif x isa Channel
-            _channelmark(x)
+    shape = nothing
+    if x isa Union{AbstractArray,AbstractDict,AbstractSet,Channel} && slowlevel(x) < 2
+        timed = @timed try
+            x isa AbstractArray ? size(x) : x isa Channel ? _channelmark(x) : length(x)
+        catch
+            nothing
         end
-    catch
-        nothing
+        shape = timed.value
+        _owntime(timed) > SLOW_PREVIEW && mark_slow!(x, 2, _owntime(timed) > VERY_SLOW_PREVIEW)
     end
     return (objectid(x), typeof(x), shape)
 end
