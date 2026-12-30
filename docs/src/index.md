@@ -139,6 +139,7 @@ mutable struct or a value of a dictionary, right click it and choose **Edit valu
 A few things to know about editing:
 - Cells are changed in place, so anything else that uses the same array will see the change.
 - What you type is read as a plain value (`2.5`, `missing`, `:name`), it's never run as code.
+- A cell that holds a `Vector` can be typed as a list of such values, like `[1, 2]`. This puts a new vector in the cell. To change the existing one, open the cell and edit its elements. Numbers that are shown rounded keep their exact value if you leave them as they are.
 - The type of the array stays the same, so you can't put `2.5` in a `Vector{Int}`. The same goes for a variable with a declared type, like `x::Int`.
 - Strings keep their type too, such as `SubstitutionString`. The styling of a styled string (`styled"{bold:text}"`) moves along with its text. New text looks like the text it replaces, or like what is right before it. To change the styling itself, see [below](#Styled-Strings).
 - Fields are set like `x.field = value` does. If the type defines its own `setproperty!`, that is what runs, so it can refuse a value or change other fields too. Undo only puts back the field you edited.
