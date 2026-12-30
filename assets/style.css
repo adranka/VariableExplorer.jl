@@ -271,8 +271,9 @@ html, body {
   flex: none;
 }
 .banner[hidden] { display: none; }
-.readrows { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--border); flex: none; }
-.readrows button { flex: none; }
+.readrows, .outdated { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--border); flex: none; }
+.readrows button, .outdated button { flex: none; }
+.outdated[hidden] { display: none; }
 
 .content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 

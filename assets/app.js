@@ -6,6 +6,8 @@
 const TOKEN = new URLSearchParams(location.search).get('token') || '';
 const COLUMN_PAGE = 100;   // columns per page for wide matrices and tables
 const BLOCK_SIZE = 100;    // rows per request
+// A tab with a request that takes Julia longer than this, in seconds, is slow: twice in a row, or once. As in src/slow.jl.
+const SLOW = 0.2, VERY_SLOW = 1;
 
 let ws = null;
 let READONLY = true;   // until Julia says otherwise
@@ -29,14 +31,15 @@ function connect() {
   };
 }
 
-function request(type, body) {
+// `timed` is called with the seconds that Julia took for the reply.
+function request(type, body, timed = () => {}) {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       reject(new Error('not connected'));
       return;
     }
     const id = nextId++;
-    pending.set(id, { resolve, reject });
+    pending.set(id, { resolve, reject, timed });
     ws.send(JSON.stringify({ id, type, ...body }));
   });
 }
@@ -71,6 +74,7 @@ function handleMessage(msg) {
       const p = pending.get(msg.id);
       if (!p) return;
       pending.delete(msg.id);
+      p.timed(msg.seconds || 0);
       if (msg.ok) p.resolve(msg.data);
       else {
         const err = new Error(msg.error);
@@ -103,6 +107,9 @@ function handleMessage(msg) {
     case 'update':
       applyUpdate(msg);
       if (msg.command && !msg.scope && endRefresh()) toast('Refreshed the variables');
+      break;
+    case 'refresh':
+      for (const tab of tabs.values()) tab.refreshing = true;
       break;
     case 'edited':
       for (const tab of tabs.values()) if (tab.editId !== msg.from) tab.markStale(true);
@@ -453,8 +460,10 @@ function applyUpdate(msg) {
     if (tab.ref.scope !== scope) continue;
     if (removed.has(tab.ref.name)) tab.setGone(true);
     // After each command every open tab refreshes, because an in-place edit such as
-    // `v[1] = 99` changes the contents without changing the variable.
-    else if (msg.command || changed.has(tab.ref.name)) tab.markStale();
+    // `v[1] = 99` changes the contents without changing the variable. Not one that is slow to load, as
+    // the REPL has to wait for that.
+    else if (changed.has(tab.ref.name)) { tab.refreshing = false; tab.markStale(); }
+    else if (msg.command) tab.afterCommand();
   }
 }
 
@@ -1004,6 +1013,10 @@ class Tab {
     this.closed = false;
     this.stale = false;
     this.loading = false;
+    this.cost = 0;               // the longest that a request took since the tab was last loaded, in seconds
+    this.wasSlow = false;        // whether one was slow the time before
+    this.outdated = false;       // whether it wasn't loaded after a command, as that is slow
+    this.refreshing = false;     // whether the next update is for a refresh that was asked for
     this.desc = null;
     this.editing = false;        // whether an editor is shown, so that nothing may be drawn over it
     this.editor = null;          // the open editor of a text, also while another section or view is shown
@@ -1038,6 +1051,9 @@ class Tab {
     this.typeEl = el('span', { class: 'type' });
     this.sizeEl = el('span', { class: 'muted' });
     this.banner = el('div', { class: 'banner', hidden: '' }, `${title} ${ref.scope ? 'is out of scope' : 'no longer exists'}. Showing its last contents.`);
+    this.outdatedBar = el('div', { class: 'outdated', hidden: '' },
+      el('button', { onclick: () => this.refresh() }, 'Refresh'),
+      el('span', { class: 'muted' }, "This may be out of date. It's slow to load, which the REPL has to wait for, so it isn't loaded again after each command."));
     this.content = el('div', { class: 'content' });
     this.viewEl = el('span', { class: 'muted', role: 'status' });
     this.exportBtn = el('button', { title: 'Save to a file', onclick: () => exportValue(this.target()) }, 'Export…');
@@ -1058,7 +1074,7 @@ class Tab {
     this.body = el('div', { class: 'tabbody', id: bodyId, role: 'tabpanel', 'aria-labelledby': tabId },
       el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl, this.viewEl,
         el('span', { class: 'actions' }, this.sectionSwitch, this.viewSwitch, this.sizeBtn, this.undoBtn, this.summaryBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn, this.docsBtn)),
-      this.banner, this.row = el('div', { class: 'tabrow' }, this.content, source ? this.pivot.el : null));
+      this.banner, this.outdatedBar, this.row = el('div', { class: 'tabrow' }, this.content, source ? this.pivot.el : null));
     this.pane.bodies.append(this.body);
     this.load();
   }
@@ -1175,6 +1191,35 @@ class Tab {
     if (on && this.stale) this.load();
   }
 
+  // As `request`, for what loading the tab takes.
+  ask(type, body) { return request(type, body, (seconds) => { this.cost = Math.max(this.cost, seconds); }); }
+
+  // As for the previews in the list, a single time that isn't very long may be a coincidence.
+  isSlow() { return this.cost > VERY_SLOW || (this.cost > SLOW && this.wasSlow); }
+
+  // A command ended, which may have changed the value. One that isn't shown loads when it is, and one that
+  // couldn't load because of the command does so now.
+  afterCommand() {
+    const { refreshing } = this;
+    this.refreshing = false;
+    if (this.isSlow() && this.active && !this.stale && !this.loading && !refreshing) this.setOutdated(true);
+    else this.markStale();
+  }
+
+  setOutdated(on) {
+    if (on === this.outdated) return;
+    this.outdated = on;
+    const focused = this.outdatedBar.contains(document.activeElement);
+    this.outdatedBar.hidden = !on;
+    if (focused) this.tabEl.focus();   // the button is gone
+    this.describeTab();
+  }
+
+  async refresh() {
+    const done = working(`Loading ${this.title}…`);
+    try { await this.load(); } finally { done(); }
+  }
+
   // `edited` says that a value was edited, maybe inside an open entry of a tree, which the description
   // of the tree doesn't show.
   markStale(edited = false) {
@@ -1200,7 +1245,7 @@ class Tab {
 
   // Say what the look of the tab shows.
   describeTab() {
-    const text = [this.temporary && 'Temporary tab.', this.gone && this.banner.textContent].filter(Boolean).join(' ');
+    const text = [this.temporary && 'Temporary tab.', this.outdated && 'May be out of date.', this.gone && this.banner.textContent].filter(Boolean).join(' ');
     if (text) this.tabEl.setAttribute('aria-description', text);
     else this.tabEl.removeAttribute('aria-description');
   }
@@ -1210,11 +1255,15 @@ class Tab {
     if (this.loading) { this.reloadAfter = true; return; }
     this.loading = true;
     this.stale = false;
+    this.setOutdated(false);
+    const { cost, wasSlow } = this;
+    this.wasSlow = cost > SLOW;
+    this.cost = 0;
     const { asTable, section, redrawTree } = this;
     this.redrawTree = false;
     try {
       if (this.pivot) await this.pivot.loadFields();
-      const d = await request('describe', { ...this.ref, path: this.path, from: this.pageStart(this.path) });
+      const d = await this.ask('describe', { ...this.ref, path: this.path, from: this.pageStart(this.path) });
       if (this.closed) return;
       this.setGone(false);
       this.loadDocs();
@@ -1245,6 +1294,7 @@ class Tab {
       else if (err.busy) {
         // The update after the command loads the tab again.
         this.stale = true;
+        Object.assign(this, { cost, wasSlow });
         if (!this.desc) this.showError('Julia is running a command. This tab loads when it finishes.');
       }
       else if (this.editing) this.stale = true;   // as above
@@ -1878,7 +1928,9 @@ class Tab {
     const datasource = {
       getRows: (params) => {
         const view = isTable ? this.setView(params.sortModel, params.filterModel, colIndex) : null;
-        request('slice', { ...this.ref, path: this.gridPath(), r0: params.startRow, r1: params.endRow, c0, c1, ...(view || {}) })
+        // The rows that come now are up to date, so the others must be too.
+        if (this.outdated) this.load();
+        this.ask('slice', { ...this.ref, path: this.gridPath(), r0: params.startRow, r1: params.endRow, c0, c1, ...(view || {}) })
           .then((res) => {
             const rows = res.rows.map((r, k) => {
               const o = { _r: res.index ? res.index[k] : rowfirst + params.startRow + k };
@@ -1898,7 +1950,7 @@ class Tab {
             params.successCallback(rows, total);
           })
           .catch((err) => {
-            if (err.busy) toast('Julia is running a command. These rows load when it finishes.');
+            if (err.busy) { this.stale = true; toast('Julia is running a command. These rows load when it finishes.'); }
             else if (!err.gone && err.message !== 'not connected' && err.message !== 'disconnected') toast(errorText(err.message), true);
             params.failCallback();
           });
@@ -2075,8 +2127,9 @@ class Tab {
     const turn = this.summaryTurn = (this.summaryTurn || 0) + 1;
     let data;
     try {
-      data = await request('summary', { ...this.ref, path: this.gridPath(), col: s.col, ...(this.view || {}) });
+      data = await this.ask('summary', { ...this.ref, path: this.gridPath(), col: s.col, ...(this.view || {}) });
     } catch (err) {
+      if (err.busy) this.stale = true;
       data = { error: err.busy ? 'Julia is running a command. The summary updates when it finishes.' : errorText(err.message) };
     }
     if (turn !== this.summaryTurn || !this.summary) return;   // a newer request is on its way
@@ -2366,12 +2419,13 @@ class Tab {
       else this.expanded.delete(pathKey);
       if (!expanded) { if (sub) sub.remove(); sub = null; return; }
       try {
-        const data = await request('children', { ...this.ref, path, from: this.pageStart(path) });
+        const data = await this.ask('children', { ...this.ref, path, from: this.pageStart(path) });
         if (!expanded || !this.tree || !this.tree.contains(li)) return;
         sub = this.treeList(data, path, title);
         li.append(sub);
         this.updateTree();
       } catch (err) {
+        if (err.busy) this.stale = true;
         sub = el('div', { class: 'error' }, errorText(err.message));
         li.append(sub);
       }

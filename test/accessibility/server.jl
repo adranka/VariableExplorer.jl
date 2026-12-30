@@ -45,6 +45,10 @@ Core.eval(m, quote
         width::Int
     end
     Base.show(io::IO, ::MIME"image/svg+xml", d::Drawing) = print(io, "<svg xmlns='http://www.w3.org/2000/svg' width='$(d.width)' height='50'><rect width='40' height='40'/></svg>")
+    # A picture that is slow to draw, and another one each time.
+    struct SlowDrawing end
+    const drawn = Ref(0)
+    Base.show(io::IO, ::MIME"image/svg+xml", ::SlowDrawing) = (sleep(1.1); show(io, MIME"image/svg+xml"(), Drawing(drawn[] += 1)))
     # A picture that can also be typed.
     struct Shape
         width::Int
@@ -61,6 +65,8 @@ Core.eval(m, quote
     Base.setindex!(x::Parts, v, i::Int) = (x.v[i] = v)
     $VE.sections(x::Parts) = ("Doubled" => () -> 2 .* x.v,)
     a_drawing = Drawing(100)
+    slow_drawing = SlowDrawing()
+    slow_too = SlowDrawing()
     "The struct of this run."
     a_struct = Outer("run", Inner(3, ["x", "y"]), Dict{Symbol,Any}(:lr => 0.1, :layers => [1, 2, 3]))
     a_model = Model(Settings(0.5, "first", 7))

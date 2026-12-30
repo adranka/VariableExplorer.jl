@@ -189,7 +189,9 @@ running, so the refresh then waits until the command ends, or asks for input.
 """
 function refresh_explorer()
     ex = EXPLORER[]
-    ex === nothing || request_scan(ex.tracker, :command)
+    ex === nothing && return nothing
+    _announce_refresh(ex.server)
+    request_scan(ex.tracker, :command)
     return nothing
 end
 

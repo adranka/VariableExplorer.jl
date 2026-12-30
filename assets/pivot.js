@@ -68,7 +68,7 @@ class PivotPane {
 
   // The columns of the table, which may have changed since the last time.
   async loadFields() {
-    const d = await request('describe', { ...this.tab.ref, path: this.source.path });
+    const d = await this.tab.ask('describe', { ...this.tab.ref, path: this.source.path });
     if (d.kind !== 'table') throw new Error(`${this.source.title} is no longer a table.`);
     const before = JSON.stringify(this.fields);
     this.fields = d.columns;

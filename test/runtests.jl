@@ -4812,6 +4812,34 @@ end
     @test VE.slowlevel(slow) == 0
 end
 
+struct SlowText end
+Base.show(io::IO, ::SlowText) = (sleep(0.3); print(io, "slow"))
+
+@testset "replies say how long they took" begin
+    m = Module(:SecondsTest)
+    Core.eval(m, :(slow = $(SlowText()); quick = 1))
+    t = VE.Tracker(m; isidle = () -> true)
+    srv = VE.start_server(t)
+    try
+        VE.scan!(t)
+        ask(name) = VE.handle_message(srv, Dict("type" => "describe", "name" => name))
+        @test ask("slow")["seconds"] > 0.25
+        ask("quick")                             # compiles it
+        @test 0 <= ask("quick")["seconds"] < 0.2
+        @test VE._reply(() -> throw(VE.TookTooLong(3.0)), Dict())["seconds"] == 3.0
+        # The windows are told of a refresh before the update that it ends with.
+        HTTP.WebSockets.open("ws://127.0.0.1:$(srv.port)/ws?token=$(srv.token)"; headers = ["Origin" => "http://127.0.0.1:$(srv.port)"]) do ws
+            next() = JSON.parse(HTTP.WebSockets.receive(ws))["type"]
+            @test next() == "hello"
+            VE.on_refresh(srv, Dict())
+            @test next() == "refresh"
+        end
+    finally
+        VE.stop_server(srv)
+        VE.forget_slow!()
+    end
+end
+
 @testset "a window that stops reading" begin
     m = Module(:StalledTest)
     Core.eval(m, :(v = 1))

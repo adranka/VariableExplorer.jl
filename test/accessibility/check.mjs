@@ -28,11 +28,21 @@ const focus = (page) => page.evaluate(() => {
   const a = document.activeElement;
   return { tag: a.tagName, role: a.getAttribute('role'), label: a.getAttribute('aria-label') || (document.getElementById(a.getAttribute('aria-labelledby'))?.querySelector('.key') || a).textContent.trim(), row: a.closest('.ag-row')?.getAttribute('row-index') };
 });
-const ready = { a_struct: '.tree', a_model: '.tree', a_pen: '.tree', a_dict: '.tree', a_string: '.text', fancy: '.text', two_parts: '.text', restyled: '.text', small_dict: '.tree', a_generator: '.readrows', a_drawing: 'img' };
+const ready = { a_struct: '.tree', a_model: '.tree', a_pen: '.tree', a_dict: '.tree', a_string: '.text', fancy: '.text', two_parts: '.text', restyled: '.text', small_dict: '.tree', a_generator: '.readrows', a_drawing: 'img', declared: '.text', slow_drawing: 'img', slow_too: 'img' };
 
 async function open(page, name) {
   await row(page, name).dblclick();
   await body(page).locator(ready[name] || '.ag-row .ag-cell').first().waitFor();
+}
+
+// What Julia sends after a command.
+const command = (page, changed = []) => page.evaluate((names) => handleMessage({ type: 'update', command: true, added: [], removed: [], refreshed: Date.now(), scope: '', changed: names.map((n) => scopes[''].vars.get(n)) }), changed);
+const outdated = (page) => body(page).locator('.outdated');
+// Open a variable that is slow to draw. While Julia compiles for other checks, its time may seem short, so load it twice.
+async function openSlow(page, name) {
+  await open(page, name);
+  await command(page);
+  await page.waitForTimeout(3000);
 }
 
 // The mutable struct inside `a_model`, with the focus on its first field.
@@ -112,6 +122,7 @@ const views = {
     await button(page, 'Docs').click();
     await body(page).locator('.docs .admonition').waitFor();
   },
+  'outdated tab': async (page) => { await openSlow(page, 'slow_too'); await command(page); await outdated(page).waitFor(); },
   'styled text': (page) => open(page, 'fancy'),
   text: (page) => open(page, 'a_string'),
   editor: async (page) => { await open(page, 'a_string'); await button(page, 'Edit').click(); },
@@ -141,6 +152,41 @@ const views = {
 };
 
 const keyboard = {
+  'a tab that is slow to load is not loaded after each command': async (page) => {
+    await openSlow(page, 'slow_drawing');
+    const picture = () => body(page).locator('img').getAttribute('src');
+    const settled = async () => { await page.waitForTimeout(1800); return picture(); };
+    const first = await settled();
+    await command(page);
+    await outdated(page).waitFor();
+    await command(page);
+    assert.equal(await settled(), first);
+    // Its button loads it, and gives the focus to the tab.
+    await outdated(page).getByRole('button', { name: 'Refresh' }).press('Enter');
+    await until(async () => assert.notEqual(await picture(), first));
+    assert.ok(await outdated(page).isHidden());
+    await focused(page, { role: 'tab' });
+    const second = await settled();
+    await command(page);
+    await outdated(page).waitFor();
+    // So does the refresh of all variables, and another value.
+    await page.locator('#refresh').click();
+    await until(async () => assert.notEqual(await picture(), second));
+    assert.ok(await outdated(page).isHidden());
+    const third = await settled();
+    await command(page, ['slow_drawing']);
+    await until(async () => assert.notEqual(await picture(), third));
+    assert.ok(await outdated(page).isHidden());
+  },
+  'a tab that loads quickly does so after each command': async (page) => {
+    await open(page, 'a_vector');
+    const asked = [];
+    await page.exposeFunction('asked', (type) => asked.push(type));
+    await page.evaluate(() => { const send = ws.send.bind(ws); ws.send = (m) => { window.asked(JSON.parse(m).type); send(m); }; });
+    await command(page);
+    await until(async () => assert.ok(asked.includes('describe')));
+    assert.ok(await outdated(page).isHidden());
+  },
   'styled text looks styled, and is still the same text': async (page) => {
     await open(page, 'fancy');
     const pre = body(page).locator('.text');
@@ -789,7 +835,7 @@ const keyboard = {
   },
   'filters and messages are announced': async (page) => {
     await page.locator('#filter').fill('a_s');
-    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 26'));
+    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 29'));
     await page.locator('#filter').fill('');
     await open(page, 'a_table');
     await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));
@@ -923,9 +969,11 @@ async function runCheck({ name, colorScheme = 'light', run }) {
 await runCheck({ name: 'the page starts', run: async () => {} });
 if (failed) checks.length = 0;
 
-// A few at a time.
-const queue = [...checks];
+// A few at a time, but those of slow tabs on their own, as an edit made in another check loads all tabs again.
+const alone = (c) => /slow to load|outdated tab/.test(c.name);
+const queue = checks.filter((c) => !alone(c));
 await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await runCheck(queue.shift()); }));
+for (const c of checks.filter(alone)) await runCheck(c);
 await browser.close();
 julia.removeAllListeners('exit');
 julia.stdin.end();

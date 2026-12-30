@@ -268,6 +268,7 @@ One should be able to run the variable explorer when debugging - either through 
 - Values aren't read while a command is running, even with two interactive threads. Anything that isn't loaded yet will show up once it's done.
 - While a program waits for input in the REPL (e.g. a `REPL.TerminalMenus` menu or `readline()`), you can open variables but not edit them. Only variables of the module are listed, not the local variables of the program.
 - If a type takes long to show, its preview is left out of the list. The value still loads when you open it.
+- A tab that takes long to load, such as a plot or a big sorted table, isn't loaded again after each command, as the REPL would have to wait for it. It then says that it may be out of date, and has a **Refresh** button. It still loads by itself if its variable gets another value.
 - With two interactive threads, the REPL still waits while a value is being read (e.g. when exporting a large table).
 - If a background task changes something _inside_ a variable (e.g. `v[1] = 99`), it will only show up after the next REPL command, or when you [refresh](@ref refresh_explorer).
 - The value of an observable can't be edited, as setting it would run its listeners. A new value (`x[] = 5`) shows up by itself, also from a background task, but a change inside it (`x[][1] = 5`) doesn't.

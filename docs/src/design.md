@@ -55,7 +55,8 @@ Some rules the code has to follow:
 - **Don't let a slow value hold up the REPL.** It has to wait while the first thread reads something.
   So if a type's preview is slow, the list leaves it out from then on (see `src/slow.jl`). One that
   takes over 2 seconds is left behind. Julia can't stop a `show` method that never yields though, so
-  that still blocks the REPL.
+  that still blocks the REPL. For the same reason, a tab that was slow to load doesn't load again after
+  each command, but only when its variable gets another value, size or preview, or when you refresh it.
 - **Don't start tasks from the hook.** It runs in the REPL's task, and starting one there changes the
   random numbers of the tasks that the user starts.
 - **Keep the tracker's tasks off Julia's first thread.** Ctrl+C interrupts what that thread ran last,

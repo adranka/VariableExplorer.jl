@@ -11,7 +11,8 @@
 # they were made against and are refused if the variable has changed since. The first two also
 # carry the value the window showed, which must still be there. While the REPL runs a
 # command, requests that read a value are refused with `busy`; the `update` that follows
-# the command tells the window to ask again. While a command waits for input, as a menu does,
+# the command tells the window to ask again. A reply says how many `seconds` it took to make, as the
+# window doesn't load a slow tab again after each command. While a command waits for input, as a menu does,
 # values can be read but not edited.
 #
 # Copying and exporting go over plain HTTP instead (`/data`), so that a big value can be
@@ -566,8 +567,13 @@ function handle_message(srv::ExplorerServer, msg::AbstractDict)
     return _reply(msg) do
         scoped = _scoped(srv, msg)
         # A connection lives across REPL commands; only the latest world sees new globals.
-        answer() = _reply(() -> Dict{String,Any}("type" => "reply", "id" => get(msg, "id", nothing), "ok" => true,
-            "data" => Base.invokelatest(dispatch, scoped, type, msg)), msg)
+        function answer()
+            timed = @timed _reply(() -> Dict{String,Any}("type" => "reply", "id" => get(msg, "id", nothing), "ok" => true,
+                "data" => Base.invokelatest(dispatch, scoped, type, msg)), msg)
+            # The REPL had to wait for this long, so the window doesn't repeat a slow one after each command.
+            timed.value["seconds"] = max(0.0, _owntime(timed))
+            return timed.value
+        end
         # An error is handled where it happened, so that the log says where that was.
         type in VALUELESS ? answer() : with_values(answer, scoped)
     end
@@ -581,8 +587,10 @@ function _reply(f, msg)
     catch err
         _log_error("A request failed", err; type = get(msg, "type", nothing), name = get(msg, "name", nothing), path = get(msg, "path", nothing))
         gone = err isa Union{VariableGone,EntryGone}
-        return Dict{String,Any}("type" => "reply", "id" => id, "ok" => false, "gone" => gone, "busy" => err isa Busy,
+        reply = Dict{String,Any}("type" => "reply", "id" => id, "ok" => false, "gone" => gone, "busy" => err isa Busy,
             "error" => _truncate(sprint(showerror, err), 2000))
+        err isa TookTooLong && (reply["seconds"] = err.seconds)
+        return reply
     end
 end
 
@@ -843,9 +851,13 @@ function on_log(::ExplorerServer, msg)
     return nothing
 end
 
+"Tell the windows that the next `update` is for a refresh, after which tabs that are slow to load do so too."
+_announce_refresh(srv::ExplorerServer) = broadcast_message(srv, Dict{String,Any}("type" => "refresh"))
+
 "Read all values again. The `update` that follows says when it is done."
 function on_refresh(srv::ExplorerServer, msg)
     busy = !srv.tracker.isidle()
+    _announce_refresh(srv)
     _request_rescan(srv)
     return Dict{String,Any}("busy" => busy)
 end
