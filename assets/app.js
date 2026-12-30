@@ -2923,6 +2923,16 @@ function showMenu(ev, items) {
   menuEl.querySelectorAll('button')[Math.max(0, items.findIndex((it) => it.focus))].focus();
 }
 
+// The menu of a link. A browser has its own, but Electron has none.
+document.addEventListener('contextmenu', (e) => {
+  const link = e.target.closest?.('a[target="_blank"]');
+  if (!link || !window.electronZoom || e.defaultPrevented) return;
+  showMenu(e, [
+    { label: 'Open link in browser', action: () => link.click() },
+    { label: 'Copy link', action: () => copyText(link.href, 'Copied the link') },
+  ]);
+});
+
 // Shift+F10 and the menu key open the menu of what has the focus. Not all systems do this themselves,
 // and those that do may put the menu elsewhere.
 document.addEventListener('keydown', (e) => {

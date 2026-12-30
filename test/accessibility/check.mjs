@@ -741,6 +741,22 @@ const keyboard = {
     });
     assert.equal(html, '<p>a bcd</p><h4>e</h4>f');
   },
+  'a link has a menu in Electron': async (page) => {
+    await page.evaluate(() => { window.copied = []; copyText = (...args) => copied.push(args[0]); });
+    await open(page, 'a_struct');
+    await button(page, 'Docs').click();
+    const link = body(page).locator('.docs a', { hasText: 'a link' });
+    await link.click({ button: 'right' });       // a browser has its own menu
+    assert.equal(await page.locator('.menu').count(), 0);
+    await page.evaluate(() => { window.electronZoom = {}; });
+    await link.focus();
+    await page.keyboard.press('Shift+F10');
+    await page.getByRole('menuitem', { name: 'Open link in browser' }).waitFor();
+    await axe(page, 'menu of a link');
+    await page.getByRole('menuitem', { name: 'Copy link' }).press('Enter');
+    assert.deepEqual(await page.evaluate(() => copied), ['https://julialang.org/']);
+    await until(async () => assert.equal(await link.evaluate((n) => n === document.activeElement), true));
+  },
   'the editor gives the focus back': async (page) => {
     await open(page, 'a_string');
     await button(page, 'Edit').press('Enter');

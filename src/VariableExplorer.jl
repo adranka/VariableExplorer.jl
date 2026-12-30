@@ -253,6 +253,7 @@ const WINDOW_OPTIONS = Dict{String,Any}(
     "width" => 1200,
     "height" => 750,
     "autoHideMenuBar" => true,
+    "show" => false,          # ELECTRON_SHOW does
     "icon" => joinpath(ASSETS, Sys.iswindows() ? "logo.ico" : "logo.png"),
     "webPreferences" => Dict{String,Any}(
         # The page is plain web content; it needs no access to Node.
@@ -290,6 +291,21 @@ const ELECTRON_DOWNLOADS = """
       const dir = new URL(item.getURL()).searchParams.get('dir');
       if (dir) item.setSaveDialogOptions({ defaultPath: path.join(dir, item.getFilename()) });
     } catch (e) {}
+  });
+  return true;
+})()
+"""
+
+# Links, as in docstrings, open in the default browser. Electron would open them in a window of its own.
+const ELECTRON_LINKS = """
+(() => {
+  if (global.__variableExplorerLinks) return true;
+  global.__variableExplorerLinks = true;
+  electron.app.on('browser-window-created', (event, win) => {
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:/i.test(url)) electron.shell.openExternal(url).catch((err) => console.error('VariableExplorer:', err));
+      return { action: 'deny' };
+    });
   });
   return true;
 })()
@@ -346,12 +362,33 @@ const ELECTRON_WINDOW_SIZE = """
     win.on('closed', () => {
       try { if (state) fs.writeFileSync(file, JSON.stringify(state)); } catch (e) {}
     });
-    if (saved.maximized === true) win.maximize();
+    win.once('show', () => { if (saved.maximized === true) win.maximize(); });
   });
   if (!(saved.width >= 300 && saved.height >= 200)) return {};
   // The screen may be smaller than the last time.
   const screen = electron.screen.getPrimaryDisplay().workAreaSize;
   return { width: Math.min(saved.width, screen.width), height: Math.min(saved.height, screen.height) };
+})()
+"""
+
+# Until the page is drawn, a window has a background of its own, which is white by default. So run this
+# just before one is opened, to show it only once it has the background of the theme. The user's choice
+# is in a cookie of the page (see assets/theme.js), which takes a moment to read. The colors are those of
+# `--bg` in assets/style.css.
+const ELECTRON_SHOW = """
+(() => {
+  electron.app.once('browser-window-created', async (event, win) => {
+    let theme;
+    try {
+      const { cookies } = electron.session.defaultSession;
+      theme = (await cookies.get({ url: PAGE_URL, name: 'variable_explorer_theme' }))[0]?.value;
+    } catch (e) {}
+    if (win.isDestroyed()) return;
+    const dark = theme === 'dark' || (theme !== 'light' && electron.nativeTheme.shouldUseDarkColors);
+    win.setBackgroundColor(dark ? '#181a1f' : '#ffffff');
+    win.show();
+  });
+  return true;
 })()
 """
 
@@ -380,10 +417,12 @@ function _open_window!(ex::Explorer)
             app = ex.app = log === nothing ? start(devnull) : _open_private(start, electron_log(log))
             run(app, replace(ELECTRON_WATCHDOG, "JULIA_PID" => string(getpid())))
             run(app, ELECTRON_DOWNLOADS)
+            run(app, ELECTRON_LINKS)
             Sys.isapple() || run(app, ELECTRON_ZOOM)
             Sys.isapple() && run(app, ELECTRON_DOCK_ICON)
         end
         options = merge(WINDOW_OPTIONS, run(app, ELECTRON_WINDOW_SIZE))
+        run(app, replace(ELECTRON_SHOW, "PAGE_URL" => JSON.json(url)))
         ex.window = Electron.Window(app, Electron.URI(url); options)
     catch err
         @warn "VariableExplorer: couldn't open an Electron window, so opening your browser instead." exception = err

@@ -1,6 +1,6 @@
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#ffffff, #181a1f);
+  --bg: light-dark(#ffffff, #181a1f);   /* also in ELECTRON_SHOW, in src/VariableExplorer.jl */
   --bg-pane: light-dark(#f6f7f9, #1f2228);
   --bg-hover: light-dark(#eceef2, #2a2e36);
   --fg: light-dark(#1d2129, #e4e6eb);
