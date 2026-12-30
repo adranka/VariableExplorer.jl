@@ -28,6 +28,8 @@ function write_jld2(file::AbstractString, vars)
         elseif isclosure(v)
             # JLD2 writes the captured variables, but in another session there is no code to go with them.
             push!(skipped, _skipped(name, "a function that has captured variables can't be saved"))
+        elseif _hastask(v)
+            push!(skipped, _skipped(name, "it has a task inside, which can't be saved"))
         elseif occursin('/', String(name))
             push!(skipped, _skipped(name, "names with a slash can't be saved"))
         else
@@ -43,6 +45,13 @@ function write_jld2(file::AbstractString, vars)
         deleteat!(left, k)
     end
 end
+
+"""
+Whether there is a `Task` inside `x`, such as one that waits for a channel, or whose failure closed it.
+JLD2 would write it, but loading it crashes Julia at the next garbage collection.
+"""
+_hastask(@nospecialize(x)) =
+    !(x isa AbstractArray && isremote(x)) && _anyinside(v -> v isa Task, x)     # only the elements of a remote array are saved
 
 "What to write to a file for `x`: `x` itself, unless it is an array whose elements are elsewhere."
 tosave(@nospecialize(x)) = x isa AbstractArray ? hostcopy(x) : x
@@ -129,7 +138,13 @@ function _read_jld2(file, only)
     skipped = Dict{String,Any}[]
     needed = Set{String}()
     # JLD2 calls this for each type in the file.
-    typemap = (io, path, params) -> (_note_package!(needed, path); JLD2.default_typemap(io, path, params))
+    function typemap(io, path, params)
+        # `write_jld2` leaves tasks out, but other files can have them, and one that is loaded crashes Julia.
+        # Only making a task is an error: with `TYPE_AS_DATA`, this is just a parameter, as in `Vector{Task}`.
+        path == "Core.Task" && !JLD2.TYPE_AS_DATA[] && error("it has a task inside, which can't be loaded")
+        _note_package!(needed, path)
+        return JLD2.default_typemap(io, path, params)
+    end
     _quietly() do
         JLD2.jldopen(file, "r"; typemap) do io
             for name in keys(io)

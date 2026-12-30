@@ -35,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Arrays whose elements can't be set, such as a `LogRange`, `codeunits(s)` or a view of a range, are no longer offered for editing.
 - Switching to another section or view of a tab, such as **Raw text** or **Image**, while its text is being edited no longer leaves the tab blank. The edit stays open, and a note says that it isn't saved yet. It also stays open if the variable becomes something else or can't be shown meanwhile.
 - Links in docstrings and styled strings open in your default browser instead of another Electron window. Right click one to copy it.
+- Loading a JLD2 file no longer crashes Julia if a variable in it has a task inside, such as a channel that a task was waiting for. Such variables are left out when saving and loading, and a message says so.
 - The window no longer flashes white when it opens in the dark theme.
 - Fields of Julia's own objects, such as locks, channels and IO buffers, can no longer be edited, as that could block or crash Julia. A `Ref` or `Threads.Atomic` still can.
 

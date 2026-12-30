@@ -3925,6 +3925,25 @@ end
     @test d[:gpu] isa Vector{Int} && d[:gpu] == 1:3
     @test !VE._isrebuilt(d[:point])
 
+    # A task inside a value crashes Julia once it is loaded, so it is neither saved nor loaded.
+    waiting, failed = Channel{Int}(1), Channel{Int}(_ -> error("no"), 1)
+    putter = @async (put!(waiting, 1); put!(waiting, 2))
+    @test timedwait(() -> !isempty(waiting.cond_put.waitq) && !isopen(failed), 30) == :ok
+    idle = Channel{Int}(2)
+    put!(idle, 5)
+    vars = [:failed => failed, :idle => idle, :list => Any[Dict(1 => putter)], :none => Task[], :waiting => waiting]
+    result = VE.write_jld2(file, vars)
+    @test result.saved == ["idle", "none"] && [s["name"] for s in result.skipped] == ["failed", "list", "waiting"]
+    @test all(s -> occursin("task inside", s["reason"]), result.skipped)
+    # A file that was made in another way can have them.
+    VE._quietly(() -> VE.JLD2.jldopen(io -> foreach(((k, v),) -> io[String(k)] = v, vars), file, "w"))
+    (; vars, skipped) = VE.read_jld2(file)
+    GC.gc()
+    @test first.(vars) == [:idle, :none] && take!(vars[1][2]) == 5 && vars[2][2] isa Vector{Task}
+    @test [s["name"] for s in skipped] == ["failed", "list", "waiting"]
+    @test all(s -> occursin("task inside", s["reason"]), skipped)
+    @test take!(waiting) == 1 && take!(waiting) == 2       # lets the task finish
+
     # What is of no use in another process is dropped, once for each value.
     VE.afterload!(d::Drawn) = (push!(d.calls, length(d.screens)); empty!(d.screens); nothing)
     drawn = Drawn([1, 2], Int[])

@@ -152,6 +152,7 @@ shown.
 | `_isrebuilt` in `src/jld2.jl` | The names of types that JLD2 makes up contain `JLD2.Reconstructed` | Variables whose type is missing aren't marked, and **Fix types** isn't offered | yes |
 | `_note_package!` in `src/jld2.jl` | The path of a type in a file starts with the name of its package | Packages that a file needs aren't loaded | yes |
 | `_packages_jld2` in `src/jld2.jl` | A file lists all its types in the group `_types`, and `JLD2.load_attributes` (has a docstring) reads their names | Packages that a file needs aren't loaded | yes |
+| `_read_jld2` in `src/jld2.jl` | `JLD2.TYPE_AS_DATA` is `false` while JLD2 reads the type of a value it is about to make, and it calls that of a task `Core.Task` | Loading a file fails, or crashes Julia if a value in it has a task inside | yes |
 | The same file | `JLD2.Group`, `JLD2.JLDWriteSession` and `JLD2.default_typemap` (have docstrings) | Saving or loading fails | yes |
 
 ### HTTP 2.17
