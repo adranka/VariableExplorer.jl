@@ -3278,6 +3278,29 @@ end
     end
 end
 
+@testset "cached tables are kept" begin
+    # Otherwise a table that replaces one that is gone could get its `objectid`, and show its columns or order.
+    m = Module(:KeptTables)
+    Core.eval(m, :(c = Any[nothing]))
+    srv, ask, _ = asker(m)
+    path = [Dict("i" => 1)]
+    sorted = "sort" => [Dict("col" => 0, "desc" => true)]
+    @noinline function show_table()
+        x = m.c[1] = [(a = 1,), (a = 2,)]
+        @test ask("slice", "c", "path" => path, sorted)["rows"] == [[2], [1]]
+        return WeakRef(x)
+    end
+    shown = show_table()
+    entries = collect(srv.tablecache)
+    @test length(entries) == 2 && all(e -> e.second[1] === shown.value, entries)
+    entries = nothing
+    m.c[1] = nothing                                  # by a task: no command, so the cache stays
+    GC.gc()
+    @test shown.value !== nothing
+    m.c[1] = [(a = 3,), (a = 4,)]
+    @test ask("slice", "c", "path" => path, sorted)["rows"] == [[4], [3]]
+end
+
 @testset "undoing cell edits" begin
     m = Module(:UndoTest)
     Core.eval(m, :(v = [0.1, 2.0]; A = zeros(Int, 2, 2, 2); t = (a = [1, 2], b = ["x", "y"]); u = Vector{Any}(undef, 1); d = Dict("k" => (w = v,))))
@@ -3497,6 +3520,7 @@ end
         fixed = Base.ImmutableDict("a" => 1)
         kwargs = pairs((a = 1,))
         indexed = pairs([1, 2])
+        inline = [(p = pairs([1, 2]),)]
         inset = Set([Dict("a" => 1)])
         nested = (Dict("in" => Dict("deep" => 1)),)
         big = Dict(i => i for i in 1:2500)
@@ -3575,6 +3599,16 @@ end
     set("nested", at("nested", "\"deep\"", deep), "6")
     m.nested[1]["in"] = Dict("deep" => 6)
     @test_throws "dictionary was replaced" undo("nested", deep)
+    # Another dictionary can get the `objectid` of one that is gone, so that isn't what tells them apart.
+    set("nested", at("nested", "\"deep\"", deep), "7")
+    @test last(srv.undo).object isa WeakRef && last(srv.undo).object.value === m.nested[1]["in"]
+    @test undo("nested", deep)["value"] == 6
+    # An immutable dictionary inside another value is copied when it is read.
+    inline = [Dict("i" => 1), Dict("f" => 1)]
+    set("inline", at("inline", "1", inline), "9")
+    @test m.inline[1].p[1] == 9
+    GC.gc()
+    @test undo("inline", inline)["value"] == 1 && m.inline[1].p[1] == 1
     srv.readonly = true
     @test isempty(marked("d"))
 end

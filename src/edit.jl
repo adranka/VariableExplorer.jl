@@ -354,12 +354,18 @@ struct EntryEdit
     tab::String
     root::UInt
     path::Any
-    object::UInt     # `objectid` of the dictionary, to notice that another took its place
+    object::Union{WeakRef,UInt}  # the dictionary, to notice that another took its place (see `_dictmark`)
     old::Any
     new::Any
 end
 
 const Edit = Union{CellEdit,FieldEdit,EntryEdit}
+
+# Another dictionary can get the `objectid` of one that is gone. An immutable one, such as `pairs([1, 2])`, may be
+# stored inside another value and copied when it is read, so a `WeakRef` to it would soon be empty.
+_dictmark(@nospecialize(d)) = ismutable(d) ? WeakRef(d) : objectid(d)
+_ismarked(@nospecialize(d), mark::WeakRef) = d === mark.value
+_ismarked(@nospecialize(d), mark::UInt) = !ismutable(d) && objectid(d) == mark
 
 "The value of a cell as `Some(value)`, or `nothing` if it is `#undef`."
 function cell_content(@nospecialize(x), row::Integer, col::Integer)
@@ -390,7 +396,7 @@ end
 
 "Put back the value that `key` of the dictionary `d` had before the edit `e`, and return it. Refused as for a cell."
 function undo_entry!(d::AbstractDict, @nospecialize(key), e::EntryEdit)
-    objectid(d) == e.object || throw(EditError("can't undo: the dictionary was replaced after the edit"))
+    _ismarked(d, e.object) || throw(EditError("can't undo: the dictionary was replaced after the edit"))
     found = entry_content(d, key)
     found !== nothing && isequal(something(found), e.new) || throw(EditError("can't undo: the entry changed after the edit"))
     return _store_entry!(d, key, e.old)
@@ -579,4 +585,4 @@ set_place!(p::EntryPlace, text::AbstractString, @nospecialize(old)) = _store_ent
 "The edit to undo, for the place that `path` leads to."
 place_edit(p::FieldPlace, name, tab, root, path, @nospecialize(old), @nospecialize(new)) = FieldEdit(name, tab, root, path, WeakRef(p.x), old, new)
 place_edit(p::CellPlace, name, tab, root, path, @nospecialize(old), @nospecialize(new)) = CellEdit(name, tab, root, p.path, p.row, p.col, Some(old), new)
-place_edit(p::EntryPlace, name, tab, root, path, @nospecialize(old), @nospecialize(new)) = EntryEdit(name, tab, root, path, objectid(p.d), old, new)
+place_edit(p::EntryPlace, name, tab, root, path, @nospecialize(old), @nospecialize(new)) = EntryEdit(name, tab, root, path, _dictmark(p.d), old, new)

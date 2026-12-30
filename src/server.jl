@@ -712,16 +712,11 @@ end
 
 function _columns(srv::ExplorerServer, name, path, x)
     x isa PivotOutput && return x
-    key = string(name, "|", JSON.json(path), "|", objectid(x))
-    cached = @lock srv.lock get(srv.tablecache, key, nothing)
-    cached === nothing || return cached
-    cols = tablecolumns(x)
-    @lock srv.lock srv.tablecache[key] = cols
-    return cols
+    return _cached(() -> tablecolumns(x), srv, string(name, "|", JSON.json(path), "|", objectid(x)), x)
 end
 
 # The rows of a table after sorting and filtering, cached until the next command so that
-# scrolling doesn't sort again.
+# scrolling doesn't sort again. As in `_cached`, `x` is kept with them.
 function _view_rows(srv::ExplorerServer, name, path, x, cols, msg)
     sortspec = something(get(msg, "sort", nothing), Any[])
     filterspec = something(get(msg, "filter", nothing), Any[])
@@ -729,9 +724,9 @@ function _view_rows(srv::ExplorerServer, name, path, x, cols, msg)
     key = string("view|", name, "|", JSON.json(path), "|", objectid(x))
     spec = JSON.json((sortspec, filterspec))
     cached = @lock srv.lock get(srv.tablecache, key, nothing)
-    cached !== nothing && cached[1] == spec && return cached[2]
+    cached !== nothing && cached[2] == spec && return cached[3]
     rows = table_rows(cols, sortspec, filterspec)
-    @lock srv.lock srv.tablecache[key] = (spec, rows)
+    @lock srv.lock srv.tablecache[key] = (x, spec, rows)
     return rows
 end
 
