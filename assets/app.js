@@ -2744,7 +2744,10 @@ async function saveVariables(ref = { scope: shownScope }) {
     document.body.append(a);
     a.click();
     a.remove();
-    if (info.skipped.length) toast(`The file has ${countVariables(info.saved.length)}, but not:\n${skippedText(info.skipped)}`, true);
+    const lines = [];
+    if (info.skipped.length) lines.push(`The file has ${countVariables(info.saved.length)}, but not:\n${skippedText(info.skipped)}`);
+    if (info.warnings.length) lines.push(`Saved, but this won't work once loaded:\n${skippedText(info.warnings)}`);
+    if (lines.length) toast(lines.join('\n'), true);
   } catch (err) {
     toast(errorText(err.message), true);
   } finally {

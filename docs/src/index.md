@@ -201,7 +201,8 @@ The variable explorer allows one to save and load Julia variables. This is done 
 - **Load…** loads a file into the module being shown. It will ask before replacing any variables.
 
 A few things to be aware of:
-- Not everything can be saved, such as tasks, locks, open files and closures, or a channel that a task is waiting for. You'll get a message with what was left out.
+- Not everything can be saved, such as tasks, locks and closures, or a channel that a task is waiting for. You'll get a message with what was left out.
+- Files, streams, processes and timers work only in the Julia session that made them. A variable with one inside is saved, with a warning, and it is closed when you load it.
 - GPU and distributed arrays are saved as a regular `Array`.
 - If the variables need a package (e.g. DataFrames), it gets loaded as well, as long as it's in your
   environment. You still need to call `using DataFrames` to work with it in the REPL.

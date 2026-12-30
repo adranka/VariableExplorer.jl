@@ -68,6 +68,7 @@ Core.eval(m, quote
     a_pen = Pen(green)             # not a field of `a_model`, which another check edits at the same time
     const a_const = 1
     vectors = [[1, 2, 3], [4, 5]]
+    with_timer = (1, Timer(1e6))
     declared::Int = 1
     enums = [red, green, blue]
     a_dict = Dict("k$i" => i for i in 1:1200)

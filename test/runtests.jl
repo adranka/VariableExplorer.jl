@@ -3950,6 +3950,37 @@ end
     @test all(s -> occursin("task inside", s["reason"]), skipped)
     @test take!(waiting) == 1 && take!(waiting) == 2       # lets the task finish
 
+    # Files, streams, processes and timers are saved with a warning, and closed once loaded.
+    path = joinpath(mktempdir(), "text")
+    write(path, "hello")
+    io, out, timer, async = open(path), open(path * "2", "w"), Timer(1000), Base.AsyncCondition()
+    lowlevel = Base.Filesystem.open(path, Base.JL_O_RDONLY)
+    server = Sockets.listen(Sockets.localhost, 0)
+    process = open(`$(Base.julia_cmd()) --startup-file=no -e "read(stdin)"`, "r+")
+    vars = [:async => Any[async], :file => Any[io, out], :fine => (ReentrantLock(), IOBuffer("a"), r"a", devnull), :io => io,
+        :lowlevel => Ref(lowlevel), :none => IOStream[], :process => Dict(1 => process), :server => [server],
+        :streams => [Sockets.UDPSocket(), Pipe()], :task => (io, putter, io), :timer => (1, timer)]
+    result = VE.write_jld2(file, vars)
+    @test only(result.skipped)["name"] == "task" && occursin("task inside", only(result.skipped)["reason"])
+    @test [w["name"] for w in result.warnings] == ["async", "file", "io", "lowlevel", "process", "server", "streams", "timer"]
+    @test [w["reason"] for w in result.warnings[2:3]] == ["it has a file stream inside", "it is a file stream"]
+    @test isopen(io) && isopen(out) && isopen(timer) && isopen(server) && read(io, String) == "hello"     # those saved are as they were
+    (; vars, skipped) = VE.read_jld2(file)
+    @test isempty(skipped) && length(vars) == 10
+    d = Dict(vars)
+    # Using the files, or closing any, crashed Julia.
+    @test !any(isopen, [d[:file]; d[:io]; d[:lowlevel][]; d[:timer][2]; d[:async]])
+    foreach(x -> @test_throws(ArgumentError, close(x)), [d[:server]; d[:streams]])
+    @test_throws ArgumentError write(d[:file][2], "a")
+    @test eof(d[:file][1])
+    @test_throws Exception read(d[:lowlevel][])
+    foreach(close, [d[:file]; d[:io]; d[:lowlevel][]; d[:timer][2]; d[:async]])
+    kill(d[:process][1])
+    foreach(x -> sprint(show, MIME"text/plain"(), x), values(d))
+    d = nothing
+    GC.gc()
+    foreach(close, (io, out, lowlevel, timer, async, server, process))
+
     # What is of no use in another process is dropped, once for each value.
     VE.afterload!(d::Drawn) = (push!(d.calls, length(d.screens)); empty!(d.screens); nothing)
     drawn = Drawn([1, 2], Int[])

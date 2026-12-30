@@ -4,8 +4,17 @@
 # temporary folder, and uploads the one to load. So the page never names a path on disk, and
 # saving and loading work the same in a browser.
 
-# These would be written without an error, but are of no use, or unsafe, once loaded.
-const UNSAVEABLE = Union{Task,Ptr,Timer,IOStream,Base.LibuvStream,Base.AbstractLock}
+# These would be written without an error, but are of no use once loaded. A task even crashes Julia at the next garbage
+# collection, so it isn't saved inside another value either, nor loaded.
+const UNSAVEABLE = Union{Task,Ptr,Base.AbstractLock}
+
+# These work only in the process that made them. They are saved, with a warning, and loaded as closed: see `afterload!`.
+const OF_PROCESS = Union{IOStream,Base.Filesystem.File,Base.LibuvStream,Base.LibuvServer,Base.Process,Timer,Base.AsyncCondition}
+
+_processname(::Type{<:Union{IOStream,Base.Filesystem.File}}) = "a file stream"
+_processname(::Type{<:Union{Base.LibuvStream,Base.LibuvServer}}) = "a stream or connection"
+_processname(::Type{Base.Process}) = "a process"
+_processname(::Type{<:Union{Timer,Base.AsyncCondition}}) = "a timer or event"
 
 _reason(::StackOverflowError) = "it is nested too deeply"
 _reason(err) = _truncate(String(first(eachsplit(sprint(showerror, err), '\n'))), 200)
@@ -13,33 +22,38 @@ _reason(err) = _truncate(String(first(eachsplit(sprint(showerror, err), '\n'))),
 _skipped(name, reason) = Dict{String,Any}("name" => String(name), "reason" => reason)
 
 """
-    write_jld2(file, vars) -> (; saved, skipped)
+    write_jld2(file, vars) -> (; saved, skipped, warnings)
 
 Write `vars`, a list of name => value, to a JLD2 file. A variable that can't be written is
-left out, and is in `skipped` with the reason. GPU and distributed arrays are written as an
+left out, and is in `skipped` with the reason. `warnings` has those that hold something that won't work once loaded. GPU and distributed arrays are written as an
 ordinary `Array`.
 """
 function write_jld2(file::AbstractString, vars)
     skipped = Dict{String,Any}[]
     left = Pair{Symbol,Any}[]
+    warnings = Dict{String,Any}[]
     for (name, v) in vars
         if v isa UNSAVEABLE
             push!(skipped, _skipped(name, "a $(nameof(typeof(v))) can't be saved"))
         elseif isclosure(v)
             # JLD2 writes the captured variables, but in another session there is no code to go with them.
             push!(skipped, _skipped(name, "a function that has captured variables can't be saved"))
-        elseif _hastask(v)
+        elseif (inside = _process_inside(v)) === Task
             push!(skipped, _skipped(name, "it has a task inside, which can't be saved"))
         elseif occursin('/', String(name))
             push!(skipped, _skipped(name, "names with a slash can't be saved"))
         else
             push!(left, name => v)
+            inside === nothing || push!(warnings, _skipped(name, v isa OF_PROCESS ? "it is $(_processname(inside))" : "it has $(_processname(inside)) inside"))
         end
     end
     # A write that fails leaves a partial entry in the file, so start again without it.
     while true
         bad = _quietly(() -> _try_write_jld2(file, left))
-        bad === nothing && return (; saved = String[String(first(p)) for p in left], skipped)
+        if bad === nothing
+            saved = String[String(first(p)) for p in left]
+            return (; saved, skipped, warnings = filter!(w -> w["name"] in saved, warnings))
+        end
         k, err = bad
         push!(skipped, _skipped(first(left[k]), _reason(err)))
         deleteat!(left, k)
@@ -47,11 +61,18 @@ function write_jld2(file::AbstractString, vars)
 end
 
 """
-Whether there is a `Task` inside `x`, such as one that waits for a channel, or whose failure closed it.
-JLD2 would write it, but loading it crashes Julia at the next garbage collection.
+The type of a value inside `x`, or of `x` itself, that belongs to this process: `Task` if there is one, such as one that
+waits for a channel, or whose failure closed it. Otherwise one of `OF_PROCESS`, or `nothing`.
 """
-_hastask(@nospecialize(x)) =
-    !(x isa AbstractArray && isremote(x)) && _anyinside(v -> v isa Task, x)     # only the elements of a remote array are saved
+function _process_inside(@nospecialize(x))
+    x isa AbstractArray && isremote(x) && return nothing        # only its elements are saved
+    found = Ref{Any}(nothing)
+    _anyinside(x) do v
+        v isa Union{Task,OF_PROCESS} && (found[] = v isa Task ? Task : typeof(v))
+        return v isa Task
+    end
+    return found[]
+end
 
 "What to write to a file for `x`: `x` itself, unless it is an array whose elements are elsewhere."
 tosave(@nospecialize(x)) = x isa AbstractArray ? hostcopy(x) : x
@@ -218,6 +239,21 @@ another process than the one that saved it. The extensions in `ext` add methods.
 """
 afterload!(@nospecialize(v)) = nothing
 
+# What a file, stream or socket refers to was of the process that saved it. Closing one that was loaded, or writing to
+# it, can crash Julia, or change another file that has the same number now. So they are made as after `close`.
+const CLOSED_FILE = let io = open(@__FILE__)
+    close(io)
+    copy(io.ios)
+end
+function afterload!(io::IOStream)
+    io.ios = copy(CLOSED_FILE)
+    io.handle = pointer(io.ios)
+    return nothing
+end
+afterload!(io::Base.Filesystem.File) = (io.open = false; io.handle = Base.INVALID_OS_HANDLE; nothing)
+afterload!(io::Union{Base.LibuvStream,Base.LibuvServer}) = (io.handle = C_NULL; io.status = Base.StatusClosed; nothing)
+afterload!(t::Union{Timer,Base.AsyncCondition}) = (close(t); nothing)      # their handle is null, as of a closed one
+
 _afterload_all!(@nospecialize(x)) = (_anyinside(v -> (afterload!(v); false), x); nothing)
 
 """
@@ -352,7 +388,7 @@ function save_variables(srv::ExplorerServer, scoped::ExplorerServer, name)
     old === nothing || _discard(old[2])
     title = name === nothing ? "variables" : name
     return Dict{String,Any}("id" => id, "filename" => export_filename(title, nothing; ext = ".jld2"), "dir" => pwd(),
-        "saved" => result.saved, "skipped" => result.skipped)
+        "saved" => result.saved, "skipped" => result.skipped, "warnings" => result.warnings)
 end
 
 _discard(file) = try

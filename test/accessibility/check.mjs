@@ -316,6 +316,12 @@ const keyboard = {
     await button(page, 'Save').click();
     await until(async () => assert.match(await page.locator('.toast.bad').last().textContent(), /^`x \+ 1` isn't a valid/));
   },
+  'saving warns of what will not work once loaded': async (page) => {
+    const download = page.waitForEvent('download', { timeout: 60000 });    // the first save compiles much
+    await page.locator('#save').click();
+    await download;
+    await until(async () => assert.match(await page.locator('.toast.bad').textContent(), /this won't work once loaded:\nwith_timer: it has a timer or event inside/));
+  },
   'a value of a dictionary is edited in a tree': async (page) => {
     await open(page, 'small_dict');
     const shows = (text) => until(async () => assert.ok((await body(page).locator('[role="treeitem"] .val').first().textContent()).endsWith(text)));
@@ -783,7 +789,7 @@ const keyboard = {
   },
   'filters and messages are announced': async (page) => {
     await page.locator('#filter').fill('a_s');
-    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 25'));
+    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 26'));
     await page.locator('#filter').fill('');
     await open(page, 'a_table');
     await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));
