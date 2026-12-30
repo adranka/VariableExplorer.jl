@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The styling of a styled string can be edited, with a preview. Click **Edit**, select some text, and **Font face** below it changes its font, height, weight, slant, colors, underline, strikethrough and inverse, and which named faces it inherits from.
 - Values of dictionaries can be edited like fields of mutable structs, and the edits undone. This includes other types of dictionary that allow it, such as those of DataStructures.jl and Dictionaries.jl.
 - A cell that is open in its own tab can be edited there, if its array or table can be. This is also how to edit text with several lines, or the styling of a styled string, in an array.
+- Julia code in docstrings has colors, if it is in a block marked as `julia`, `julia-repl` or `jldoctest`. Of a block copied from the REPL, only what was typed has them.
 - **Read elements** shows the elements of a lazy iterator, such as a generator, `zip`, `skipmissing` or `eachline`, or one of your own types. They are read only when you press it, as that can run code or use them up. Reading stops after 100,000 elements or 5 seconds.
 - Functions that hold data are listed: closures with the variables they captured, and structs that are a `Function`, such as `Base.Fix2(+, 2)`. They open as a tree. Closures can't be saved to a JLD2 file, as they can't be called after loading it.
 

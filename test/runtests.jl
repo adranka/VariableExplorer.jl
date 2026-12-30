@@ -1170,6 +1170,34 @@ end
     @test titles("a") == ["Documented"]
 end
 
+@testset "code in docstrings has colors" begin
+    Markdown = parentmodule(typeof(Docs.doc(sin)))
+    html(md) = VE._docentry("x", Markdown.parse(md))["html"]
+    part(text, kind) = "<span class=\"code-$kind\">$text</span>"
+    # Without the colors it is still the same text.
+    # Julia 1.14 ends a block with a line break.
+    plain(h) = VE._unescape_html(replace(match(r"<pre><code[^>]*>(.*?)\n?</code></pre>"s, h)[1], r"</?span[^>]*>" => ""))
+    code = "function f(x::Int)\n    @show \"é<&\$x\" 1.5 # hi 🏖\n    return x < 2 && true\nend"
+    h = html("```julia\n$code\n```")
+    @test plain(h) == code
+    for p in (part("function", "keyword"), part("f", "call"), part("Int", "type"), part("# hi 🏖", "comment"), part("1.5", "constant"), part("é&lt;&amp;", "string"))
+        @test occursin(p, h)
+    end
+    @test occursin(r"code-macro\">@?show|code-macro\">@", h)
+    # Only what was typed, also on several lines.
+    session = "julia> f(\"a\n       end\")\nend of 1\n\njulia> 1\n1"
+    for name in ("jldoctest", "jldoctest label; setup = 1", "julia-repl", "julia")
+        h = html("```$name\n$session\n```")
+        @test plain(h) == session
+        @test count("code-prompt", h) == 2 && !occursin("code-keyword", h) && occursin("\nend of 1\n", h) && endswith(h, r"\n1\n?</code></pre>\s*</div>")
+    end
+    h = html("```jldoctest\nx = 1\n# output\n1\n```")
+    @test occursin(part("1", "constant") * "\n# output\n1", h)
+    # Not in other blocks, and code that can't be parsed is still shown.
+    @test !occursin("code-", html("```\nend\n```\n\n```python\nend\n```\n\n```julialang\nend\n```"))
+    @test plain(html("```julia\nf(x)) = \"\n```")) == "f(x)) = \""
+end
+
 @testset "opening a row source doesn't use it up" begin
     m = Module(:ReadOnceTest)
     Core.eval(m, :(c = $(Cursor(3)); nested = (c = $(Cursor(2)), n = 1)))

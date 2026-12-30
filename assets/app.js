@@ -887,7 +887,8 @@ function el(tag, attrs = {}, ...children) {
 }
 
 // Docstrings come as HTML that Julia made of their Markdown, but a package can also write its own.
-// So only these elements are kept, without their attributes, and of others the text inside.
+// So only these elements are kept, without their attributes, and of others the text inside. The parts of
+// Julia code that have a color are those that src/docs.jl marks.
 const DOC_TAGS = new Set(['P', 'PRE', 'CODE', 'UL', 'OL', 'LI', 'EM', 'STRONG', 'BLOCKQUOTE', 'HR', 'BR', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'DIV', 'SUP', 'SUB']);
 
 function docNodes(parent) {
@@ -900,6 +901,7 @@ function docNodes(parent) {
     // Links to other docstrings (`@ref`) lead nowhere here.
     if (tag === 'A' && /^https?:/i.test(n.getAttribute('href') || '')) return [el('a', { href: n.getAttribute('href'), target: '_blank', rel: 'noopener noreferrer' }, ...inside)];
     if (tag === 'IMG') return [n.getAttribute('alt') || ''];
+    if (tag === 'SPAN' && /^code-[a-z]+$/.test(n.className) && n.closest('pre')) return [el('span', { class: n.className }, ...inside)];
     if (!DOC_TAGS.has(tag)) return inside;
     const kind = ['admonition', 'admonition-title'].find((c) => n.classList.contains(c));
     return [el(tag.toLowerCase(), kind ? { class: kind } : {}, ...inside)];

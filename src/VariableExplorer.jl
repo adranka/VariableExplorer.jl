@@ -20,6 +20,7 @@ using Dates: Date, DateTime, Time
 using LinearAlgebra: AbstractQ, Adjoint, BunchKaufman, Cholesky, CholeskyPivoted, Eigen, GeneralizedEigen, GeneralizedSchur, GeneralizedSVD,
     Hessenberg, LDLt, LQ, LU, QR, QRCompactWY, QRPivoted, SVD, Schur, SymTridiagonal, Transpose, issuccess
 using Statistics: mean, median!, quantile, std
+using JuliaSyntaxHighlighting: JuliaSyntaxHighlighting
 using StyledStrings: StyledStrings
 
 export variable_explorer, close_variable_explorer, refresh_explorer

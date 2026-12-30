@@ -539,6 +539,14 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
 .docs code { padding: 1px 3px; }
 .docs pre { margin: 8px 0; padding: 8px 10px; white-space: pre-wrap; }
 .docs pre code { padding: 0; }
+/* Julia code, whose parts are marked in src/docs.jl. */
+.docs .code-keyword { color: var(--ansi-red); }
+.docs .code-string { color: var(--ansi-green); }
+.docs .code-constant { color: var(--ansi-magenta); }
+.docs .code-macro, .docs .code-type { color: var(--ansi-cyan); }
+.docs .code-call { color: var(--ansi-blue); }
+.docs .code-comment { color: var(--muted); font-style: italic; }
+.docs .code-prompt { color: var(--ansi-green); font-weight: 600; }
 .docs a { color: var(--accent); }
 .docs table { border-collapse: collapse; }
 .docs :is(th, td) { padding: 3px 8px; border: 1px solid var(--border); text-align: left; }

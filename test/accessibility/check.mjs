@@ -720,6 +720,8 @@ const keyboard = {
     await titles(['a_struct', 'Outer']);
     assert.equal(await button(page, 'Docs').getAttribute('aria-expanded'), 'true');
     assert.match(await body(page).locator('.docs section').first().textContent(), /The struct of this run/);
+    const colors = await body(page).locator('.docs pre').first().evaluate((pre) => new Set([...pre.querySelectorAll('span')].map((n) => getComputedStyle(n).color)).size);
+    assert.ok(colors >= 5, `${colors} colors`);
     // Only links to web pages are links.
     assert.deepEqual(await body(page).locator('.docs a').evaluateAll((as) => as.map((a) => a.href)), ['https://julialang.org/']);
     await button(page, 'Close the documentation').press('Enter');

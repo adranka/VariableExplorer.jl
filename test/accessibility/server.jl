@@ -15,7 +15,10 @@ Core.eval(m, quote
 
     # Examples
     ```julia
-    Outer("run", inner, opts)
+    # An example
+    @time for i in 1:3
+        x = Outer("run", inner, Dict{Symbol,Any}(:a => i))
+    end
     ```
 
     !!! note
