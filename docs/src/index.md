@@ -220,6 +220,7 @@ A few things to be aware of:
 | Tables that can only be read row by row, such as database cursors | Their fields. **Read rows** opens the rows as a table, but may use them up |
 | Generators, `zip`, `skipmissing` and other lazy iterators | Their fields. **Read elements** opens the elements as a grid or table, but runs the code that makes them and may use them up. It stops after 100,000 elements or about 5 seconds; press it again to read them anew, or the next ones if the iterator can be read only once |
 | Structs, dictionaries, sets and tuples | A tree. Double click an entry to open it in its own tab |
+| Structs with their own properties (a `propertynames` method) | Their fields. **Properties** opens a table of what `x.name` gives for each property. This runs the code of the type, so it's done only when you open it, and stops after about 5 seconds. Read-only |
 | Functions that hold data, such as closures | A tree of the captured variables or fields. Other functions aren't listed |
 | Channels | The items waiting in it, which stay there, and a table of its state, capacity and waiting tasks. Read-only |
 | Plots (Plots.jl, Makie.jl and others that can draw a PNG or SVG) | The plot, or its fields |

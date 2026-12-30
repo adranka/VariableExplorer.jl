@@ -861,8 +861,8 @@ function _dispatch(srv::ExplorerServer, type::String, msg)
         end
         _note_failures!(d, failures, x)
         _add_sections!(d, srv, name, path, x)
-        # Those show what is in it already.
-        haskey(d, "sections") && delete!(d, "iterator")
+        # Those show what is in it already, but not its properties.
+        haskey(d, "sections") && d["sections"] != ["Properties"] && delete!(d, "iterator")
         note = isempty(path) || !haskey(last(path), "read") ? "" : _readnote(srv, x)
         isempty(note) || _add_note!(d, note)
         d["version"] = version_of(srv.tracker, name)

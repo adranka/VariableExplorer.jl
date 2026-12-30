@@ -174,6 +174,45 @@ VE.preview(::BadMethods) = error("no preview")
 VE.viewkind(::BadMethods) = error("no viewkind")
 VE.showvariable(::Symbol, ::BadMethods) = error("no showvariable")
 
+# Structs whose properties aren't their fields.
+struct Circle
+    data::Vector{Float64}
+end
+const PROPERTY_CALLS = Ref(0)
+Base.propertynames(::Circle) = (:x, :radius, :center, :bad)
+function Base.getproperty(c::Circle, s::Symbol)
+    PROPERTY_CALLS[] += 1
+    d = getfield(c, :data)
+    return s === :x ? d[1] : s === :radius ? d[3] : s === :center ? d[1:2] : error("no $s")
+end
+struct Countdown
+    n::Int
+end
+Base.propertynames(::Countdown) = (:start,)
+Base.getproperty(c::Countdown, s::Symbol) = s === :start ? getfield(c, :n) : getfield(c, s)
+Base.iterate(c::Countdown, i = c.start) = i < 1 ? nothing : (i, i - 1)
+Base.length(c::Countdown) = c.start
+# With a method that says whether to show them.
+struct HiddenProperties
+    a::Int
+end
+Base.propertynames(::HiddenProperties) = (:b,)
+VE.showproperties(::HiddenProperties) = false
+struct Doubled
+    a::Int
+end
+Base.getproperty(x::Doubled, s::Symbol) = 2 * getfield(x, s)
+VE.showproperties(::Doubled) = true
+struct BrokenProperties
+    a::Int
+end
+Base.propertynames(::BrokenProperties) = (:a,)
+VE.showproperties(::BrokenProperties) = error("no showproperties")
+struct BadNames
+    a::Int
+end
+Base.propertynames(::BadNames) = error("no names")
+
 # A terminal whose keyboard is a stream.
 struct StreamTerminal <: REPL.Terminals.UnixTerminal
     in_stream::Base.BufferStream
@@ -1630,6 +1669,40 @@ sectionnames(x) = first.(VE.section_list(x))
 sectionvalue(x, name) = something(VE.find_section(VE.section_list(x), name))
 sectionrows(x, name) = VE.table_slice(VE.tablecolumns(sectionvalue(x, name)), 0, 1000, 0, 100)
 
+@testset "properties of a struct" begin
+    m = Module(:PropertyTest)
+    Core.eval(m, :(c = $(Circle([1.0, 2.0, 3.0])); p = $(Point(1, 2, ["a"])); names = $(BadNames(1)); count = $(Countdown(3)); inside = [$(Circle([4.0, 5.0, 6.0]))]))
+    srv, ask, _ = asker(m)
+    at = "path" => [Dict("section" => "Properties")]
+    PROPERTY_CALLS[] = 0
+    d = ask("describe", "c")
+    @test d["kind"] == "tree" && d["sections"] == ["Properties"] && d["sectionplain"] == "Fields" && d["plainfirst"]
+    @test only(ask("children", "c")["children"])["label"] == "data"
+    @test PROPERTY_CALLS[] == 0                            # not before the section is opened
+    d = ask("describe", "c", at)
+    @test d["kind"] == "table" && !d["editable"] && d["sections"] == ["Properties"] && d["type"] == VE.typestring(m.c)
+    @test ask("slice", "c", at)["rows"] == [["x", 1.0, "Float64"], ["radius", 3.0, "Float64"], ["center", "[1.0, 2.0]", "Vector{Float64}"], ["bad", "no bad", "error"]]
+    @test PROPERTY_CALLS[] == 4                            # and once
+    @test ask("describe", "c", "path" => [Dict("section" => "Properties"), Dict("t" => [3, 2])])["kind"] == "grid"
+    @test ask("slice", "inside", "path" => [Dict("a" => [1]), Dict("section" => "Properties")])["rows"][1] == ["x", 4.0, "Float64"]
+    @test all(startswith("not read"), VE.property_table(m.c; seconds = -1).value) && PROPERTY_CALLS[] == 8
+
+    # Only if the type has its own, and no sections.
+    @test !haskey(ask("describe", "p"), "sections")
+    @test isempty(sectionnames((a = 1,))) && isempty(sectionnames(Dict(1 => 2))) && isempty(sectionnames([1])) && isempty(sectionnames(1))
+    @test sectionnames(LinearAlgebra.lu([1.0 2; 3 4])) == ["L", "U", "Row order"]
+    # Or as the type says.
+    @test isempty(sectionnames(HiddenProperties(1)))
+    @test sectionvalue(Doubled(2), "Properties") == (property = ["a"], value = Any[4], type = ["Int64"])
+    @test sectionnames(BrokenProperties(1)) == ["Properties"]       # the default
+    # The fields are there if the names can't be listed.
+    @test ask("describe", "names")["kind"] == "tree" && ask("describe", "names")["sections"] == ["Properties"]
+    @test_throws "no names" ask("describe", "names", at)
+    # An iterator can still be read.
+    d = ask("describe", "count")
+    @test d["iterator"] && d["sections"] == ["Properties"]
+end
+
 @testset "styles of a styled string" begin
     text = styled"a🏖 {bold,(fg=#ff8800):bé} {red:{italic:c}d} {strikethrough,inverse,(underline=(green,curly)):e} {(underline=blue):f}{underline:g} {(height=1.5,font=Arial):h} {link={https://a.b}:i} {(bg=error):j} {nosuchface:k}"
     d = VE.describe(text)
@@ -2802,7 +2875,7 @@ VE.columnunit(::Type{Celsius}) = (; label = "°C", number = Float64, strip = c -
     @test VE.describe(VE.resolve_path(t, []))["ncols"] == 2
     c = [Celsius(20), Celsius(21)]
     @test VE.preview(c) == "[20.0, 21.0] °C" && VE.set_cell!(c, 1, 0, "25") == Celsius(25) == c[1]
-    for name in (:viewkind, :preview, :sizestring, :showvariable, :showcode, :showas, :plainvalue, :choices, :columnunit, :axislabels,
+    for name in (:viewkind, :preview, :sizestring, :showvariable, :showcode, :showas, :sections, :showproperties, :plainvalue, :choices, :columnunit, :axislabels,
                  :storedentries, :isremote, :isondisk, :hostread, :canstore, :remotestore!)
         @test Base.ispublic(VE, name) && Base.Docs.hasdoc(VE, name)
     end

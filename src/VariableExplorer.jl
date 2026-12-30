@@ -26,7 +26,7 @@ using StyledStrings: StyledStrings
 export variable_explorer, close_variable_explorer, refresh_explorer
 
 # What other packages can add methods to, to say how their types are shown.
-public viewkind, preview, sizestring, showvariable, showcode, showas, sections
+public viewkind, preview, sizestring, showvariable, showcode, showas, sections, showproperties
 public plainvalue, choices, columnunit, axislabels, storedentries
 public isremote, isondisk, hostread, canstore, remotestore!
 
