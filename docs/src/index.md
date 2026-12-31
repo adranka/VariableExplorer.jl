@@ -140,6 +140,7 @@ A few things to know about editing:
 - Cells are changed in place, so anything else that uses the same array will see the change.
 - What you type is read as a plain value (`2.5`, `missing`, `:name`), it's never run as code.
 - To edit an array that is in a cell, as in a `Vector{Vector{Int}}`, right click the cell and choose **Open cell in new tab**. Its elements can be edited there.
+- In a column that can hold any value (`Any`), a number keeps its type if the new value fits it. If not, it gets the type of what you typed.
 - The type of the array stays the same, so you can't put `2.5` in a `Vector{Int}`. The same goes for a variable with a declared type, like `x::Int`.
 - Strings keep their type too, such as `SubstitutionString`. The styling of a styled string (`styled"{bold:text}"`) moves along with its text. New text looks like the text it replaces, or like what is right before it. To change the styling itself, see [below](#Styled-Strings).
 - Fields are set like `x.field = value` does. If the type defines its own `setproperty!`, that is what runs, so it can refuse a value or change other fields too. Undo only puts back the field you edited.

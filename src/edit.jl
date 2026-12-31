@@ -151,6 +151,9 @@ function parse_value(::Type{T}, s::AbstractString) where {T}
     elseif S <: AbstractChar && length(s) == 1
         return _convert(T, first(s), t)
     elseif S <: Symbol
+        # One that isn't a name is shown as `Symbol("a b")`.
+        v = _literal(t)
+        v isa Symbol && return v
         return Symbol(startswith(t, ':') ? t[nextind(t, 1):end] : t)
     elseif isconcretetype(S) && S <: Enum
         return _pick(_enumvalues(S), s, T)
@@ -160,11 +163,12 @@ function parse_value(::Type{T}, s::AbstractString) where {T}
         catch
             nothing
         end
-        v === nothing || return v
+        v === nothing || return _check_range(S, v, _saysinf(t), t)
         S <: Union{Number,AbstractChar} || throw(EditError("`$t` isn't a valid $(_typename(S))$(_example(S))"))
     end
     v = _literal(t)
     if v === _NOT_LITERAL
+        _overflows(t) && S <: AbstractFloat && throw(_outofrange(S, t))
         _overflows(t) && throw(EditError("`$t` is too large for a number. To store it as text, type it in quotes."))
         # In a column that can hold any value, text that isn't a literal is a string.
         String <: T && return String(s)
@@ -184,17 +188,25 @@ _typename(::Type{T}) where {T} = sprint(show, T; context = :compact => true)
 
 function _convert(::Type{T}, v, t) where {T}
     v isa T && return v
-    try
-        return convert(T, v)
+    S = _plaintype(T)
+    x = try
+        convert(T, v)
     catch
-        throw(EditError("`$t` can't be converted to $(_typename(_plaintype(T)))"))
+        v isa Integer && S <: Integer && S !== Bool && throw(_outofrange(S, t))
+        throw(EditError("`$t` can't be converted to $(_typename(S))"))
     end
+    return v isa Number ? _check_range(S, x, isinf(v), t) : x
 end
+
+# A number too large for a floating point type turns into `Inf`, where one too large for an integer type throws.
+_check_range(S, x, inf::Bool, t) = x isa Union{AbstractFloat,Complex} && isinf(x) && !inf ? throw(_outofrange(S, t)) : x
+_saysinf(t) = occursin(r"inf"i, t)
+_outofrange(S, t) = EditError("`$t` is out of range for $(_typename(S))")
 
 struct _NotLiteral end
 const _NOT_LITERAL = _NotLiteral()
 
-"The value of a literal such as `2.5`, `-3`, `1//2`, `\"text\"`, `:sym`, `'c'` or `missing`."
+"The value of a literal such as `2.5`, `-3`, `1//2`, `1 + 2im`, `\"text\"`, `:sym`, `Symbol(\"a b\")`, `'c'` or `missing`."
 function _literal(t::AbstractString)
     ex = try
         Meta.parse(t; raise = false)
@@ -226,6 +238,16 @@ function _literal_value(ex)
     if Meta.isexpr(ex, :call, 3) && ex.args[1] === :(//)
         a, b = _literal_value(ex.args[2]), _literal_value(ex.args[3])
         a isa Integer && b isa Integer && !iszero(b) && return a // b
+    end
+    # What a symbol that isn't a name prints as.
+    Meta.isexpr(ex, :call, 2) && ex.args[1] === :Symbol && ex.args[2] isa String && return Symbol(ex.args[2])
+    if Meta.isexpr(ex, :call, 3) && ex.args[1] === :* && ex.args[3] === :im
+        b = _literal_value(ex.args[2])
+        b isa Real && return complex(zero(b), b)
+    elseif Meta.isexpr(ex, :call, 3) && ex.args[1] in (:+, :-)
+        a, b = _literal_value(ex.args[2]), _literal_value(ex.args[3])
+        # Not `a - b`, which loses the sign of a zero.
+        a isa Real && b isa Complex && return complex(a, ex.args[1] === :- ? -imag(b) : imag(b))
     end
     # An integer that doesn't fit an `Int` is parsed as a call of one of these, with its digits.
     if Meta.isexpr(ex, :macrocall, 3) && ex.args[1] isa GlobalRef && ex.args[1].mod === Core && ex.args[3] isa String
@@ -269,6 +291,8 @@ function _parse_element(a, idx, text)
     u = _columnunit(eltype(a))
     u === nothing || return _parse_with_unit(u, eltype(a), text)
     _check_array_cell(a, idx, text)
+    n = _parse_as_number(a, idx, text)
+    n === nothing || return n
     v = parse_value(_edittype(a, idx), text)
     v isa AbstractString && _plaintype(eltype(a)) !== String || return v
     cell = readcell(a, idx...)
@@ -302,6 +326,24 @@ end
 function _parse_with_unit(u, T, text)
     n = parse_value(Union{u.number,typeintersect(T, Union{Missing,Nothing})}, chopsuffix(strip(text), u.label))
     return n === missing || n === nothing ? n : u.attach(n)
+end
+
+# Numbers of these types keep their type if the new value fits it, also where any value can be stored.
+const KEPT_NUMBERS = Union{Integer,AbstractFloat,Complex}
+
+"The number that `text` stands for, of the type of the one in the cell now, or `nothing` if there is none or `text` doesn't fit it."
+function _parse_as_number(a, idx, text)
+    isconcretetype(_plaintype(eltype(a))) && return nothing
+    cell = readcell(a, idx...)
+    v = cell === nothing ? nothing : something(cell)
+    # As a `Bool`, 1 would be `true`.
+    v isa KEPT_NUMBERS && !(v isa Bool) || return nothing
+    return try
+        parse_value(typeof(v), text)
+    catch err
+        err isa EditError || rethrow()
+        nothing
+    end
 end
 
 # The type to read a new value as. A cell of a column that can hold any value keeps its type
@@ -510,12 +552,14 @@ function _parse_field(T::Type, @nospecialize(v), text::AbstractString)
     v isa AbstractString && return _liketext(v, text)
     S = Union{typeof(v),typeintersect(T, Union{Missing,Nothing})}
     v isa Number || return parse_value(S, text)
+    t = strip(text)
+    lit = _literal(t)
+    # As a `Bool`, 1 would be `true`.
+    v isa Bool && lit isa Number && return _convert(T, lit, t)
     try
         return parse_value(S, text)
     catch err
         err isa EditError || rethrow()
-        t = strip(text)
-        lit = _literal(t)
         lit === _NOT_LITERAL && rethrow()
         return _convert(T, lit, t)
     end

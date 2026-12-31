@@ -1214,6 +1214,68 @@ end
 
 juliacode(x) = sprint(VE.write_julia, x)
 
+@testset "copied numbers keep their type and digits" begin
+    b = big"0.1"
+    for x in Any[b, -b, big(pi), big(Inf), big(NaN), BigFloat("0.1"; precision = 100), big(3), big(10)^30, Int8(-5), Int32(3), Int128(3),
+                 Int128(2)^100, typemin(Int128), 0x05, 1.5f0, Float16(0.1), 1, 0.1, [b, 2b], [big(1), big(10)^30], Int8[1, 2], [missing, Int8(1)],
+                 [missing, b], Any[Int8(1), big(2), b, 2.5f0], Complex(b, 2b), [Complex(b, 2b)], big(1) + 2im, Complex{Int8}(1, -2),
+                 [Complex{Int8}(1, -2)], big(1) // 3, Int8(1) // Int8(2), (Int8(1), b), (a = [b], c = ["x"]), Dict(Int8(1) => b), [b 2; 3 4]]
+        y = include_string(Main, juliacode(x))
+        @test isequal(x, y) && typeof(x) == typeof(y)
+    end
+    # The type isn't repeated for each element.
+    @test juliacode(Int8[1, 2]) == "Int8[1, 2]" && juliacode([big(1)]) == "BigInt[1]" && juliacode([Complex{Int8}(1, -2)]) == "Complex{Int8}[1 - 2im]"
+end
+
+@testset "decimals on the edge of a bin" begin
+    for T in (Float64, Float32, Float16)
+        # Each value starts a bin.
+        x = repeat(T.(0:0.1:0.9), 10)
+        @test VE.column_summary(x)["histogram"]["counts"] == fill(10, 10)
+        @test all(k -> VE._bin_number(T(k // 10), 0.1) == k, -20:20)
+    end
+    @test VE._bin_number(prevfloat(0.3), 0.1) == 2 && VE._bin_number(big"0.3", 0.1) == VE._bin_number(3 // 10, 0.1) == 3
+    p = VE.pivot_table((k = [0.3, 0.6, 0.7],), Dict("rows" => [Dict("col" => "k", "group" => "bins", "width" => 0.1)], "totals" => false))
+    @test p.table.columns[1] == ["0.3 to 0.4", "0.6 to 0.7", "0.7 to 0.8"]
+    # Large integers are exact.
+    @test first(VE._bin_keys([2^53 - 1, 10^15 - 1], 10)) == [fld(2^53 - 1, 10), 10^14 - 1]
+end
+
+@testset "number filters for each type of number" begin
+    rows(x, type, a, b = nothing) = VE.table_rows((; x), [], [Dict("col" => 0, "model" => Dict("filterType" => "number", "type" => type, "filter" => a, "filterTo" => b))])
+    for x in (Float16[0.1, 0.2, 0.3], Float32[0.1, 0.2, 0.3], [0.1, 0.2, 0.3], [big"0.1", big"0.2", big"0.3"], [1 // 10, 1 // 5, 3 // 10])
+        @test rows(x, "equals", 0.1) == rows(x, "lessThanOrEqual", 0.1) == [1]
+        @test rows(x, "notEqual", 0.1) == rows(x, "greaterThan", 0.1) == rows(x, "inRange", 0.3, 0.2) == [2, 3]
+        @test rows(x, "greaterThanOrEqual", 0.3) == [3] && isempty(rows(x, "lessThan", 0.1))
+    end
+    @test rows(Float32[1, Inf], "lessThan", 1e39) == [1] && rows(Float32[1, 2], "equals", 2) == [2]
+end
+
+@testset "typed numbers and symbols" begin
+    # What is too large for its type is an error, whatever the type.
+    for (T, s) in ((Float16, "1e6"), (Float16, "1_000_000"), (Float32, "1e39"), (Float64, "1e400"), (ComplexF32, "1e39+1im"), (Int8, "300"), (UInt8, "-1"), (Int, "99999999999999999999"))
+        @test_throws "out of range for $T" VE.parse_value(T, s)
+    end
+    @test VE.parse_value(Float32, "-Inf") === -Inf32 && VE.parse_value(Float32, "0.1") === 0.1f0
+    # Where any value can be stored, a number keeps its type if the new value fits it.
+    function edited(old, text)
+        x = Any[old]
+        VE.set_cell!(x, 1, 0, text)
+        return x[1]
+    end
+    for (old, text, new) in ((1.5f0, "2.5", 2.5f0), (1.5f0, "1e39", 1e39), (Float16(1), "1e6", 1e6), (0x01, "2", 0x02), (0x01, "300", 300), (Int8(1), "200", 200),
+                             (1, "2.5", 2.5), (true, "1", 1), (true, "false", false), (1 + 2im, "1 + 3im", 1 + 3im), (1 + 2im, "1.5 - 0.5im", 1.5 - 0.5im),
+                             (1, "hello", "hello"), (1, "missing", missing), ("s", "2im", 2im), (:a, "Symbol(\"x y\")", Symbol("x y")))
+        @test edited(old, text) === new
+    end
+    @test edited(big(3), "4") isa BigInt && edited(big"0.1", "0.2") == big"0.2"
+    # A symbol that isn't a name is shown, and typed, as `Symbol("a b")`.
+    for s in (Symbol("a b"), Symbol(":x"), :x, Symbol("a\"b"))
+        @test VE.parse_value(Symbol, VE.cellvalue(s)) === s === VE.parse_value(Symbol, VE.edit_text(s))
+    end
+    @test VE.parse_value(Symbol, "a b") === Symbol("a b") && VE.parse_value(Symbol, "missing") === :missing
+end
+
 "A documented type."
 struct Documented{T}
     a::T
@@ -3330,7 +3392,7 @@ end
     end
     # Text that only looks a bit like these.
     @test [typed(t) for t in ("Infinity", "inf", "1e400 m", "big\"1\"", "\"1e400\"")] == ["Infinity", "inf", "1e400 m", "big\"1\"", "1e400"]
-    @test_throws "can't be converted to Int64" typed("99999999999999999999", [1])
+    @test_throws "out of range for Int64" typed("99999999999999999999", [1])
     @test typed("1e400", ["a"]) == "1e400"
     @test_throws "only `missing` can be stored here" typed("5", [missing])
     @test_throws "only `nothing` can be stored here" typed("5", [nothing])

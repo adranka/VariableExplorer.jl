@@ -40,6 +40,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `@time` and `@allocated` count far fewer allocations of the explorer in commands that take a while.
 - A command can free the memory of a value that is open in a tab, as in `x = nothing; GC.gc()`. It was only freed after the next command.
 - Opening or closing the explorer no longer changes the random numbers of tasks started afterwards, as with `Threads.@spawn` after `Random.seed!`.
+- Values on the edge of a bin, such as 0.3 with bins of 0.1, are counted in the bin that starts there, in pivot tables and in the histograms of summaries. Rounding put some of them in the one below.
+- Editing a symbol that isn't a plain name, shown as `Symbol("a b")`, no longer makes all of that text its name.
+- Editing a complex number in a column that can hold any value stores a complex number. It stored text.
+- Editing a number in a column that can hold any value keeps its type if the new value fits it, such as `Float32`, `UInt8` or `BigInt`, as for fields of structs.
+- Typing a number that is too large for a `Float32` or `Float16`, such as `1e39`, is an error, as for other types. It stored `Inf`.
+- Number filters find values such as 0.1 in columns of `Float32`, `Float16`, `BigFloat` and `Rational`.
+- **Copy as Julia** keeps the type and all digits of numbers such as `big"0.1"` and `Int8(1)`.
 - Stack traces of commands in the REPL no longer have an extra line while the explorer is open.
 - Typing a value that doesn't fit the declared type of a variable, such as 2.5 for `x::Int`, says so instead of showing an unclear error.
 - Editing a styled string, such as `styled"{bold:text}"`, keeps its styling, and strings of other types than `String`, such as a `SubstitutionString`, keep their type. They turned into a plain `String`. If the text doesn't fit the type, a message says so.
