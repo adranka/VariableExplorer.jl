@@ -1,6 +1,6 @@
 name = "VariableExplorer"
 uuid = "83d4ff78-634c-4899-a949-d8b415ba46d7"
-version = "1.2.0"
+version = "1.3.0-DEV"
 authors = ["Andrei Dranka <andrei.dranka@gmail.com> and contributors"]
 
 [workspace]
