@@ -4350,6 +4350,32 @@ Base.show(io::IO, x::Shown) = (x.f(); print(io, "shown"))
     end
 end
 
+@testset "an interrupt during a scan" begin
+    # The task must fail also if it is reading a value or sending an update, and another takes over.
+    until(f) = timedwait(f, 60; pollint = 0.01) === :ok
+    for reading in (true, false)
+        begun, gate = Base.Event(), Base.Event()
+        pause() = (notify(begun); wait(gate))
+        mod = Module()
+        Core.eval(mod, :(x = $(reading ? Shown(pause) : 1)))
+        t = VE.Tracker(mod; onchange = (args...) -> reading || pause(), isidle = () -> true)
+        try
+            VE.start!(t; poll_interval = 0)
+            scanning = first(t.tasks)
+            VE.request_scan(t, :full)
+            wait(begun)
+            @test until(() -> !isempty(gate.notify.waitq))
+            schedule(scanning, InterruptException(); error = true)
+            @test until(() -> istaskfailed(scanning) && count(!istaskdone, t.tasks) == 2)
+            notify(gate)
+            @test until(() -> (@lock t.lock t.commands) > 0)          # it scans again
+        finally
+            notify(gate)
+            VE.stop!(t)
+        end
+    end
+end
+
 # In a real REPL whose keyboard is a stream, as it relies on some of the REPL's internals.
 @testset "tracking a REPL" begin
     until(f) = timedwait(f, 60; pollint = 0.01) === :ok

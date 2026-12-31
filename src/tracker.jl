@@ -235,6 +235,7 @@ function scan!(t::Tracker; full::Bool = false, command::Bool = false)
             try
                 Base.invokelatest(t.onchange, added, changed, removed, command)
             catch err
+                err isa InterruptException && rethrow()
                 @debug "VariableExplorer: failed to send an update" exception = (err, catch_backtrace())
             end
         end
@@ -535,6 +536,7 @@ function _scanloop(t::Tracker)
             r = Base.invokelatest(scan!, t; full = kind !== :poll, command = kind === :command)
             r.interrupted && kind !== :poll && request_scan(t, kind)
         catch err
+            err isa InterruptException && rethrow()        # the task must end with it (see `_spawn_loop`)
             @debug "VariableExplorer: scan failed" exception = (err, catch_backtrace())
         end
     end
