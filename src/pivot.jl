@@ -135,9 +135,10 @@ function _bin_keys(values, width)
         s = _nice_step((hi - lo) / 10)
         integers ? max(s, 1.0) : s
     end
-    # Bins are numbered, so that rounding can't split one. Adding 0.0 turns -0.0 into 0.0.
-    keys = _map_present(v -> floor(Float64(v) / step) + 0.0, values)
     whole = integers && isinteger(step)
+    # Bins are numbered, so that rounding can't split one. Adding 0.0 turns -0.0 into 0.0.
+    keys = whole && step < 2.0^53 ? _map_present(v -> Float64(fld(v, Int(step))), values) :
+        _map_present(v -> _bin_number(v, step) + 0.0, values)
     # Without the digits that only rounding brought.
     edge(k) = (e = round(k * step; sigdigits = 12) + 0.0; whole && abs(e) < 2.0^53 ? Int(e) : e)
     function label(k)

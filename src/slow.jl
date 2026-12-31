@@ -2,7 +2,7 @@
 #
 # The variable list previews every variable after each command, and the REPL waits for that. So the
 # time of each preview is measured, and a type that is slow is listed without one from then on. Its
-# value loads when it is opened.
+# value loads when it is opened. The same goes for the size of a collection, which is also looked at in between.
 
 "A preview that takes longer than this, in seconds, twice in a row is slow."
 const SLOW_PREVIEW = 0.2
@@ -29,7 +29,8 @@ _slowkey(@nospecialize(x)) = x isa Union{AbstractArray,AbstractDict,AbstractSet,
 function _showmethods(@nospecialize(x))
     T = typeof(x)
     return (which(preview, Tuple{T}), which(sizestring, Tuple{T}), which(viewkind, Tuple{T}),
-        which(show, Tuple{IO,T}), which(show, Tuple{IO,MIME"text/plain",T}))
+        which(show, Tuple{IO,T}), which(show, Tuple{IO,MIME"text/plain",T}),
+        (hasmethod(f, Tuple{T}) ? which(f, Tuple{T}) : nothing for f in (size, length))...)
 end
 
 "What to leave out for `x`: nothing (0), its preview (1), or all but its type (2)."

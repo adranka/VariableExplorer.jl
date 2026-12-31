@@ -38,6 +38,7 @@ using Random: Random
 using SciMLBase.SymbolicIndexingInterface: SymbolCache
 using SparseArrays: sprand, spdiagm
 using Unitful: @u_str
+using VariableExplorer.StyledStrings: @styled_str
 using UUIDs: UUID
 import BenchmarkTools
 # Both export `plot`, `lines` and more.
@@ -141,6 +142,10 @@ tree_set = Set(["red", "green", "blue"])
 tree_tuple = (1, "two", [3.0, 4.0], (five = 5,))
 tree_named_tuple = (name = "run 1", seed = 1234, scores = [0.9, 0.8])
 tree_big_dict = Dict(i => i^2 for i in 1:2_500)               # pages of 1,000 entries
+tree_closure = let rate = 0.2, history = [100.0, 120.0]     # the variables it captured
+    price -> price * (1 + rate) + sum(history)
+end
+tree_callable = Base.Fix2(^, 2)
 
 # ---------------------------------------------------------------------------
 # Collections of DataStructures.jl. The other button on the tab shows what they are made of.
@@ -204,6 +209,12 @@ keyed_dimensional = DimArray(rand(5, 4, 6), (X(10:10:50), Y([:a, :b, :c, :d]), T
 
 sparse_random = sprand(1_000, 1_000, 0.002)              # opens with its stored values
 sparse_tridiagonal = spdiagm(-1 => fill(-1.0, 29), 0 => fill(2.0, 30), 1 => fill(-1.0, 29))
+const A_CONSTANT = 299_792_458
+declared_integer::Int = 1                                     # only integers can be set
+declared_real::Real = 1
+@enum Priority low_priority normal_priority high_priority
+enums = rand([low_priority, normal_priority, high_priority], 100)      # double click a cell to pick another
+enum_value = normal_priority
 categories = categorical(rand(["low", "mid", "high"], 100); levels = ["low", "mid", "high"], ordered = true)
 units_speeds = round.(30 .* rand(100); digits = 2) .* u"m/s"
 offset_vector = OffsetArray([i^2 for i in -5:5], -5:5)        # indices -5 to 5
@@ -273,6 +284,36 @@ ode_solution = solve(ode_problem, Tsit5())                     # try the plot
 ode_ensemble = solve(EnsembleProblem(ode_problem; prob_func = (prob, context) -> remake(prob; u0 = [context.sim_id / 2, 1.0])), Tsit5(); trajectories = 10)
 
 # ---------------------------------------------------------------------------
+# Channels, with what waits in them. Open the first two in split view: a task takes the jobs one by one, and
+# puts what it makes of them in the other.
+channel_jobs = Channel{String}(30)
+channel_results = Channel{Tuple{String,Int}}(Inf)
+foreach(i -> put!(channel_jobs, "file$i.csv"), 1:30)
+channel_worker = @async for job in channel_jobs
+    sleep(2)                                                  # pretend to work
+    put!(channel_results, (job, length(job)))
+end
+channel_full = foldl(push!, 1:3; init = Channel{Int}(3))
+@async put!(channel_full, 4)                                  # waits until there is room
+# The task fails at "three", which closes the channel. Its status says why.
+channel_failed = Channel{Int}(5) do ch
+    for s in ["1", "2", "three"]
+        put!(ch, parse(Int, s))
+    end
+end
+
+# Styled strings. Edit one: its styling moves along with the text.
+styled_text = styled"{bold:Error:} no {red:file} in {italic,blue:/tmp/data}, {strikethrough:gone} {(underline=(red,curly)):typo}, {(fg=#ff8800):orange}, {(fg=white,bg=blue): badge } {inverse: inverse } {link={https://julialang.org}:link}"
+styled_cells = [styled"{green:ok}", styled"{red:failed} twice"]
+
+# Lazy iterators. Press "Read elements" to see what is in them.
+lazy_generator = (i * j for i in 1:5, j in 1:4)
+lazy_zip = zip(["a", "b", "c"], 1:3)
+lazy_skipmissing = skipmissing([1, missing, 3])
+lazy_rows = ((; n, square = n^2) for n in 1:100)               # opens as a table
+lazy_endless = Iterators.countfrom(1)                         # only the start is read
+lazy_once = eachline(IOBuffer("first\nsecond\nthird"))         # nothing is left after reading it
+
 # Observables. Set `observable_points[] = rand(20, 2)`, and see both change.
 
 observable_points = CairoMakie.Observable(rand(10, 2))

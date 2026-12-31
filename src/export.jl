@@ -192,7 +192,7 @@ tuple of columns, passed to its type when `Main` knows that type:
 those rows, in that order.
 """
 function write_julia(io::IO, @nospecialize(x); rows = nothing, cols = nothing)
-    io = IOContext(io, :limit => false)
+    io = IOContext(_CodeIO(io), :limit => false)
     x isa AbstractArray && _axislabels(x) === nothing && (x = hostcopy(x))
     istable = _viewkind(x) === :table
     if istable && _isinfinite_table(x)
@@ -200,7 +200,7 @@ function write_julia(io::IO, @nospecialize(x); rows = nothing, cols = nothing)
         code === nothing || return (write(io, code); nothing)
         cols === nothing && (cols = tablecolumns(x))
     elseif !istable || (rows === nothing && !(x isa Union{DerivedTable,TableBlock}))
-        code = sprint(showcode, x; context = io)
+        code = _code(x)
         if !istable || parses_as_julia(code)
             write(io, code)
             return
@@ -223,6 +223,48 @@ function write_julia(io::IO, @nospecialize(x); rows = nothing, cols = nothing)
             _show_columns(io, nt)
         end
     end
+    return
+end
+
+"""
+An `IO` for Julia code, to which numbers are printed so that they keep their type and all their digits. `show` prints
+`big"0.1"` as a `Float64` and `Int8(1)` as an `Int`.
+"""
+struct _CodeIO <: IO
+    io::IO
+end
+Base.unsafe_write(c::_CodeIO, p::Ptr{UInt8}, n::UInt) = unsafe_write(c.io, p, n)
+Base.write(c::_CodeIO, b::UInt8) = write(c.io, b)
+
+"The code of `x` as a string (see [`showcode`](@ref))."
+_code(@nospecialize(x)) = sprint(io -> showcode(IOContext(_CodeIO(io), :limit => false), x))
+
+const _CodeContext = IOContext{_CodeIO}
+
+# In an array such as `Int8[1, 2]` the type is there already.
+_istyped(io::IO, T::Type) = get(io, :typeinfo, Any) === T
+
+function Base.show(io::_CodeContext, x::Union{Int8,Int16,Int32,Int128})
+    # A literal of this size is an `Int128`.
+    plain = _istyped(io, typeof(x)) || x isa Int128 && !(typemin(Int64) <= x <= typemax(Int64))
+    plain ? print(io, string(x)) : print(io, typeof(x), '(', string(x), ')')
+    return
+end
+Base.show(io::_CodeContext, x::BigInt) = _istyped(io, BigInt) ? print(io, string(x)) : print(io, "big\"", string(x), '"')
+function Base.show(io::_CodeContext, x::BigFloat)
+    # `big"…"` has the precision that is set where it runs, by default 256.
+    precision(x) == 256 ? print(io, "big\"", string(x), '"') : print(io, "BigFloat(\"", string(x), "\"; precision = ", precision(x), ')')
+    return
+end
+# `show` would write `im` right after the parts, as in `Int8(1)im`.
+function Base.show(io::_CodeContext, z::Complex{<:Union{Int8,Int16,Int32,Int128,BigInt,BigFloat}})
+    !(real(z) isa Union{BigInt,BigFloat}) && _istyped(io, typeof(z)) && return print(io, string(z))
+    parts = IOContext(io, :typeinfo => Any)
+    print(parts, "Complex(")
+    show(parts, real(z))
+    print(parts, ", ")
+    show(parts, imag(z))
+    print(parts, ')')
     return
 end
 

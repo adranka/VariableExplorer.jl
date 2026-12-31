@@ -41,7 +41,10 @@ function column_summary(col::AbstractVector, rows = nothing)
     elseif T <: Real && T !== Bool && _summarize_numbers!(d, values, present)
         d["kind"] = "number"
         # Positions in the whole column, not in the sample.
-        sample === nothing || foreach(p -> p[1] = sample[p[1]], d["line"])
+        if sample !== nothing
+            foreach(p -> p[1] = sample[p[1]], d["line"])
+            d["linegroup"] = round(Int, d["linegroup"] * d["rows"] / length(sample))
+        end
     elseif all(v -> v isa Union{Date,DateTime}, present)
         d["kind"] = "time"
         _summarize_times!(d, T === Date || T === DateTime ? present : DateTime.(present))
@@ -72,7 +75,7 @@ function _summarize_numbers!(d, values, present)
     d["mean"] = cellvalue(mean(floats))
     length(floats) > 1 && (d["std"] = cellvalue(std(floats)))
     d["q1"], d["median"], d["q3"] = cellvalue.(quantile(floats, (0.25, 0.5, 0.75); sorted = true))
-    d["histogram"] = _histogram(floats, eltype(present) <: Integer)
+    d["histogram"] = _histogram(floats, eltype(present) <: Integer; type = _bintype(eltype(present)))
     return true
 end
 
@@ -83,8 +86,9 @@ _histogram_bins(n) = clamp(ceil(Int, 2 * cbrt(n)), 5, 24)
 """
 Counts of `sorted` in bins with round edges, or `nothing` if the range is too wide. Bins of
 whole numbers also have their last value: 0 to 4 and 5 to 9, not 0 to 5 and 5 to 10. There are about `bins`.
+`type` is the type the values had (see `_bintype`).
 """
-function _histogram(sorted::Vector{Float64}, integers::Bool, bins::Int = _histogram_bins(length(sorted)))
+function _histogram(sorted::Vector{Float64}, integers::Bool, bins::Int = _histogram_bins(length(sorted)); type::Type = Float64)
     lo, hi = first(sorted), last(sorted)
     isfinite(hi - lo) || return nothing
     nice = _nice_step((hi - lo) / bins)
@@ -92,12 +96,36 @@ function _histogram(sorted::Vector{Float64}, integers::Bool, bins::Int = _histog
     # One bin if all values are equal, or too close for steps between them.
     (hi == lo || lo + step == lo || hi - step == hi) &&
         return Dict{String,Any}("edges" => [lo, hi], "counts" => [length(sorted)])
-    first_edge = floor(lo / step)
-    nbins = floor(Int, hi / step - first_edge) + 1
-    edges = [(first_edge + k) * step for k in 0:nbins]
-    h = Dict{String,Any}("edges" => edges, "counts" => _bin_counts(sorted, edges))
+    first_edge = _bin_number(type(lo), step)
+    nbins = Int(_bin_number(type(hi), step) - first_edge) + 1
+    edges = [_bin_edge(first_edge + k, step) for k in 0:nbins]
+    h = Dict{String,Any}("edges" => edges, "counts" => _bin_counts(sorted, Float64.(type.(edges))))
     integers && (h["last"] = edges[2:end] .- 1)
     return h
+end
+
+# A decimal such as 0.3 is stored as the closest number of its type, and so is the edge of a bin. Both must round to the
+# same one, or 0.3 would be in the bin below the one that starts there: `0.3 / 0.1` and `3 * 0.1` aren't exact.
+
+"The type to compare a value of type `T` with the edges of bins in."
+_bintype(::Type{T}) where {T} = T === Float16 || T === Float32 ? T : Float64
+
+"The lower edge of bin `k`, where bin 0 starts at 0, without the digits that only rounding brought."
+function _bin_edge(k::Float64, step::Float64)
+    e = k * step
+    # With that many bins, those digits can matter.
+    return isinteger(step) || abs(k) > 1e11 || !isfinite(e) ? e : round(e; sigdigits = 15) + 0.0
+end
+
+"The number of the bin that `v` is in."
+function _bin_number(v::Real, step::Float64)
+    T = _bintype(typeof(v))
+    x = T(v)
+    q = Float64(x) / step
+    k = round(q)
+    # Only close to an edge does rounding matter.
+    (!isfinite(q) || abs(q - k) > 0.001 + eps(T) * abs(q)) && return floor(q)
+    return x >= T(_bin_edge(k, step)) ? k : k - 1
 end
 
 "The smallest of 1, 2 or 5 times a power of 10 that is at least `x`."

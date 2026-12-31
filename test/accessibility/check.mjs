@@ -28,11 +28,21 @@ const focus = (page) => page.evaluate(() => {
   const a = document.activeElement;
   return { tag: a.tagName, role: a.getAttribute('role'), label: a.getAttribute('aria-label') || (document.getElementById(a.getAttribute('aria-labelledby'))?.querySelector('.key') || a).textContent.trim(), row: a.closest('.ag-row')?.getAttribute('row-index') };
 });
-const ready = { a_struct: '.tree', a_model: '.tree', a_dict: '.tree', a_string: '.text', a_drawing: 'img' };
+const ready = { a_struct: '.tree', a_model: '.tree', a_pen: '.tree', a_dict: '.tree', a_string: '.text', fancy: '.text', two_parts: '.text', restyled: '.text', small_dict: '.tree', a_generator: '.readrows', a_drawing: 'img', declared: '.text', slow_drawing: 'img', slow_too: 'img' };
 
 async function open(page, name) {
   await row(page, name).dblclick();
   await body(page).locator(ready[name] || '.ag-row .ag-cell').first().waitFor();
+}
+
+// What Julia sends after a command.
+const command = (page, changed = []) => page.evaluate((names) => handleMessage({ type: 'update', command: true, added: [], removed: [], refreshed: Date.now(), scope: '', changed: names.map((n) => scopes[''].vars.get(n)) }), changed);
+const outdated = (page) => body(page).locator('.outdated');
+// Open a variable that is slow to draw. While Julia compiles for other checks, its time may seem short, so load it twice.
+async function openSlow(page, name) {
+  await open(page, name);
+  await command(page);
+  await page.waitForTimeout(3000);
 }
 
 // The mutable struct inside `a_model`, with the focus on its first field.
@@ -70,6 +80,7 @@ const views = {
     await body(page).locator('.node').nth(2).hover();
     await body(page).locator('.node').nth(3).waitFor();
   },
+  iterator: async (page) => { await open(page, 'a_generator'); },
   'tree editor': async (page) => {
     await openSettings(page);
     await page.keyboard.press('F2');
@@ -111,8 +122,16 @@ const views = {
     await button(page, 'Docs').click();
     await body(page).locator('.docs .admonition').waitFor();
   },
+  'outdated tab': async (page) => { await openSlow(page, 'slow_too'); await command(page); await outdated(page).waitFor(); },
+  'styled text': (page) => open(page, 'fancy'),
   text: (page) => open(page, 'a_string'),
   editor: async (page) => { await open(page, 'a_string'); await button(page, 'Edit').click(); },
+  'font face': async (page) => {
+    await open(page, 'fancy');
+    await button(page, 'Edit').click();
+    await button(page, 'Font face').click();
+    await body(page).locator('.where', { hasText: 'whole text' }).waitFor();
+  },
   error: async (page) => { await page.evaluate(() => toast('It failed', true)); },
   'split view': async (page) => {
     await open(page, 'a_string');
@@ -133,6 +152,256 @@ const views = {
 };
 
 const keyboard = {
+  'a tab that is slow to load is not loaded after each command': async (page) => {
+    await openSlow(page, 'slow_drawing');
+    const picture = () => body(page).locator('img').getAttribute('src');
+    const settled = async () => { await page.waitForTimeout(1800); return picture(); };
+    const first = await settled();
+    await command(page);
+    await outdated(page).waitFor();
+    await command(page);
+    assert.equal(await settled(), first);
+    // Its button loads it, and gives the focus to the tab.
+    await outdated(page).getByRole('button', { name: 'Refresh' }).press('Enter');
+    await until(async () => assert.notEqual(await picture(), first));
+    assert.ok(await outdated(page).isHidden());
+    await focused(page, { role: 'tab' });
+    const second = await settled();
+    await command(page);
+    await outdated(page).waitFor();
+    // So does the refresh of all variables, and another value.
+    await page.locator('#refresh').click();
+    await until(async () => assert.notEqual(await picture(), second));
+    assert.ok(await outdated(page).isHidden());
+    const third = await settled();
+    await command(page, ['slow_drawing']);
+    await until(async () => assert.notEqual(await picture(), third));
+    assert.ok(await outdated(page).isHidden());
+  },
+  'a tab that loads quickly does so after each command': async (page) => {
+    await open(page, 'a_vector');
+    const asked = [];
+    await page.exposeFunction('asked', (type) => asked.push(type));
+    await page.evaluate(() => { const send = ws.send.bind(ws); ws.send = (m) => { window.asked(JSON.parse(m).type); send(m); }; });
+    await command(page);
+    await until(async () => assert.ok(asked.includes('describe')));
+    assert.ok(await outdated(page).isHidden());
+  },
+  'styled text looks styled, and is still the same text': async (page) => {
+    await open(page, 'fancy');
+    const pre = body(page).locator('.text');
+    assert.match(await pre.textContent(), /^🏖 bold both badge marked inverse red link bad c/u);
+    const css = (text, name) => pre.locator('span, a, s').getByText(text, { exact: true }).last().evaluate((n, p) => getComputedStyle(n)[p], name);
+    assert.equal(await css('bold', 'fontWeight'), '700');
+    assert.equal(await css('both', 'textDecorationLine'), 'line-through');
+    const outer = await pre.locator('span', { has: page.locator('s') }).evaluate((n) => { const c = getComputedStyle(n); return [c.textDecorationLine, c.textDecorationStyle]; });
+    assert.deepEqual(outer, ['underline', 'wavy']);
+    assert.equal(await css('badge', 'backgroundColor'), 'rgb(25, 94, 179)');
+    assert.equal(await css('marked', 'color'), 'rgb(0, 0, 0)');
+    assert.deepEqual(await pre.locator('a').evaluateAll((all) => all.map((a) => a.href)), ['https://julialang.org/']);
+    await button(page, 'Raw text').click();
+    await until(async () => { assert.match(await pre.textContent(), /^🏖 bold both/u); assert.equal(await pre.locator('*').count(), 0); });
+    await button(page, 'Styles').click();
+    await body(page).locator('.ag-row .ag-cell', { hasText: /^badge$/ }).first().waitFor();
+    await button(page, 'Styled').click();
+    await pre.locator('span').first().waitFor();
+    assert.equal(await button(page, 'Styled').getAttribute('aria-pressed'), 'true');
+    await button(page, 'Edit').click();
+    await body(page).getByText('Its styling moves along with it.').waitFor();
+  },
+  'the face of the selected text is changed': async (page) => {
+    await open(page, 'restyled');
+    await button(page, 'Edit').click();
+    const field = body(page).locator('textarea'), preview = body(page).getByLabel('Preview');
+    const select = (from, to) => field.evaluate((n, r) => { n.focus(); n.setSelectionRange(...r); }, [from, to]);
+    const control = (name) => body(page).getByLabel(name, { exact: true });
+    const css = (text, name) => preview.locator('span').getByText(text, { exact: true }).evaluate((n, p) => getComputedStyle(n)[p], name);
+    await button(page, 'Font face').press('Enter');
+    await select(4, 7);
+    await body(page).getByText('For “two”').waitFor();
+    await control('slant').selectOption('italic');
+    await until(async () => assert.equal(await css('two', 'fontStyle'), 'italic'));
+    await control('add a face to inherit from').focus();
+    await control('add a face to inherit from').selectOption('bold');
+    await until(async () => assert.equal(await css('two', 'fontWeight'), '700'));
+    assert.equal(await control('weight').locator('option').first().textContent(), 'inherited: bold');
+    await focused(page, { label: 'add a face to inherit from' });
+    await control('add a face to inherit from').selectOption('red');
+    await button(page, 'Move red up').press('Enter');
+    await until(async () => assert.deepEqual(await body(page).locator('.facepanel li span').allTextContents(), ['red', 'bold']));
+    await focused(page, { label: 'Remove red' });
+    // What is refused isn't kept.
+    await control('height').fill('-1');
+    await control('height').press('Enter');
+    await until(async () => assert.match(await page.locator('.toast').textContent(), /height must be/));
+    await until(async () => assert.equal(await control('height').inputValue(), ''));
+    await control('height').fill('1.5');
+    await control('height').press('Enter');
+    await until(async () => assert.equal(await css('two', 'fontSize'), '18.75px'));
+    // Text that is typed later moves it along.
+    await select(0, 0);
+    await page.keyboard.type('so ');
+    await until(async () => assert.equal(await preview.textContent(), 'so one two three'));
+    assert.equal(await css('two', 'fontStyle'), 'italic');
+    await button(page, 'Save').click();
+    const shown = body(page).getByLabel('Value of restyled');
+    await until(async () => assert.equal(await shown.locator('span').textContent(), 'two'));
+    assert.equal(await page.locator('.toast.bad:visible').count(), 0);   // as by a preview that was asked for too late
+    assert.equal(await shown.textContent(), 'so one two three');
+    await button(page, 'Edit').click();
+    await button(page, 'Font face').click();
+    await button(page, 'Clear styles').click();
+    await until(async () => assert.equal(await preview.locator('span').count(), 0));
+    await page.locator('.tabbody.active textarea').press('Escape');
+    await shown.locator('span').waitFor();
+  },
+  'an edit stays open while another section is shown': async (page) => {
+    await open(page, 'two_parts');
+    await button(page, 'Edit').click();
+    const field = body(page).locator('textarea'), note = body(page).getByText('your edit in Styled isn\'t saved yet');
+    await button(page, 'Raw text').click();
+    await body(page).getByLabel('Value of two_parts Raw text').waitFor();
+    assert.equal(await note.count(), 0);         // nothing was typed
+    await button(page, 'Styled').click();
+    await field.fill('red and new');
+    await button(page, 'Font face').click();
+    await body(page).getByLabel('slant', { exact: true }).selectOption('italic');
+    for (const [name, shown] of [['Raw text', '.text'], ['Styles', '.ag-row .ag-cell']]) {
+      await button(page, name).click();
+      await body(page).locator(shown).first().waitFor();
+      await note.waitFor();
+      assert.equal(await field.count(), 0);
+      await button(page, 'Styled').click();
+      assert.equal(await field.inputValue(), 'red and new');
+      assert.ok(await button(page, 'Edit').isHidden() && await button(page, 'Summary').isHidden());
+      await body(page).getByLabel('Preview').locator('span[style*="italic"]').first().waitFor();
+    }
+    // The panel still follows the selection.
+    await field.evaluate((n) => { n.focus(); n.setSelectionRange(0, 3); });
+    await body(page).getByText('For “red”').waitFor();
+    await button(page, 'Save').click();
+    await body(page).getByLabel('Value of two_parts').locator('span[style*="italic"]').first().waitFor();
+    assert.equal(await body(page).getByLabel('Value of two_parts').textContent(), 'red and new');
+    await button(page, 'Raw text').click();
+    await until(async () => assert.equal(await body(page).locator('.text').textContent(), 'red and new'));
+    assert.equal(await note.count(), 0);
+    // Cancelled after coming back.
+    await button(page, 'Styled').click();
+    await button(page, 'Edit').click();
+    await field.fill('gone');
+    await button(page, 'Styles').click();
+    await button(page, 'Styled').click();
+    await button(page, 'Cancel').click();
+    await until(async () => assert.equal(await body(page).getByLabel('Value of two_parts').textContent(), 'red and new'));
+  },
+  'an edit stays open while the picture is shown': async (page) => {
+    await row(page, 'typed_shape').dblclick();
+    await body(page).locator('img').waitFor();
+    await button(page, 'Text').click();
+    await button(page, 'Edit').click();
+    const field = body(page).locator('input.editor');
+    await field.fill('30');
+    await button(page, 'Image').click();
+    await body(page).locator('img').waitFor();
+    await body(page).getByText('your edit in Text isn\'t saved yet').waitFor();
+    await button(page, 'Text').click();
+    assert.equal(await field.inputValue(), '30');
+    await button(page, 'Save').click();
+    await until(async () => assert.match(await body(page).locator('.text').textContent(), /30/));
+    await button(page, 'Image').click();
+    await body(page).locator('img').waitFor();
+  },
+  'an edit survives a variable that became something else, or fails to load': async (page) => {
+    await open(page, 'a_string');
+    await button(page, 'Edit').click();
+    const field = body(page).locator('textarea');
+    await field.fill('typed');
+    for (const reply of ['Promise.resolve({ ...d, sections: ["A"], sectionplain: "Fields", plainfirst: false })',
+      'Promise.resolve({ ...d, tableview: "Picture", plainview: "Text", opentable: true })', 'Promise.reject(new Error("no value"))']) {
+      await page.evaluate(async (code) => {
+        const tab = activeTab(), d = tab.desc, original = request;
+        request = (type, ...args) => type === 'describe' ? new Function('d', `return ${code}`)(d) : original(type, ...args);
+        try { await tab.load(); } finally { request = original; }
+      }, reply);
+      assert.equal(await field.inputValue(), 'typed');
+    }
+    await field.press('Escape');
+    await body(page).getByLabel('Value of a_string').waitFor();
+  },
+  'a cell is saved by switching to another section': async (page) => {
+    await open(page, 'with_parts');
+    const cell = body(page).locator('.ag-cell[col-id="c0"]').first();
+    await button(page, 'Array').click();
+    await until(async () => assert.match(await cell.textContent(), /^1/));
+    await cell.dblclick();
+    await cell.locator('input').fill('7.5');
+    await button(page, 'Doubled').click({ delay: 50 });   // as by hand: the grid saves shortly after the button is pressed
+    await until(async () => assert.match(await cell.textContent(), /^15/));
+    await button(page, 'Array').click();
+    await until(async () => assert.match(await cell.textContent(), /^7\.5/));
+    assert.equal(await page.locator('.toast.bad:visible').count(), 0);
+    // Undone just before switching.
+    await button(page, 'Undo').click();
+    await button(page, 'Doubled').click();
+    await until(async () => assert.match(await cell.textContent(), /^2/));
+    await until(async () => assert.match(await page.locator('.toast').textContent(), /Undid the (last )?edit of with_parts/));
+  },
+  'typing in a cell that holds an array says to open it': async (page) => {
+    await open(page, 'vectors');
+    const cell = body(page).locator('.ag-cell[col-id="c0"]').first();
+    await until(async () => assert.match(await cell.textContent(), /1, 2, 3/));
+    await cell.dblclick();
+    await cell.locator('input').fill('[1, 2]');
+    await page.keyboard.press('Enter');
+    await until(async () => assert.match(await page.locator('.toast.bad').textContent(), /^This cell holds a Vector\{Int64\}.*Open cell in new tab/));
+    await until(async () => assert.match(await cell.textContent(), /1, 2, 3/));
+    // Code at the start of a message stays as it is.
+    await open(page, 'declared');
+    await button(page, 'Edit').click();
+    await body(page).locator('textarea, input').first().fill('x + 1');
+    await button(page, 'Save').click();
+    await until(async () => assert.match(await page.locator('.toast.bad').last().textContent(), /^`x \+ 1` isn't a valid/));
+  },
+  'saving warns of what will not work once loaded': async (page) => {
+    const download = page.waitForEvent('download', { timeout: 60000 });    // the first save compiles much
+    await page.locator('#save').click();
+    await download;
+    await until(async () => assert.match(await page.locator('.toast.bad').textContent(), /this won't work once loaded:\nwith_timer: it has a timer or event inside/));
+  },
+  'a value of a dictionary is edited in a tree': async (page) => {
+    await open(page, 'small_dict');
+    const shows = (text) => until(async () => assert.ok((await body(page).locator('[role="treeitem"] .val').first().textContent()).endsWith(text)));
+    await body(page).locator('[role="treeitem"]').first().focus();
+    await page.keyboard.press('F2');
+    await body(page).locator('.fieldeditor').fill('0.25');
+    await page.keyboard.press('Enter');
+    await shows(' 0.25');
+    await button(page, 'Undo').click();
+    await shows(' 0.5');
+    await until(async () => assert.match(await page.locator('.toast').textContent(), /Undid the edit of "rate"/));
+  },
+  'a cell is edited in its own tab': async (page) => {
+    await open(page, 'styled_cells');
+    await body(page).locator('.ag-cell[col-id="c0"]', { hasText: 'lia' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Open cell in new tab' }).click();
+    const shown = body(page).getByLabel('Value of styled_cells[2]');
+    await shown.waitFor();
+    await button(page, 'Edit').click();
+    await button(page, 'Font face').click();
+    await body(page).getByLabel('slant', { exact: true }).selectOption('italic');
+    await body(page).getByLabel('Preview').locator('span[style*="italic"]').waitFor();
+    await button(page, 'Save').click();
+    await shown.locator('span[style*="italic"]').waitFor();
+    await button(page, 'Undo').click();
+    await until(async () => assert.equal(await shown.locator('span[style*="italic"]').count(), 0));
+    await until(async () => assert.match(await page.locator('.toast').textContent(), /Undid the edit of styled_cells\[2\]/));
+  },
+  'the elements of an iterator are read when asked for': async (page) => {
+    await open(page, 'a_generator');
+    await button(page, 'Read elements').press('Enter');
+    await body(page).locator('.ag-row .ag-cell', { hasText: /^9$/ }).waitFor();
+    assert.equal(await page.getByRole('tab', { name: 'a_generator elements' }).count(), 1);
+  },
   'the arrow keys work in a tree': async (page) => {
     await open(page, 'a_struct');
     await body(page).locator('[role="treeitem"]').first().focus();
@@ -152,6 +421,60 @@ const keyboard = {
     assert.equal((await focus(page)).label, 'opts');
     await page.keyboard.press('Enter');
     await focused(page, { role: 'tab', label: 'a_struct.opts' });
+  },
+  'constants and declared types are marked': async (page) => {
+    const type = (name) => page.locator(`#vargrid .ag-row[row-id="${name}"] .ag-cell[col-id="type"]`).textContent();
+    assert.equal(await type('a_const'), 'const Int64');
+    assert.equal(await type('declared'), '::Int64');
+    assert.equal(await type('a_string'), 'String');
+    await row(page, 'declared').dblclick();
+    await body(page).locator('.info .type').filter({ hasText: '::Int64' }).waitFor();
+    await button(page, 'Edit').click();
+    await page.keyboard.type('2.5');
+    await page.keyboard.press('Enter');
+    await until(async () => assert.match(await page.locator('.toast').textContent(), /is declared as/));
+    await page.locator('#filter').fill('::');            // found by how it is declared
+    await row(page, 'a_const').waitFor({ state: 'hidden' });
+    assert.ok(await row(page, 'declared').isVisible());
+  },
+  'an enum is picked from a list': async (page) => {
+    const item = (name) => page.locator('.menu').getByRole('menuitem', { name });
+    const changed = (text) => until(async () => assert.match(await body(page).textContent(), text));
+    // A field, with the keyboard.
+    await open(page, 'a_pen');
+    await body(page).locator('[role="treeitem"]').first().focus();
+    await page.keyboard.press('F2');
+    await until(async () => assert.match((await focus(page)).label, /✓ .*green/));   // the value it has
+    await axe(page, 'list of values');
+    await page.keyboard.press('Escape');
+    await focused(page, { role: 'treeitem', label: 'color' });
+    await page.keyboard.press('F2');
+    await item(/blue/).waitFor();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await changed(/blue/);
+    await focused(page, { role: 'treeitem', label: 'color' });
+    await page.keyboard.press('Control+z');
+    await changed(/green/);
+    // A variable.
+    await row(page, 'an_enum').dblclick();
+    await button(page, 'Edit').click();
+    await item(/red/).click();
+    await until(async () => assert.match(await body(page).locator('pre').first().textContent(), /red/));
+    await focused(page, { label: 'Edit' });
+    await button(page, 'Edit').click();
+    await item(/green/).click();
+    await until(async () => assert.match(await body(page).locator('pre').first().textContent(), /green/));
+    // A cell.
+    await open(page, 'enums');
+    const cell = body(page).locator('.ag-cell[col-id="c0"]').first();
+    await until(async () => assert.match(await cell.textContent(), /red/));   // it can't be edited before
+    await cell.dblclick();
+    await cell.locator('.ag-cell-editor').click();
+    await page.locator('.ag-select-list .ag-list-item').filter({ hasText: 'blue' }).click();
+    await until(async () => assert.match(await cell.textContent(), /blue/));
+    await button(page, 'Undo').click();
+    await until(async () => assert.match(await cell.textContent(), /red/));
   },
   'a field is edited in a tree': async (page) => {
     await openSettings(page);
@@ -179,10 +502,12 @@ const keyboard = {
     await button(page, 'Undo').click();
     await shows(' 0.5');
     // The `const` field has neither the key nor the menu item.
-    await body(page).locator('[role="treeitem"] [role="treeitem"]').nth(2).focus();
-    await page.keyboard.press('F2');
-    await page.keyboard.press('Shift+F10');
-    await page.locator('.menu').waitFor();
+    await until(async () => {                    // the tree may still be drawn again after the undo
+      await body(page).locator('[role="treeitem"] [role="treeitem"]').nth(2).focus();
+      await page.keyboard.press('F2');
+      await page.keyboard.press('Shift+F10');
+      assert.ok(await page.locator('.menu').isVisible());
+    });
     assert.equal(await page.getByRole('menuitem', { name: 'Edit value' }).count() + await editor.count(), 0);
     await page.keyboard.press('Escape');
     // In a tab of its own.
@@ -229,7 +554,9 @@ const keyboard = {
     await page.keyboard.press('ContextMenu');
     await focused(page, { role: 'menuitem', label: 'Open' });
     await page.keyboard.press('Enter');
-    await body(page).locator('.ag-cell').nth(2).click();
+    const cell = body(page).locator('.ag-cell').nth(2);
+    await until(async () => assert.match(await cell.textContent(), /\d/));      // it has another menu before
+    await cell.click();
     await page.keyboard.press('Shift+F10');
     await focused(page, { role: 'menuitem', label: 'Open cell in new tab' });
     // The menu for the format opens from this one, and gives the focus back to the cell.
@@ -389,8 +716,10 @@ const keyboard = {
     await click('a_dict');
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press(' ');
-    await until(async () => assert.equal(await page.locator('.tab.temporary').count(), 1));
-    assert.notEqual(await page.locator('.tab.temporary .label').textContent(), 'a_dict');
+    await until(async () => {
+      const shown = await page.locator('.tab.temporary .label').allTextContents();
+      assert.ok(shown.length === 1 && shown[0] !== 'a_dict');
+    });
     assert.ok(await page.evaluate(() => !!document.activeElement.closest('#vargrid')));
     await page.keyboard.press('Enter');
     await temporary([]);
@@ -405,7 +734,9 @@ const keyboard = {
     await temporary([]);
     await page.keyboard.press('Escape');
     await click('a_vector');
-    await body(page).locator('.ag-cell[col-id="c0"]').first().dblclick();
+    const cell = body(page).locator('.ag-cell[col-id="c0"]').first();
+    await until(async () => assert.match(await cell.textContent(), /\d/));      // it can't be edited before
+    await cell.dblclick();
     await temporary([]);
     await page.keyboard.press('Escape');
     await click('wide');
@@ -457,6 +788,8 @@ const keyboard = {
     await titles(['a_struct', 'Outer']);
     assert.equal(await button(page, 'Docs').getAttribute('aria-expanded'), 'true');
     assert.match(await body(page).locator('.docs section').first().textContent(), /The struct of this run/);
+    const colors = await body(page).locator('.docs pre').first().evaluate((pre) => new Set([...pre.querySelectorAll('span')].map((n) => getComputedStyle(n).color)).size);
+    assert.ok(colors >= 5, `${colors} colors`);
     // Only links to web pages are links.
     assert.deepEqual(await body(page).locator('.docs a').evaluateAll((as) => as.map((a) => a.href)), ['https://julialang.org/']);
     await button(page, 'Close the documentation').press('Enter');
@@ -478,6 +811,22 @@ const keyboard = {
     });
     assert.equal(html, '<p>a bcd</p><h4>e</h4>f');
   },
+  'a link has a menu in Electron': async (page) => {
+    await page.evaluate(() => { window.copied = []; copyText = (...args) => copied.push(args[0]); });
+    await open(page, 'a_struct');
+    await button(page, 'Docs').click();
+    const link = body(page).locator('.docs a', { hasText: 'a link' });
+    await link.click({ button: 'right' });       // a browser has its own menu
+    assert.equal(await page.locator('.menu').count(), 0);
+    await page.evaluate(() => { window.electronZoom = {}; });
+    await link.focus();
+    await page.keyboard.press('Shift+F10');
+    await page.getByRole('menuitem', { name: 'Open link in browser' }).waitFor();
+    await axe(page, 'menu of a link');
+    await page.getByRole('menuitem', { name: 'Copy link' }).press('Enter');
+    assert.deepEqual(await page.evaluate(() => copied), ['https://julialang.org/']);
+    await until(async () => assert.equal(await link.evaluate((n) => n === document.activeElement), true));
+  },
   'the editor gives the focus back': async (page) => {
     await open(page, 'a_string');
     await button(page, 'Edit').press('Enter');
@@ -486,7 +835,7 @@ const keyboard = {
   },
   'filters and messages are announced': async (page) => {
     await page.locator('#filter').fill('a_s');
-    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 11'));
+    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 29'));
     await page.locator('#filter').fill('');
     await open(page, 'a_table');
     await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));
@@ -524,6 +873,30 @@ const keyboard = {
     assert.ok(await tip.isVisible());
     await page.locator('#filter').hover();
     await tip.waitFor({ state: 'hidden' });
+  },
+  'the zoom is shown, and can be reset': async (page) => {
+    const zoom = page.locator('#zoom');
+    await zoom.waitFor({ state: 'hidden' });   // a browser shows its own
+    await page.addInitScript(() => {           // as electron-preload.js does
+      window.electronZoom = { onChange: (f) => { window.setZoom = f; }, reset: () => window.setZoom(100) };
+    });
+    await page.reload();
+    await row(page, 'a_matrix').waitFor();
+    const set = (percent) => page.evaluate((p) => window.setZoom(p), percent);
+    await set(100);
+    assert.ok(await zoom.isHidden());
+    await set(120);
+    assert.equal(await zoom.textContent(), '120%');
+    await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Zoom 120%'));
+    await axe(page, 'zoomed');
+    await zoom.press('Enter');
+    assert.ok(await zoom.isHidden());
+    await focused(page, { label: 'Refresh variables' });
+    await set(83);
+    await page.locator('#filter').focus();
+    await zoom.click();                        // the mouse leaves the focus alone
+    assert.ok(await zoom.isHidden());
+    await focused(page, { label: 'Filter variables' });
   },
   'the theme can be chosen, and is remembered': async (page) => {
     const look = () => page.evaluate(() => ({
@@ -596,9 +969,11 @@ async function runCheck({ name, colorScheme = 'light', run }) {
 await runCheck({ name: 'the page starts', run: async () => {} });
 if (failed) checks.length = 0;
 
-// A few at a time.
-const queue = [...checks];
+// A few at a time, but those of slow tabs on their own, as an edit made in another check loads all tabs again.
+const alone = (c) => /slow to load|outdated tab/.test(c.name);
+const queue = checks.filter((c) => !alone(c));
 await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await runCheck(queue.shift()); }));
+for (const c of checks.filter(alone)) await runCheck(c);
 await browser.close();
 julia.removeAllListeners('exit');
 julia.stdin.end();

@@ -6,6 +6,8 @@
 const TOKEN = new URLSearchParams(location.search).get('token') || '';
 const COLUMN_PAGE = 100;   // columns per page for wide matrices and tables
 const BLOCK_SIZE = 100;    // rows per request
+// A tab with a request that takes Julia longer than this, in seconds, is slow: twice in a row, or once. As in src/slow.jl.
+const SLOW = 0.2, VERY_SLOW = 1;
 
 let ws = null;
 let READONLY = true;   // until Julia says otherwise
@@ -29,14 +31,15 @@ function connect() {
   };
 }
 
-function request(type, body) {
+// `timed` is called with the seconds that Julia took for the reply.
+function request(type, body, timed = () => {}) {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       reject(new Error('not connected'));
       return;
     }
     const id = nextId++;
-    pending.set(id, { resolve, reject });
+    pending.set(id, { resolve, reject, timed });
     ws.send(JSON.stringify({ id, type, ...body }));
   });
 }
@@ -71,6 +74,7 @@ function handleMessage(msg) {
       const p = pending.get(msg.id);
       if (!p) return;
       pending.delete(msg.id);
+      p.timed(msg.seconds || 0);
       if (msg.ok) p.resolve(msg.data);
       else {
         const err = new Error(msg.error);
@@ -104,6 +108,9 @@ function handleMessage(msg) {
       applyUpdate(msg);
       if (msg.command && !msg.scope && endRefresh()) toast('Refreshed the variables');
       break;
+    case 'refresh':
+      for (const tab of tabs.values()) tab.refreshing = true;
+      break;
     case 'edited':
       for (const tab of tabs.values()) if (tab.editId !== msg.from) tab.markStale(true);
       break;
@@ -126,6 +133,10 @@ function announce(text) {
   clearTimeout(announceTimer);
   announceTimer = setTimeout(() => { box.textContent = text; }, 50);
 }
+
+// An error as the window shows it. Those of Julia start with a lowercase letter, as is usual there. A name or
+// code at the start stays as it is.
+function errorText(message) { return message.replace(/^[a-z]+(?=[\s'])/, (word) => word[0].toUpperCase() + word.slice(1)); }
 
 // Set the text of an element that is read when it changes, which it isn't if it stays the same.
 function setText(node, text) { if (node.textContent !== text) node.textContent = text; }
@@ -296,6 +307,20 @@ let followLocals = true;   // show the locals when the program stops, unless the
 let localsTimer = null;
 let varApi = null;
 
+// The type of a variable with how it is declared: `const Int64`, `::Int64`, or `Int64 (::Real)` if other
+// types fit it too.
+function typeText(d) {
+  if (!d.declared) return d.type;
+  if (d.declared === 'const') return `const ${d.type}`;
+  return d.declared === `::${d.type}` ? d.declared : `${d.type} (${d.declared})`;
+}
+
+function typeTip(d) {
+  if (!d.declared) return d.type;
+  return d.declared === 'const' ? `${d.type}. A constant, so it can't be set to another value.`
+    : `${d.type}. Declared as ${d.name || 'x'}${d.declared}, so it can only be set to values of that type.`;
+}
+
 function varRef(name) { return { name, scope: shownScope }; }
 
 function initVariableList() {
@@ -304,7 +329,12 @@ function initVariableList() {
       { field: 'name', headerName: 'Name', sort: 'asc', comparator: (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }), cellClass: 'mono', width: 110, minWidth: 60, cellAriaRole: 'rowheader' },
       { field: 'preview', headerName: 'Value', flex: 3, minWidth: 120, cellClass: 'mono', tooltipField: 'preview' },
       { field: 'size', headerName: 'Size', width: 100, minWidth: 60, cellClass: 'mono' },
-      { field: 'type', headerName: 'Type', flex: 2, minWidth: 90, cellClass: 'mono', tooltipField: 'type' },
+      {
+        colId: 'type', headerName: 'Type', flex: 2, minWidth: 90, cellClass: 'mono',
+        valueGetter: (p) => p.data && typeText(p.data),
+        tooltipValueGetter: (p) => p.data && typeTip(p.data),
+        comparator: (a, b, m, n) => m.data.type.localeCompare(n.data.type) || a.localeCompare(b),
+      },
     ],
     defaultColDef: { resizable: true, sortable: true },
     getRowId: (p) => p.data.name,
@@ -430,8 +460,10 @@ function applyUpdate(msg) {
     if (tab.ref.scope !== scope) continue;
     if (removed.has(tab.ref.name)) tab.setGone(true);
     // After each command every open tab refreshes, because an in-place edit such as
-    // `v[1] = 99` changes the contents without changing the variable.
-    else if (msg.command || changed.has(tab.ref.name)) tab.markStale();
+    // `v[1] = 99` changes the contents without changing the variable. Not one that is slow to load, as
+    // the REPL has to wait for that.
+    else if (changed.has(tab.ref.name)) { tab.refreshing = false; tab.markStale(); }
+    else if (msg.command) tab.afterCommand();
   }
 }
 
@@ -462,7 +494,7 @@ async function refresh() {
     if (busy && endRefresh()) toast('Julia is running a command. The variables refresh when it finishes.');
   } catch (err) {
     endRefresh();
-    toast(err.message === 'not connected' || err.message === 'disconnected' ? 'Not connected to Julia, so the variables can\'t be refreshed.' : err.message, true);
+    toast(err.message === 'not connected' || err.message === 'disconnected' ? 'Not connected to Julia, so the variables can\'t be refreshed.' : errorText(err.message), true);
   }
 }
 
@@ -507,6 +539,25 @@ function initTooltip(button, tip, draw) {
 
 document.getElementById('refresh').addEventListener('click', refresh);
 initTooltip(document.getElementById('refresh'), document.getElementById('refreshtip'), drawRefreshed);
+
+// The zoom of the Electron window, shown unless it is 100%. A browser has its own.
+(function initZoom() {
+  const zoom = window.electronZoom;   // from electron-preload.js
+  if (!zoom) return;
+  const button = document.getElementById('zoom');
+  let shown = 100;
+  zoom.onChange((percent) => {
+    if (percent === shown) return;
+    shown = percent;
+    if (percent === 100 && document.activeElement === button) document.getElementById('refresh').focus();
+    button.hidden = percent === 100;
+    button.textContent = `${percent}%`;
+    button.setAttribute('aria-label', `${percent}%, reset zoom`);
+    announce(`Zoom ${percent}%`);
+  });
+  button.addEventListener('mousedown', (e) => e.preventDefault());   // leaves the focus where it was
+  button.addEventListener('click', () => zoom.reset());
+})();
 
 // ---------------------------------------------------------------------------
 // Tabs
@@ -849,7 +900,8 @@ function el(tag, attrs = {}, ...children) {
 }
 
 // Docstrings come as HTML that Julia made of their Markdown, but a package can also write its own.
-// So only these elements are kept, without their attributes, and of others the text inside.
+// So only these elements are kept, without their attributes, and of others the text inside. The parts of
+// Julia code that have a color are those that src/docs.jl marks.
 const DOC_TAGS = new Set(['P', 'PRE', 'CODE', 'UL', 'OL', 'LI', 'EM', 'STRONG', 'BLOCKQUOTE', 'HR', 'BR', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'DIV', 'SUP', 'SUB']);
 
 function docNodes(parent) {
@@ -862,10 +914,76 @@ function docNodes(parent) {
     // Links to other docstrings (`@ref`) lead nowhere here.
     if (tag === 'A' && /^https?:/i.test(n.getAttribute('href') || '')) return [el('a', { href: n.getAttribute('href'), target: '_blank', rel: 'noopener noreferrer' }, ...inside)];
     if (tag === 'IMG') return [n.getAttribute('alt') || ''];
+    if (tag === 'SPAN' && /^code-[a-z]+$/.test(n.className) && n.closest('pre')) return [el('span', { class: n.className }, ...inside)];
     if (!DOC_TAGS.has(tag)) return inside;
     const kind = ['admonition', 'admonition-title'].find((c) => n.classList.contains(c));
     return [el(tag.toLowerCase(), kind ? { class: kind } : {}, ...inside)];
   });
+}
+
+// What the 16 colors of a terminal look like as a background, and on one. Other text has those of style.css,
+// which can be read on the page in either theme.
+const TERMINAL_COLORS = {
+  black: '#1c1a23', red: '#a51c2c', green: '#25a268', yellow: '#e5a509', blue: '#195eb3', magenta: '#803d9b', cyan: '#0097a7', white: '#dddcd9',
+  bright_black: '#76757a', bright_red: '#ed333b', bright_green: '#33d079', bright_yellow: '#f6d22c', bright_blue: '#3583e4', bright_magenta: '#bf60ca', bright_cyan: '#26c6da', bright_white: '#f6f5f4',
+};
+
+// `name` is that of such a color, or `foreground`, `background` or `#rrggbb`.
+function cssColor(name, solid = false) {
+  if (name.startsWith('#')) return name;
+  if (name === 'foreground') return 'var(--fg)';
+  if (name === 'background') return 'var(--bg)';
+  return solid ? TERMINAL_COLORS[name] : `var(--ansi-${name.replace('_', '-')})`;
+}
+
+// Black or white, whichever is easier to read on `background`.
+function inkOn(background) {
+  if (background === 'var(--fg)') return 'var(--bg)';
+  if (background === 'var(--bg)') return 'var(--fg)';
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const c = parseInt(background.slice(i, i + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? '#000000' : '#ffffff';
+}
+
+const LINE_STYLES = { straight: 'solid', double: 'double', curly: 'wavy', dotted: 'dotted', dashed: 'dashed' };
+
+// The text with its styles, which are in order and don't overlap (see src/styles.jl).
+function styledNodes(text, styles) {
+  const nodes = [];
+  let at = 0;
+  for (const s of styles) {
+    if (s.from >= text.length) break;   // the text was too long to send
+    nodes.push(text.slice(at, s.from), styledNode(text.slice(s.from, s.to), s));
+    at = s.to;
+  }
+  nodes.push(text.slice(at));
+  return nodes;
+}
+
+function styledNode(text, s) {
+  const link = /^https?:/i.test(s.link || '');
+  const node = link ? el('a', { href: s.link, target: '_blank', rel: 'noopener noreferrer' }) : el('span');
+  // Within the other, as each line can have its own color and style.
+  node.append(s.strikethrough ? el('s', {}, text) : text);
+  const [color, background] = s.inverse ? [s.background, s.color || 'foreground'] : [s.color, s.background];
+  const { style } = node;
+  if (background) {
+    style.backgroundColor = cssColor(background, true);
+    style.color = color ? cssColor(color, true) : inkOn(cssColor(background, true));
+  } else if (color) style.color = cssColor(color);
+  if (s.weight) style.fontWeight = s.weight;
+  if (s.weight < 400) style.opacity = '0.8';   // few fonts have a lighter version, and terminals dim it
+  if (s.slant) style.fontStyle = s.slant;
+  if (s.size) style.fontSize = `${s.size}em`;
+  if (s.font) style.fontFamily = `${JSON.stringify(s.font)}, var(--mono)`;
+  if (s.underline) {
+    style.textDecorationLine = 'underline';
+    style.textDecorationStyle = LINE_STYLES[s.underline.kind] || 'solid';
+    if (s.underline.color) style.textDecorationColor = cssColor(s.underline.color);
+  }
+  return node;
 }
 
 class Tab {
@@ -895,7 +1013,13 @@ class Tab {
     this.closed = false;
     this.stale = false;
     this.loading = false;
+    this.cost = 0;               // the longest that a request took since the tab was last loaded, in seconds
+    this.wasSlow = false;        // whether one was slow the time before
+    this.outdated = false;       // whether it wasn't loaded after a command, as that is slow
+    this.refreshing = false;     // whether the next update is for a refresh that was asked for
     this.desc = null;
+    this.editing = false;        // whether an editor is shown, so that nothing may be drawn over it
+    this.editor = null;          // the open editor of a text, also while another section or view is shown
     this.gridApi = null;
     this.colStart = 0;
     this.slice = null;           // what an array with over 2 dimensions shows: { pos, r, c }
@@ -927,6 +1051,9 @@ class Tab {
     this.typeEl = el('span', { class: 'type' });
     this.sizeEl = el('span', { class: 'muted' });
     this.banner = el('div', { class: 'banner', hidden: '' }, `${title} ${ref.scope ? 'is out of scope' : 'no longer exists'}. Showing its last contents.`);
+    this.outdatedBar = el('div', { class: 'outdated', hidden: '' },
+      el('button', { onclick: () => this.refresh() }, 'Refresh'),
+      el('span', { class: 'muted' }, "This may be out of date. It's slow to load, which the REPL has to wait for, so it isn't loaded again after each command."));
     this.content = el('div', { class: 'content' });
     this.viewEl = el('span', { class: 'muted', role: 'status' });
     this.exportBtn = el('button', { title: 'Save to a file', onclick: () => exportValue(this.target()) }, 'Export…');
@@ -947,7 +1074,7 @@ class Tab {
     this.body = el('div', { class: 'tabbody', id: bodyId, role: 'tabpanel', 'aria-labelledby': tabId },
       el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl, this.viewEl,
         el('span', { class: 'actions' }, this.sectionSwitch, this.viewSwitch, this.sizeBtn, this.undoBtn, this.summaryBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn, this.docsBtn)),
-      this.banner, this.row = el('div', { class: 'tabrow' }, this.content, source ? this.pivot.el : null));
+      this.banner, this.outdatedBar, this.row = el('div', { class: 'tabrow' }, this.content, source ? this.pivot.el : null));
     this.pane.bodies.append(this.body);
     this.load();
   }
@@ -975,6 +1102,8 @@ class Tab {
     this.colStart = other.colStart || 0;
     this.viewEl.textContent = '';
     this.closeSummary();
+    if (this.editor) { this.desc = null; this.clear(); }
+    this.switchEditor();
     this.load();
   }
 
@@ -994,14 +1123,40 @@ class Tab {
     this.viewEl.textContent = '';
     this.desc = null;
     this.clear();
+    this.switchEditor();
     this.load();
+  }
+
+  // After another section or view was picked, whose path is now that of the tab: show the open editor
+  // again if it belongs here. Elsewhere it is kept as it is, with what was typed.
+  switchEditor() {
+    this.editing = !!this.editor && JSON.stringify(this.path) === JSON.stringify(this.editor.path);
+    if (!this.editing) return;
+    this.desc = this.editor.desc;
+    this.drawInfo(this.desc);
+    this.showEditor();
+  }
+
+  showEditor() {
+    const { nodes, faces } = this.editor;
+    this.editBtn.hidden = true;
+    this.content.append(...nodes);
+    if (faces) faces.start();
+  }
+
+  // Say where the edit is that isn't saved yet, if that is another section or view than the one shown.
+  editNote(d) {
+    if (!this.editor || this.editing || !this.editor.changed()) return '';
+    const { section } = this.editor;
+    const where = section === this.section ? d.plainview : section ?? d.sectionplain;
+    return where ? `your edit in ${where} isn't saved yet` : '';
   }
 
   drawSections(d) {
     this.sectionInfo = d;
     this.sectionSwitch.hidden = !d.sections;
     if (!d.sections) return;
-    replaceButtons(this.sectionSwitch, [...d.sections, null].map((name) => el('button', {
+    replaceButtons(this.sectionSwitch, (d.plainfirst ? [null, ...d.sections] : [...d.sections, null]).map((name) => el('button', {
       'aria-pressed': String(name === this.section),
       title: name === null ? 'Show the value itself' : '',
       onclick: () => { this.pickedSection = true; this.showSection(name); },
@@ -1036,6 +1191,35 @@ class Tab {
     if (on && this.stale) this.load();
   }
 
+  // As `request`, for what loading the tab takes.
+  ask(type, body) { return request(type, body, (seconds) => { this.cost = Math.max(this.cost, seconds); }); }
+
+  // As for the previews in the list, a single time that isn't very long may be a coincidence.
+  isSlow() { return this.cost > VERY_SLOW || (this.cost > SLOW && this.wasSlow); }
+
+  // A command ended, which may have changed the value. One that isn't shown loads when it is, and one that
+  // couldn't load because of the command does so now.
+  afterCommand() {
+    const { refreshing } = this;
+    this.refreshing = false;
+    if (this.isSlow() && this.active && !this.stale && !this.loading && !refreshing) this.setOutdated(true);
+    else this.markStale();
+  }
+
+  setOutdated(on) {
+    if (on === this.outdated) return;
+    this.outdated = on;
+    const focused = this.outdatedBar.contains(document.activeElement);
+    this.outdatedBar.hidden = !on;
+    if (focused) this.tabEl.focus();   // the button is gone
+    this.describeTab();
+  }
+
+  async refresh() {
+    const done = working(`Loading ${this.title}…`);
+    try { await this.load(); } finally { done(); }
+  }
+
   // `edited` says that a value was edited, maybe inside an open entry of a tree, which the description
   // of the tree doesn't show.
   markStale(edited = false) {
@@ -1061,7 +1245,7 @@ class Tab {
 
   // Say what the look of the tab shows.
   describeTab() {
-    const text = [this.temporary && 'Temporary tab.', this.gone && this.banner.textContent].filter(Boolean).join(' ');
+    const text = [this.temporary && 'Temporary tab.', this.outdated && 'May be out of date.', this.gone && this.banner.textContent].filter(Boolean).join(' ');
     if (text) this.tabEl.setAttribute('aria-description', text);
     else this.tabEl.removeAttribute('aria-description');
   }
@@ -1071,21 +1255,28 @@ class Tab {
     if (this.loading) { this.reloadAfter = true; return; }
     this.loading = true;
     this.stale = false;
+    this.setOutdated(false);
+    const { cost, wasSlow } = this;
+    this.wasSlow = cost > SLOW;
+    this.cost = 0;
     const { asTable, section, redrawTree } = this;
     this.redrawTree = false;
     try {
       if (this.pivot) await this.pivot.loadFields();
-      const d = await request('describe', { ...this.ref, path: this.path, from: this.pageStart(this.path) });
+      const d = await this.ask('describe', { ...this.ref, path: this.path, from: this.pageStart(this.path) });
       if (this.closed) return;
       this.setGone(false);
       this.loadDocs();
       if (section !== this.section) return;   // the user switched meanwhile, which loads the other one
+      // Don't throw away what the user is typing, also if the variable is something else now. If the value
+      // changed meanwhile, saving is refused because the version is old. The tab loads again after the edit.
+      if (this.editing) { this.redrawTree ||= redrawTree; return; }
       const sections = this.pivot ? [] : d.sections || [];
       if (section !== null && !sections.includes(section)) {   // the variable is something else now
         this.pickedSection = false;
         this.showSection(null);
       }
-      else if (sections.length && section === null && !this.pickedSection && !(this.desc && this.desc.sections)) {
+      else if (sections.length && section === null && !d.plainfirst && !this.pickedSection && !(this.desc && this.desc.sections)) {
         // The buttons, in case the section can't be shown.
         this.drawSections(d);
         this.showSection(sections[0]);
@@ -1103,8 +1294,10 @@ class Tab {
       else if (err.busy) {
         // The update after the command loads the tab again.
         this.stale = true;
+        Object.assign(this, { cost, wasSlow });
         if (!this.desc) this.showError('Julia is running a command. This tab loads when it finishes.');
       }
+      else if (this.editing) this.stale = true;   // as above
       else if (section !== null && section === this.section && !this.pickedSection && err.message !== 'not connected' && err.message !== 'disconnected') {
         // The tab opened with this section by itself, so show the value instead.
         this.failedSection = { name: section, note: `${section} can't be shown: ${err.message.split('\n')[0].slice(0, 200)}` };
@@ -1117,10 +1310,10 @@ class Tab {
           this.sizeEl.textContent = '';
           for (const b of [this.viewSwitch, this.editBtn, this.undoBtn]) b.hidden = true;
         }
-        this.showError(err.message);
+        this.showError(errorText(err.message));
       }
       else if (err.message === 'not connected' || err.message === 'disconnected') this.stale = true;
-      else this.showError(err.message);
+      else this.showError(errorText(err.message));
     } finally {
       this.loading = false;
       if (this.reloadAfter) { this.reloadAfter = false; this.load(); }
@@ -1128,9 +1321,6 @@ class Tab {
   }
 
   render(d, redrawTree = false) {
-    // Don't throw away what the user is typing. If the value changed meanwhile, saving
-    // is refused because the version is old, and the tab then reloads.
-    if (this.editing) { this.redrawTree ||= redrawTree; return; }
     const prev = this.desc;
     this.applySlice(d);
     // Nothing to redraw if only the version moved (for example after an in-place edit
@@ -1142,29 +1332,7 @@ class Tab {
     }
     this.desc = d;
     if (this.failedSection && this.failedSection.name === this.section) this.failedSection = null;   // it works now
-    this.typeEl.textContent = d.type;
-    this.sizeEl.textContent = [d.size, d.note, this.section === null && this.failedSection && this.failedSection.note, d.kind === 'grid' && d.unit && `in ${d.unit}`].filter(Boolean).join(' · ');
-    this.exportBtn.textContent = d.kind === 'image' ? 'Export image…' : exportLabel(isGridKind(d.kind));
-    this.editBtn.hidden = !(d.editable && d.kind === 'text');
-    this.undoBtn.hidden = !d.undo;
-    this.sizeBtn.hidden = d.kind !== 'image' || !!d.error;
-    this.drawSections(d);
-    this.viewSwitch.hidden = !d.tableview;
-    if (d.tableview) {
-      const stored = d.tableview !== 'Table';
-      this.viewBtns[0].textContent = d.plainview || 'Array';
-      this.viewBtns[1].textContent = d.tableview;
-      this.viewBtns[0].title = stored ? 'Show as a grid, with its zeros' : 'Show as a grid, with its keys as row and column headers';
-      this.viewBtns[1].title = stored ? 'Show as a table, with one row for each value that is stored' : 'Show as a table, with one row for each element';
-      if (d.plainview) {
-        this.viewBtns[0].title = `Show as ${{ Array: 'a grid of its colors', Fields: 'a tree of its fields', Text: 'text' }[d.plainview]}`;
-        this.viewBtns[1].title = 'Show as a picture';
-      }
-    }
-    this.viewBtns.forEach((b, k) => b.setAttribute('aria-pressed', String(this.asTable === (k === 1))));
-    // The totals among its rows would count twice in a summary of a pivot table.
-    this.summaryBtn.hidden = !isGridKind(d.kind) || !d.ncols || !!this.pivot;
-    this.pivotBtn.hidden = d.kind !== 'table' || !d.ncols || !!this.pivot;
+    this.drawInfo(d);
     if (this.pivot && this.pivot.isEmpty()) { this.showPivotHint(); return; }
     if (this.summary && !this.findSummaryColumn(d)) this.closeSummary();
     const sameShape = prev && prev.kind === d.kind && (d.kind === 'grid' || d.kind === 'table') &&
@@ -1194,6 +1362,34 @@ class Tab {
       restore();
       setTimeout(restore, 150);   // again once re-opened tree entries have loaded
     }
+  }
+
+  // The bar above the content: the type, the size and the buttons.
+  drawInfo(d) {
+    this.typeEl.textContent = typeText(d);
+    this.typeEl.title = d.declared ? typeTip({ ...d, name: this.ref.name }) : '';
+    this.sizeEl.textContent = [d.size, d.note, this.section === null && this.failedSection && this.failedSection.note, d.kind === 'grid' && d.unit && `in ${d.unit}`, this.editNote(d)].filter(Boolean).join(' · ');
+    this.exportBtn.textContent = d.kind === 'image' ? 'Export image…' : exportLabel(isGridKind(d.kind));
+    this.editBtn.hidden = !(d.editable && d.kind === 'text');
+    this.undoBtn.hidden = !d.undo;
+    this.sizeBtn.hidden = d.kind !== 'image' || !!d.error;
+    this.drawSections(d);
+    this.viewSwitch.hidden = !d.tableview;
+    if (d.tableview) {
+      const stored = d.tableview !== 'Table';
+      this.viewBtns[0].textContent = d.plainview || 'Array';
+      this.viewBtns[1].textContent = d.tableview;
+      this.viewBtns[0].title = stored ? 'Show as a grid, with its zeros' : 'Show as a grid, with its keys as row and column headers';
+      this.viewBtns[1].title = stored ? 'Show as a table, with one row for each value that is stored' : 'Show as a table, with one row for each element';
+      if (d.plainview) {
+        this.viewBtns[0].title = `Show as ${{ Array: 'a grid of its colors', Fields: 'a tree of its fields', Text: 'text' }[d.plainview]}`;
+        this.viewBtns[1].title = 'Show as a picture';
+      }
+    }
+    this.viewBtns.forEach((b, k) => b.setAttribute('aria-pressed', String(this.asTable === (k === 1))));
+    // The totals among its rows would count twice in a summary of a pivot table.
+    this.summaryBtn.hidden = !isGridKind(d.kind) || !d.ncols || !!this.pivot;
+    this.pivotBtn.hidden = d.kind !== 'table' || !d.ncols || !!this.pivot;
   }
 
   // Make `d` describe the slice shown, keeping the user's choice while it still exists.
@@ -1294,7 +1490,7 @@ class Tab {
   renderText(d) {
     this.renderReadRows(d);
     const pre = el('pre', { class: 'text', tabindex: '0', role: 'group', 'aria-label': `Value of ${this.title}` });
-    pre.textContent = d.text;
+    pre.append(...(d.styles ? styledNodes(d.text, d.styles) : [d.text]));
     if (d.editable) pre.addEventListener('dblclick', () => { if (!window.getSelection().toString()) this.startEdit(); });
     this.content.append(pre);
     if (d.truncated) this.content.append(el('div', { class: 'banner' }, 'Too long to show in full: only the start is shown.'));
@@ -1303,7 +1499,7 @@ class Tab {
   // A plot or an image, made to fit the tab. A click shows it at its own size, and back.
   // It is an <img>, so scripts in an SVG don't run.
   renderImage(d) {
-    if (d.error) { this.showError(d.error); return; }
+    if (d.error) { this.showError(errorText(d.error)); return; }
     const img = el('img', { src: d.image, alt: `Picture of ${this.title}`, draggable: 'false', title: 'Click to switch between fitting the tab and actual size' });
     const box = el('div', { class: `picture${d.pixels ? ' pixels' : ''}${this.actualSize ? ' actual' : ''}`, tabindex: '0', role: 'group', 'aria-label': 'Picture' }, img);
     this.sizeBtn.setAttribute('aria-pressed', String(!!this.actualSize));
@@ -1316,33 +1512,41 @@ class Tab {
     this.sizeBtn.setAttribute('aria-pressed', String(this.actualSize));
   }
 
-  // Edit a number, string, symbol or character variable, which Julia rebinds, or a field that holds one.
+  // Edit a number, string, symbol or character variable, which Julia rebinds, or a field, dictionary or cell that holds one.
   startEdit() {
     const d = this.desc;
     if (!d || !d.editable || d.kind !== 'text' || this.editing) return;
+    if (d.choices) { this.pickValue(this.editBtn, d, this.path, this.title); return; }
+    const { path, title, section } = this;
     this.editing = true;
     this.setTemporary(false);
-    this.editBtn.hidden = true;
     const multiline = d.editkind === 'string';
     const input = multiline
-      ? el('textarea', { class: 'editor', spellcheck: 'false', 'aria-label': `New value of ${this.title}` })
-      : el('input', { class: 'editor line', spellcheck: 'false', 'aria-label': `New value of ${this.title}` });
+      ? el('textarea', { class: 'editor', spellcheck: 'false', 'aria-label': `New value of ${title}` })
+      : el('input', { class: 'editor line', spellcheck: 'false', 'aria-label': `New value of ${title}` });
     input.value = d.edittext;
+    const start = input.value;   // an <input> or <textarea> changes some line breaks
+    const faces = d.facenames && new FaceEditor(input, d.facenames, (args) => request('restyle', { ...this.ref, path, version: d.version, ...args }));
     const done = () => {
+      if (this.editor !== editor) return;
+      this.editor = null;
+      if (this.editing) this.edited = true;   // not if it was saved while another section is shown
       this.editing = false;
-      this.edited = true;
       this.desc = null;   // draw it again whatever comes back
       this.load();
     };
     const save = async () => {
       try {
-        if (this.path.length) await this.setField(this.path, d, input.value);
-        else await request('set_value', { ...this.ref, value: input.value, version: d.version, from: this.editId });
-        toast(`Changed ${this.title}`);
+        if (faces) faces.pause();
+        const styling = faces ? { styling: faces.steps } : {};
+        if (path.length) await this.setField(path, d, input.value, styling);
+        else await request('set_value', { ...this.ref, value: input.value, version: d.version, from: this.editId, ...styling });
+        toast(`Changed ${title}`);
         done();
       } catch (err) {
-        toast(err.message, true);
+        toast(errorText(err.message), true);
         if (/changed since/.test(err.message)) done();
+        else if (faces) faces.pause(false);
       }
     };
     input.addEventListener('keydown', (e) => {
@@ -1353,17 +1557,41 @@ class Tab {
     const bar = el('div', { class: 'editbar' },
       el('button', { class: 'primary', onclick: save }, 'Save'),
       el('button', { onclick: done }, 'Cancel'),
-      el('span', { class: 'muted' }, multiline ? `${hint}. The text is saved as typed, without quotes.` : `${hint}. ${d.example}`));
+      el('span', { class: 'muted' }, multiline ? `${hint}. The text is saved as typed, without quotes.${d.styles && d.styles.length ? ' Its styling moves along with it.' : ''}` : `${hint}. ${d.example}`));
     this.clear();
-    this.content.append(bar, input);
+    const editor = { path, section, desc: d, faces, nodes: [bar, input, ...(faces ? [faces.root] : [])], changed: () => input.value !== start || !!faces && faces.steps.length > 0 };
+    this.editor = editor;
+    this.showEditor();
     input.focus();
     if (!multiline) input.select();
   }
 
-  // Set the field of a mutable struct at `path`, which `d` described when the edit started.
-  setField(path, d, value) {
+  // Pick the value of an enum, which `d` describes, from a menu below `anchor`.
+  pickValue(anchor, d, path, title) {
+    this.setTemporary(false);
+    const pick = async (value) => {
+      if (value === d.edittext) return;
+      try {
+        if (path.length) await this.setField(path, d, value);
+        else await request('set_value', { ...this.ref, value, version: d.version, from: this.editId });
+        toast(`Changed ${title}`);
+      } catch (err) {
+        toast(errorText(err.message), true);
+      }
+      this.edited = true;
+      this.markStale();
+    };
+    const r = anchor.getBoundingClientRect();
+    showMenu({ clientX: r.left, clientY: r.bottom, preventDefault() {} }, d.choices.map((value) => {
+      const current = value === d.edittext;
+      return { label: `${current ? '✓ ' : ''}${value}`, focus: current, action: () => pick(value) };
+    }));
+  }
+
+  // Set the field of a mutable struct, the value of a dictionary, or the cell, at `path`, which `d` described when the edit started.
+  setField(path, d, value, styling = {}) {
     this.redrawTree = true;   // before Julia sends an `update`, so that the tree is drawn again only once
-    return request('set_field', { ...this.ref, path, tab: this.path, value, old: d.edittext, version: d.version, from: this.editId });
+    return request('set_field', { ...this.ref, path, tab: this.path, value, old: d.edittext, version: d.version, from: this.editId, ...styling });
   }
 
   // Edit a field in its entry `li` of the tree. As in a grid, leaving the editor saves too.
@@ -1373,7 +1601,7 @@ class Tab {
     try {
       d = await request('describe', { ...this.ref, path });
     } catch (err) {
-      toast(err.message, true);
+      toast(errorText(err.message), true);
       return;
     }
     if (this.editing || !this.tree) return;
@@ -1381,6 +1609,7 @@ class Tab {
     if (!this.tree.contains(li)) li = [...this.tree.querySelectorAll('[role="treeitem"]')].find((n) => n.dataset.entry === li.dataset.entry);
     if (!li) return;
     if (!d.editable || d.kind !== 'text') { toast(`${title} can't be edited`, true); this.markStale(true); return; }
+    if (d.choices) { this.pickValue(li.querySelector('.val'), d, path, title); return; }
     this.editing = true;
     this.setTemporary(false);
     const multiline = /[\r\n]/.test(d.edittext);
@@ -1410,7 +1639,7 @@ class Tab {
         toast(`Changed ${title}`);
         close();
       } catch (err) {
-        toast(err.message, true);
+        toast(errorText(err.message), true);
         state = 'open';
         if (leaving || document.activeElement !== input || /changed since/.test(err.message)) close();
       }
@@ -1521,12 +1750,15 @@ class Tab {
   async editCell(e, colIndex, rowfirst, isTable) {
     const col = colIndex.get(e.column.getColId());
     const row = isTable ? e.data._r : e.data._r - rowfirst + 1;
+    const tab = this.path;
     try {
       const res = await request('set_cell', {
         ...this.ref, path: this.editedPath, row, col,
-        tab: this.path, value: e.newValue == null ? '' : String(e.newValue), version: this.desc.version,
+        tab, value: e.newValue == null ? '' : String(e.newValue), version: this.desc.version,
         old: this.editedValue, from: this.editId,
       });
+      // Another section or view may be shown by now, which leaving the cell for it has saved.
+      if (!this.desc || JSON.stringify(tab) !== JSON.stringify(this.path)) return;
       this.desc.version = res.version;
       this.undoBtn.hidden = !res.undo;
       if (JSON.stringify(this.editedPath) !== JSON.stringify(this.gridPath())) return;   // another slice is shown now
@@ -1537,7 +1769,7 @@ class Tab {
       }
       this.loadSummary();
     } catch (err) {
-      toast(err.message, true);
+      toast(errorText(err.message), true);
       if (/changed since/.test(err.message)) this.markStale();
     }
   }
@@ -1545,11 +1777,12 @@ class Tab {
   // Undo the last edit made in this tab, and show the cell.
   async undo() {
     let res;
+    const { path, title } = this;
     this.redrawTree = true;   // as in `setField`
     try {
-      res = await request('undo', { ...this.ref, path: this.path, from: this.editId });
+      res = await request('undo', { ...this.ref, path, from: this.editId });
     } catch (err) {
-      toast(err.message, true);
+      toast(errorText(err.message), true);
       if (!err.busy) this.markStale();   // the edit was dropped, so the button may go
       return;
     }
@@ -1559,7 +1792,16 @@ class Tab {
       return;
     }
     const d = this.desc;
-    if (!isGridKind(d.kind) || !this.gridApi) { this.markStale(); return; }
+    if (!d || JSON.stringify(path) !== JSON.stringify(this.path)) {   // another section or view is shown by now
+      this.markStale();
+      toast(`Undid the last edit of ${title}`);
+      return;
+    }
+    if (!isGridKind(d.kind) || !this.gridApi) {   // the tab of a single cell
+      this.markStale();
+      toast(`Undid the edit of ${this.title}: back to ${res.value === '' ? 'empty text' : res.value}`);
+      return;
+    }
     d.version = res.version;
     this.undoBtn.hidden = !res.undo;
     // Go to the slice and the page of columns the cell is in.
@@ -1686,7 +1928,9 @@ class Tab {
     const datasource = {
       getRows: (params) => {
         const view = isTable ? this.setView(params.sortModel, params.filterModel, colIndex) : null;
-        request('slice', { ...this.ref, path: this.gridPath(), r0: params.startRow, r1: params.endRow, c0, c1, ...(view || {}) })
+        // The rows that come now are up to date, so the others must be too.
+        if (this.outdated) this.load();
+        this.ask('slice', { ...this.ref, path: this.gridPath(), r0: params.startRow, r1: params.endRow, c0, c1, ...(view || {}) })
           .then((res) => {
             const rows = res.rows.map((r, k) => {
               const o = { _r: res.index ? res.index[k] : rowfirst + params.startRow + k };
@@ -1706,8 +1950,8 @@ class Tab {
             params.successCallback(rows, total);
           })
           .catch((err) => {
-            if (err.busy) toast('Julia is running a command. These rows load when it finishes.');
-            else if (!err.gone && err.message !== 'not connected' && err.message !== 'disconnected') toast(err.message, true);
+            if (err.busy) { this.stale = true; toast('Julia is running a command. These rows load when it finishes.'); }
+            else if (!err.gone && err.message !== 'not connected' && err.message !== 'disconnected') toast(errorText(err.message), true);
             params.failCallback();
           });
       },
@@ -1883,9 +2127,10 @@ class Tab {
     const turn = this.summaryTurn = (this.summaryTurn || 0) + 1;
     let data;
     try {
-      data = await request('summary', { ...this.ref, path: this.gridPath(), col: s.col, ...(this.view || {}) });
+      data = await this.ask('summary', { ...this.ref, path: this.gridPath(), col: s.col, ...(this.view || {}) });
     } catch (err) {
-      data = { error: err.busy ? 'Julia is running a command. The summary updates when it finishes.' : err.message };
+      if (err.busy) this.stale = true;
+      data = { error: err.busy ? 'Julia is running a command. The summary updates when it finishes.' : errorText(err.message) };
     }
     if (turn !== this.summaryTurn || !this.summary) return;   // a newer request is on its way
     s.data = data;
@@ -1974,7 +2219,7 @@ class Tab {
       docs = await request('docs', { ...this.ref, path: this.rootPath });
     } catch (err) {
       if (this.docsShown) return;   // keep what is there
-      error = err.busy ? 'Julia is running a command. The documentation loads when it finishes.' : err.message;
+      error = err.busy ? 'Julia is running a command. The documentation loads when it finishes.' : errorText(err.message);
       if (err.busy) this.stale = true;
     }
     if (turn !== this.docsTurn || pane !== this.docs) return;
@@ -2010,23 +2255,27 @@ class Tab {
       el('span', { role: 'status' }, `Columns ${label(c0)}–${label(c1 - 1)} of ${ncols}`), input);
   }
 
-  // Reading the rows of a database cursor uses them up, so that is left to the user.
+  // Reading the rows of a database cursor uses them up, and going through an iterator can also run any code,
+  // so that is left to the user.
   renderReadRows(d) {
-    if (!d.readsonce) return;
+    if (!d.readsonce && !d.iterator) return;
+    const what = d.iterator ? 'elements' : 'rows';
     const button = el('button', { onclick: async () => {
       button.disabled = true;
       try {
         const path = this.path, title = this.title;
         await request('read_rows', { ...this.ref, path });
-        openTab(this.ref, [...path, { read: true }], `${title} rows`);
+        openTab(this.ref, [...path, { read: true }], `${title} ${what}`);
       } catch (err) {
-        toast(err.message, true);
+        toast(errorText(err.message), true);
       } finally {
         button.disabled = false;
       }
-    } }, 'Read rows');
+    } }, `Read ${what}`);
     this.content.append(el('div', { class: 'readrows' }, button,
-      el('span', { class: 'muted' }, 'This table may allow its rows to be read only once. Reading them here can leave none for your code.')));
+      el('span', { class: 'muted' }, d.iterator
+        ? 'Reading the elements runs the code that makes them. Some iterators can be read only once, which would leave none for your code.'
+        : 'This table may allow its rows to be read only once. Reading them here can leave none for your code.')));
   }
 
   renderTree(d) {
@@ -2118,7 +2367,7 @@ class Tab {
         list.scrollIntoView({ block: 'start' });
         if (focused) list.querySelector('[role="treeitem"]')?.focus({ preventScroll: true });
       } catch (err) {
-        toast(err.message, true);
+        toast(errorText(err.message), true);
       }
     };
     show(d);
@@ -2170,13 +2419,14 @@ class Tab {
       else this.expanded.delete(pathKey);
       if (!expanded) { if (sub) sub.remove(); sub = null; return; }
       try {
-        const data = await request('children', { ...this.ref, path, from: this.pageStart(path) });
+        const data = await this.ask('children', { ...this.ref, path, from: this.pageStart(path) });
         if (!expanded || !this.tree || !this.tree.contains(li)) return;
         sub = this.treeList(data, path, title);
         li.append(sub);
         this.updateTree();
       } catch (err) {
-        sub = el('div', { class: 'error' }, err.message);
+        if (err.busy) this.stale = true;
+        sub = el('div', { class: 'error' }, errorText(err.message));
         li.append(sub);
       }
     };
@@ -2470,7 +2720,7 @@ async function copyValue(t, mode = 'copy') {
     const what = t.range ? t.what || 'the selected cells' : mode === 'julia' ? `${t.title} as Julia code` : t.title;
     await copyText(text, `Copied ${what}${t.view && !t.range ? ', as sorted and filtered' : ''}`);
   } catch (err) {
-    toast(err.message, true);
+    toast(errorText(err.message), true);
   } finally {
     done();
   }
@@ -2502,7 +2752,7 @@ async function exportValue(t) {
     a.click();
     a.remove();
   } catch (err) {
-    toast(err.gone ? `${t.title} no longer exists` : err.message, true);
+    toast(err.gone ? `${t.title} no longer exists` : errorText(err.message), true);
   }
 }
 
@@ -2548,9 +2798,12 @@ async function saveVariables(ref = { scope: shownScope }) {
     document.body.append(a);
     a.click();
     a.remove();
-    if (info.skipped.length) toast(`The file has ${countVariables(info.saved.length)}, but not:\n${skippedText(info.skipped)}`, true);
+    const lines = [];
+    if (info.skipped.length) lines.push(`The file has ${countVariables(info.saved.length)}, but not:\n${skippedText(info.skipped)}`);
+    if (info.warnings.length) lines.push(`Saved, but this won't work once loaded:\n${skippedText(info.warnings)}`);
+    if (lines.length) toast(lines.join('\n'), true);
   } catch (err) {
-    toast(err.message, true);
+    toast(errorText(err.message), true);
   } finally {
     done();
     saving = false;
@@ -2578,7 +2831,7 @@ async function loadVariables(file) {
     lines.push(...res.hints);
     toast(lines.join('\n'), lines.length > 1);
   } catch (err) {
-    toast(err.message, true);
+    toast(errorText(err.message), true);
   } finally {
     done();
     button.disabled = !!shownScope;
@@ -2610,7 +2863,7 @@ async function fixTypes() {
     lines.push(...res.hints);
     toast(lines.join('\n') || 'Nothing to fix', !!(res.left.length || res.skipped.length || res.hints.length));
   } catch (err) {
-    toast(err.message, true);
+    toast(errorText(err.message), true);
   } finally {
     done();
     button.disabled = false;
@@ -2687,7 +2940,7 @@ function showWork() {
 }
 
 // A small right-click menu. AG Grid's own context menu is in its paid edition. An item with `stay`
-// leaves it open.
+// leaves it open, and one with `focus` has the focus at first instead of the first one.
 let menuEl = null;
 
 function closeMenu() {
@@ -2717,6 +2970,11 @@ function showMenu(ev, items) {
     if (e.key === 'ArrowDown') { e.preventDefault(); buttons[(i + 1) % buttons.length].focus(); }
     if (e.key === 'ArrowUp') { e.preventDefault(); buttons[(i - 1 + buttons.length) % buttons.length].focus(); }
     if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); buttons[e.key === 'Home' ? 0 : buttons.length - 1].focus(); }
+    // A letter goes to the next item that starts with it.
+    if (e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const starts = (b) => b.textContent.replace('✓ ', '').toLowerCase().startsWith(e.key.toLowerCase());
+      [...buttons.slice(i + 1), ...buttons.slice(0, i + 1)].find(starts)?.focus();
+    }
     if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); closeMenu(); if (returnFocus) returnFocus.focus(); }
   });
   // Where the key that opened the menu sends its own event too, once the menu has the focus.
@@ -2725,8 +2983,18 @@ function showMenu(ev, items) {
   const r = menuEl.getBoundingClientRect();
   menuEl.style.left = `${Math.max(0, Math.min(ev.clientX, innerWidth - r.width - 4))}px`;
   menuEl.style.top = `${Math.max(0, Math.min(ev.clientY, innerHeight - r.height - 4))}px`;
-  menuEl.querySelector('button').focus();
+  menuEl.querySelectorAll('button')[Math.max(0, items.findIndex((it) => it.focus))].focus();
 }
+
+// The menu of a link. A browser has its own, but Electron has none.
+document.addEventListener('contextmenu', (e) => {
+  const link = e.target.closest?.('a[target="_blank"]');
+  if (!link || !window.electronZoom || e.defaultPrevented) return;
+  showMenu(e, [
+    { label: 'Open link in browser', action: () => link.click() },
+    { label: 'Copy link', action: () => copyText(link.href, 'Copied the link') },
+  ]);
+});
 
 // Shift+F10 and the menu key open the menu of what has the focus. Not all systems do this themselves,
 // and those that do may put the menu elsewhere.

@@ -111,26 +111,35 @@ end
 function _number_predicate(type::String, a, b)
     a isa Real || return v -> true   # no number typed yet
     cmp = if type == "equals"
-        x -> x == a
+        (x, a) -> x == a
     elseif type == "notEqual"
-        x -> x != a
+        (x, a) -> x != a
     elseif type == "lessThan"
-        x -> x < a
+        (x, a) -> x < a
     elseif type == "lessThanOrEqual"
-        x -> x <= a
+        (x, a) -> x <= a
     elseif type == "greaterThan"
-        x -> x > a
+        (x, a) -> x > a
     elseif type == "greaterThanOrEqual"
-        x -> x >= a
+        (x, a) -> x >= a
     elseif type == "inRange"
         b isa Real || return v -> true
-        lo, hi = minmax(a, b)
-        x -> lo <= x <= hi
+        return _range_predicate(minmax(a, b)...)
     else
         throw(ArgumentError("unknown number filter `$type`"))
     end
     # Blank and non-numeric values match no comparison.
-    return v -> v isa Real && cmp(v)
+    return v -> v isa Real && cmp(_comparable(v, a)...)
+end
+
+_range_predicate(lo, hi) = v -> v isa Real && <=(reverse(_comparable(v, lo))...) && <=(_comparable(v, hi)...)
+
+# The window sends a `Float64`. That for 0.1 isn't equal to a 0.1 of another type, so compare them in the less precise one.
+_comparable(x::Real, a::Real) = (x, a)
+_comparable(x::Union{BigFloat,Rational}, a::Float64) = (Float64(x), a)
+function _comparable(x::T, a::Float64) where {T<:Union{Float16,Float32}}
+    b = T(a)
+    return isfinite(b) ? (x, b) : (x, a)
 end
 
 # AG Grid sends a day as `2024-01-31`, which a time may follow.

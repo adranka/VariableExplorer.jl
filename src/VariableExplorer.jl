@@ -20,11 +20,13 @@ using Dates: Date, DateTime, Time
 using LinearAlgebra: AbstractQ, Adjoint, BunchKaufman, Cholesky, CholeskyPivoted, Eigen, GeneralizedEigen, GeneralizedSchur, GeneralizedSVD,
     Hessenberg, LDLt, LQ, LU, QR, QRCompactWY, QRPivoted, SVD, Schur, SymTridiagonal, Transpose, issuccess
 using Statistics: mean, median!, quantile, std
+using JuliaSyntaxHighlighting: JuliaSyntaxHighlighting
+using StyledStrings: StyledStrings
 
 export variable_explorer, close_variable_explorer, refresh_explorer
 
 # What other packages can add methods to, to say how their types are shown.
-public viewkind, preview, sizestring, showvariable, showcode, showas, sections
+public viewkind, preview, sizestring, showvariable, showcode, showas, sections, showproperties
 public plainvalue, choices, columnunit, axislabels, storedentries
 public isremote, isondisk, hostread, canstore, remotestore!
 
@@ -32,6 +34,7 @@ include("mainthread.jl")
 include("indices.jl")
 include("remote.jl")
 include("viewers.jl")
+include("functions.jl")
 include("fallback.jl")
 include("slow.jl")
 include("elements.jl")
@@ -45,9 +48,14 @@ include("stored.jl")
 include("sections.jl")
 include("blocks.jl")
 include("factorizations.jl")
+include("channels.jl")
+include("iterators.jl")
 include("export.jl")
 include("log.jl")
 include("edit.jl")
+include("strings.jl")
+include("styles.jl")
+include("faces.jl")
 include("tracker.jl")
 include("pluto.jl")
 include("server.jl")
@@ -113,6 +121,24 @@ Calling it again brings the window back if it was closed. `close_variable_explor
 stops it.
 """
 function variable_explorer(mod::Union{Module,Nothing} = nothing; browser::Bool = false, host::Union{AbstractString,Sockets.IPAddr} = LOOPBACK, port::Integer = 0, readonly::Bool = false, poll_interval::Real = 0.5, debug::Union{Bool,AbstractString} = false)
+    return _keep_random(() -> _variable_explorer(mod; browser, host, port, readonly, poll_interval, debug))
+end
+
+"""
+Run `f` without changing the random numbers that the user gets. Starting a task changes those of the tasks
+that the current one starts later, also after `Random.seed!`.
+"""
+function _keep_random(f)
+    rng = Random.default_rng()
+    before = copy(rng)
+    return try
+        f()
+    finally
+        copy!(rng, before)
+    end
+end
+
+function _variable_explorer(mod::Union{Module,Nothing}; browser::Bool, host::Union{AbstractString,Sockets.IPAddr}, port::Integer, readonly::Bool, poll_interval::Real, debug::Union{Bool,AbstractString})
     attach_vscode!()
     mod = _shown_module(mod)
     readonly |= _isworkspace(mod)
@@ -150,7 +176,9 @@ end
 
 Close the window and stop tracking variables.
 """
-function close_variable_explorer()
+close_variable_explorer() = _keep_random(_close_variable_explorer)
+
+function _close_variable_explorer()
     @lock EXPLORER_LOCK begin
         ex = EXPLORER[]
         ex === nothing && return nothing
@@ -181,7 +209,9 @@ running, so the refresh then waits until the command ends, or asks for input.
 """
 function refresh_explorer()
     ex = EXPLORER[]
-    ex === nothing || request_scan(ex.tracker, :command)
+    ex === nothing && return nothing
+    _announce_refresh(ex.server)
+    request_scan(ex.tracker, :command)
     return nothing
 end
 
@@ -212,6 +242,7 @@ function _start_explorer(mod, poll_interval, readonly, log, tracker::Tracker; po
             tracker.onchange = (a, c, r, cmd) -> on_tracker_change(server, a, c, r, cmd)
             tracker.isactive = () -> hasclients(server)
             tracker.sync = kind -> sync!(server, kind)
+            tracker.onstart = () -> release_cached!(server)
             start!(tracker; poll_interval)
             return Explorer(mod, tracker, server, nothing, nothing, log)
         catch
@@ -246,11 +277,13 @@ const WINDOW_OPTIONS = Dict{String,Any}(
     "width" => 1200,
     "height" => 750,
     "autoHideMenuBar" => true,
+    "show" => false,          # ELECTRON_SHOW does
     "icon" => joinpath(ASSETS, Sys.iswindows() ? "logo.ico" : "logo.png"),
     "webPreferences" => Dict{String,Any}(
         # The page is plain web content; it needs no access to Node.
         "nodeIntegration" => false,
         "contextIsolation" => true,
+        "preload" => joinpath(ASSETS, "electron-preload.js"),
     ),
 )
 
@@ -287,6 +320,51 @@ const ELECTRON_DOWNLOADS = """
 })()
 """
 
+# Links, as in docstrings, open in the default browser. Electron would open them in a window of its own.
+const ELECTRON_LINKS = """
+(() => {
+  if (global.__variableExplorerLinks) return true;
+  global.__variableExplorerLinks = true;
+  electron.app.on('browser-window-created', (event, win) => {
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:/i.test(url)) electron.shell.openExternal(url).catch((err) => console.error('VariableExplorer:', err));
+      return { action: 'deny' };
+    });
+  });
+  return true;
+})()
+"""
+
+# Electron's zoom shortcuts belong to its default menu, which Electron.jl removes from each window.
+# On macOS the menu is that of the app, and stays. The steps are those of Chrome, in percent.
+# The page shows the zoom, with a button to reset it. They talk through assets/electron-preload.js and not
+# Julia, which may be busy. Electron remembers the zoom, also after it quits, so tell each page that loads.
+const ELECTRON_ZOOM = """
+(() => {
+  if (global.__variableExplorerZoom) return true;
+  global.__variableExplorerZoom = true;
+  const steps = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
+  electron.app.on('browser-window-created', (event, win) => {
+    const page = win.webContents;
+    const percent = () => Math.round(100 * page.getZoomFactor());
+    const tell = () => page.send('variable-explorer-zoom', percent());
+    const zoom = (to) => { page.setZoomFactor(to / 100); tell(); };
+    page.on('did-finish-load', tell);
+    page.ipc.on('variable-explorer-zoom-reset', () => zoom(100));
+    page.on('before-input-event', (e, input) => {
+      if (input.type !== 'keyDown' || !input.control || input.alt || input.meta) return;
+      const now = percent();
+      if (input.key === '+' || input.key === '=') zoom(steps.find((s) => s > now) ?? steps.at(-1));
+      else if (input.key === '-' || input.key === '_') zoom(steps.findLast((s) => s < now) ?? steps[0]);
+      else if (input.key === '0') zoom(100);
+      else return;
+      e.preventDefault();
+    });
+  });
+  return true;
+})()
+"""
+
 # Electron doesn't remember the size of a window. Run just before one is opened, this returns the
 # width and height that the last one had, if any, and saves those of the new one when it closes.
 # The position isn't kept, so a window that was moved out of view is back in view when opened again.
@@ -308,12 +386,33 @@ const ELECTRON_WINDOW_SIZE = """
     win.on('closed', () => {
       try { if (state) fs.writeFileSync(file, JSON.stringify(state)); } catch (e) {}
     });
-    if (saved.maximized === true) win.maximize();
+    win.once('show', () => { if (saved.maximized === true) win.maximize(); });
   });
   if (!(saved.width >= 300 && saved.height >= 200)) return {};
   // The screen may be smaller than the last time.
   const screen = electron.screen.getPrimaryDisplay().workAreaSize;
   return { width: Math.min(saved.width, screen.width), height: Math.min(saved.height, screen.height) };
+})()
+"""
+
+# Until the page is drawn, a window has a background of its own, which is white by default. So run this
+# just before one is opened, to show it only once it has the background of the theme. The user's choice
+# is in a cookie of the page (see assets/theme.js), which takes a moment to read. The colors are those of
+# `--bg` in assets/style.css.
+const ELECTRON_SHOW = """
+(() => {
+  electron.app.once('browser-window-created', async (event, win) => {
+    let theme;
+    try {
+      const { cookies } = electron.session.defaultSession;
+      theme = (await cookies.get({ url: PAGE_URL, name: 'variable_explorer_theme' }))[0]?.value;
+    } catch (e) {}
+    if (win.isDestroyed()) return;
+    const dark = theme === 'dark' || (theme !== 'light' && electron.nativeTheme.shouldUseDarkColors);
+    win.setBackgroundColor(dark ? '#181a1f' : '#ffffff');
+    win.show();
+  });
+  return true;
 })()
 """
 
@@ -342,9 +441,12 @@ function _open_window!(ex::Explorer)
             app = ex.app = log === nothing ? start(devnull) : _open_private(start, electron_log(log))
             run(app, replace(ELECTRON_WATCHDOG, "JULIA_PID" => string(getpid())))
             run(app, ELECTRON_DOWNLOADS)
+            run(app, ELECTRON_LINKS)
+            Sys.isapple() || run(app, ELECTRON_ZOOM)
             Sys.isapple() && run(app, ELECTRON_DOCK_ICON)
         end
         options = merge(WINDOW_OPTIONS, run(app, ELECTRON_WINDOW_SIZE))
+        run(app, replace(ELECTRON_SHOW, "PAGE_URL" => JSON.json(url)))
         ex.window = Electron.Window(app, Electron.URI(url); options)
     catch err
         @warn "VariableExplorer: couldn't open an Electron window, so opening your browser instead." exception = err

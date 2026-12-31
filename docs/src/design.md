@@ -22,7 +22,7 @@ So Julia only sends what changed, and the window asks for the rest when it needs
 ## Finding changes: the tracker
 
 This is in `src/tracker.jl`. There are three ways it finds changes:
-- **After each command** - A hook in the REPL adds a call at the start of every command. This signals a
+- **After each command** - A hook in the REPL is called before every command. This signals a
   task that waits for the REPL to be idle again, and then asks for a full scan. A full scan
   recomputes all the previews, so it can see changes _inside_ a variable.
 - **Every `poll_interval` seconds** - This is for changes that didn't come from the REPL. It's a much
@@ -53,9 +53,11 @@ Some rules the code has to follow:
   `src/mainthread.jl` does this, and checks that no command is running right before it starts. A scan
   reads each variable separately, and stops if a command has started in between.
 - **Don't let a slow value hold up the REPL.** It has to wait while the first thread reads something.
-  So if a type's preview is slow, the list leaves it out from then on (see `src/slow.jl`). One that
-  takes over 2 seconds is left behind. Julia can't stop a `show` method that never yields though, so
-  that still blocks the REPL.
+  So if a type's preview is slow, the list leaves it out from then on (see `src/slow.jl`), and the timed
+  check skips the size of a collection if that is slow. One that takes over 2 seconds is left behind.
+  Julia can't stop a `show` method that never yields though, so that still blocks the REPL. For the same
+  reason, a tab that was slow to load doesn't load again after each command, but only when its variable
+  gets another value, size or preview, or when you refresh it.
 - **Don't start tasks from the hook.** It runs in the REPL's task, and starting one there changes the
   random numbers of the tasks that the user starts.
 - **Keep the tracker's tasks off Julia's first thread.** Ctrl+C interrupts what that thread ran last,
@@ -81,6 +83,14 @@ changes. When the last window closes the cache is emptied, so that it doesn't ke
 
 Some tables, such as database cursors, can be read only once. Nothing reads their rows until you press
 **Read rows**. What was read is kept until the variable gets another value or the last window closes.
+
+Lazy iterators work the same way with **Read elements**, as going through one can also run any code. It may
+never end, so reading stops after a number of elements, some seconds, or too much memory. That is only checked
+between elements: a single one that takes long can't be interrupted. An iterator is read again each time you press
+the button, since what it goes through may have changed. If nothing is left, what was read before stays.
+
+An iterator with a channel inside, such as `(x^2 for x in channel)`, isn't read. It would take out items that the
+program needs, and then wait for more. A channel that the code of an iterator uses as a global variable isn't noticed.
 
 ### Security
 
@@ -153,9 +163,9 @@ examples. A few rely on internals of the other package, which are listed in
 
 ## Tests
 
-Run them with `Pkg.test()`. They're all in `test/runtests.jl`, except for the
-[Aqua](https://github.com/JuliaTesting/Aqua.jl) and [JET](https://github.com/aviatesk/JET.jl) checks, which
-are in `test/quality.jl`.
+Run them with `Pkg.test()`. They're all in `test/tests.jl`, which `test/runtests.jl` includes, except
+for the [Aqua](https://github.com/JuliaTesting/Aqua.jl) and [JET](https://github.com/aviatesk/JET.jl)
+checks, which are in `test/quality.jl`.
 
 They talk to the server directly without opening a window, so changes to the page need to be tried by
 hand. `demo/supported_types_demo.jl` is a good way to do that. VS Code, Pluto and Makie aren't tested

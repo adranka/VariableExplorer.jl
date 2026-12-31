@@ -131,16 +131,26 @@ Everything can also be done with the [keyboard](accessibility.md).
 
 To edit, double click a cell (or just start typing on it) and press Enter. Ctrl+Z undoes it. For a
 variable with a single value, like a number or a string, click **Edit** in its tab instead. For a field of a
-mutable struct, right click it and choose **Edit value**, or press F2.
+mutable struct or a value of a dictionary, right click it and choose **Edit value**, or press F2.
 
 A few things to know about editing:
 - Cells are changed in place, so anything else that uses the same array will see the change.
 - What you type is read as a plain value (`2.5`, `missing`, `:name`), it's never run as code.
-- The type of the array stays the same, so you can't put `2.5` in a `Vector{Int}`.
+- In a column that can hold any value (`Any`), a number keeps its type if the new value fits it. If not, it gets the type of what you typed.
+- The type of the array stays the same, so you can't put `2.5` in a `Vector{Int}`. The same goes for a variable with a declared type, like `x::Int`.
 - Fields are set like `x.field = value` does. If the type defines its own `setproperty!`, that is what runs, so it can refuse a value or change other fields too. Undo only puts back the field you edited.
-- Only fields with a single value can be edited, like numbers, strings and dates. `const` fields can't be, nor those of structs in a set.
-- Some other things can't be edited either, such as constants, ranges and other read-only arrays, strings of more than 5 million characters, fields of immutable structs and of Julia's own objects (e.g. a `Channel`), and the values of dictionaries. An array inside any of these can still be opened and edited.
+- Only fields and dictionary entries with a single value can be edited, like numbers, strings, dates and enums. `const` fields can't be, nor those of structs in a set.
+- Some other things can't be edited either, such as constants, ranges and other read-only arrays, strings of more than 5 million characters, fields of immutable structs and of Julia's own objects (e.g. a `Channel`), keys of dictionaries, and values of dictionaries that are read-only (e.g. `Base.ImmutableDict`) or in a set. An array inside any of these can still be opened and edited.
 - Cells opened from a selection can be edited like the original, unless the table was sorted or filtered.
+
+#### Styled Strings
+
+[Styled strings](https://docs.julialang.org/en/v1/stdlib/StyledStrings/) have a much richer editor. In addition to changing
+the text, one can also change the styles. Click **Edit** in the tab of a styled string, and then **Font face** below 
+the text. Highlight any piece of text and then change the styling however you like. If no text is selected, the styling
+applies to the whole string.
+
+#### Sorting and Filtering
 
 Tables can also be sorted by clicking on a column header (Shift+click to sort by more than one), and
 filtered using the row below the headers. Dates can be filtered by day: on, before, after or between
@@ -179,7 +189,8 @@ The variable explorer allows one to save and load Julia variables. This is done 
 - **Load…** loads a file into the module being shown. It will ask before replacing any variables.
 
 A few things to be aware of:
-- Not everything can be saved, such as tasks, locks and open files. You'll get a message with what was left out.
+- Not everything can be saved, such as tasks, locks and closures, or a channel that a task is waiting for. You'll get a message with what was left out. 
+- Files, streams, processes and timers work only in the Julia session that made them. A variable with one inside is saved, with a warning, and it is closed when you load it.
 - GPU and distributed arrays are saved as a regular `Array`.
 - If the variables need a package (e.g. DataFrames), it gets loaded as well, as long as it's in your
   environment. You still need to call `using DataFrames` to work with it in the REPL.
@@ -192,10 +203,15 @@ A few things to be aware of:
 | Type | How it's shown |
 | --- | --- |
 | Numbers, strings, dates, etc. | The value itself |
+| Styled strings (`styled"{bold:text}"`) | The text with its colors, font styles and links, the raw text without them, or a table of the styles and the text each covers. In the list and in cells, only the text |
 | Vectors and matrices | A grid. With 3 or more dimensions, you pick which slice to see |
 | DataFrames and any other [Tables.jl](https://github.com/JuliaData/Tables.jl) table | A table you can sort, filter and pivot |
 | Tables that can only be read row by row, such as database cursors | Their fields. **Read rows** opens the rows as a table, but may use them up |
+| Generators, `zip`, `skipmissing` and other lazy iterators | Their fields. **Read elements** opens the elements as a grid or table, but runs the code that makes them and may use them up. It stops after 100,000 elements or about 5 seconds; press it again to read them anew, or the next ones if the iterator can be read only once. One with a channel inside isn't read, as that would take out its items |
 | Structs, dictionaries, sets and tuples | A tree. Double click an entry to open it in its own tab |
+| Structs with their own properties (a `propertynames` method) | Their fields. **Properties** opens a table of what `x.name` gives for each property. This runs the code of the type, so it's done only when you open it, and stops after about 5 seconds. Read-only |
+| Functions that hold data, such as closures | A tree of the captured variables or fields. Other functions aren't listed |
+| Channels | The items waiting in it, which stay there, and a table of its state, capacity and waiting tasks. Read-only |
 | Plots (Plots.jl, Makie.jl and others that can draw a PNG or SVG) | The plot, or its fields |
 | Images (matrices of colors from Colors.jl) | The image, or its colors |
 | Regressions (GLM.jl, MixedModels.jl, FixedEffectModels.jl and others that use StatsAPI.jl) | Tables of the coefficients, the fit and the residuals |
@@ -219,6 +235,7 @@ Some array types also get special treatment:
 | SparseArrays | Can show just the stored values. **Summary** plots where they are |
 | Matrices of `Bool` | **Summary** plots where they are `true` |
 | CategoricalArrays.jl | Sorted by level, and edited by picking a level |
+| Arrays of an `Enum` | Also edited by picking a value |
 | Unitful.jl | The unit goes in the header, so the values act like regular numbers |
 | OffsetArrays.jl | Shows the actual indices |
 | InfiniteArrays.jl | Shows the first part of it |
@@ -239,6 +256,9 @@ One should be able to run the variable explorer when debugging - either through 
 - Values aren't read while a command is running, even with two interactive threads. Anything that isn't loaded yet will show up once it's done.
 - While a program waits for input in the REPL (e.g. a `REPL.TerminalMenus` menu or `readline()`), you can open variables but not edit them. Only variables of the module are listed, not the local variables of the program.
 - If a type takes long to show, its preview is left out of the list. The value still loads when you open it.
+- A tab that takes long to load, such as a plot or a big sorted table, isn't loaded again after each command, as the REPL would have to wait for it. It then says that it may be out of date, and has a **Refresh** button. It still loads by itself if its variable gets another value.
+- The list calls the `show` method of your types after each command. What it logs, such as a warning, isn't shown, but what it prints directly (e.g. with `println`) appears in the REPL. So does Julia's warning about a stack overflow, if the method calls itself endlessly. Adding a [`preview`](@ref VariableExplorer.preview) method for the type avoids both.
+- `@time` and `@allocated` also count what the explorer allocates while your command runs, a few dozen small allocations or so. To measure exactly, use BenchmarkTools.jl or call `close_variable_explorer()` first.
 - With two interactive threads, the REPL still waits while a value is being read (e.g. when exporting a large table).
 - If a background task changes something _inside_ a variable (e.g. `v[1] = 99`), it will only show up after the next REPL command, or when you [refresh](@ref refresh_explorer).
 - The value of an observable can't be edited, as setting it would run its listeners. A new value (`x[] = 5`) shows up by itself, also from a background task, but a change inside it (`x[][1] = 5`) doesn't.

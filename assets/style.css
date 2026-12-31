@@ -1,6 +1,6 @@
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#ffffff, #181a1f);
+  --bg: light-dark(#ffffff, #181a1f);   /* also in ELECTRON_SHOW, in src/VariableExplorer.jl */
   --bg-pane: light-dark(#f6f7f9, #1f2228);
   --bg-hover: light-dark(#eceef2, #2a2e36);
   --fg: light-dark(#1d2129, #e4e6eb);
@@ -11,6 +11,23 @@
   --danger: light-dark(#a8370a, #fb923c);
   --on-danger: light-dark(#ffffff, #181a1f);
   --chart: light-dark(#2f6fde, #5088ee);
+  /* The colors of a terminal, for styled strings: 4.5:1 or more on --bg. */
+  --ansi-black: light-dark(#1d2129, #8a919e);
+  --ansi-red: light-dark(#b3261e, #f47067);
+  --ansi-green: light-dark(#1a7f37, #57ab5a);
+  --ansi-yellow: light-dark(#8a6100, #c69026);
+  --ansi-blue: light-dark(#1f5fcc, #6b9cff);
+  --ansi-magenta: light-dark(#9a2fa0, #c98bdb);
+  --ansi-cyan: light-dark(#0b7285, #4fb8c9);
+  --ansi-white: light-dark(#5f6773, #cdd3dc);
+  --ansi-bright-black: light-dark(#68717e, #8f97a5);
+  --ansi-bright-red: light-dark(#cf222e, #ff938a);
+  --ansi-bright-green: light-dark(#157a3a, #7fd182);
+  --ansi-bright-yellow: light-dark(#8f6800, #eac55f);
+  --ansi-bright-blue: light-dark(#2f6fde, #96bdff);
+  --ansi-bright-magenta: light-dark(#b83280, #e0a9ee);
+  --ansi-bright-cyan: light-dark(#0c768c, #7dd6e4);
+  --ansi-bright-white: light-dark(#6a727c, #ffffff);
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
@@ -102,8 +119,10 @@ html, body {
 }
 .pane-header h1 { font-size: 14px; font-weight: 600; margin: 0 auto 0 0; }
 
-#layoutbtn, #themebtn, #refresh { flex: none; align-self: center; display: flex; padding: 4px; border: none; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
-#layoutbtn:hover, #themebtn:hover, #refresh:hover { background: var(--bg-hover); color: var(--fg); }
+#layoutbtn, #themebtn, #refresh, #zoom { flex: none; align-self: center; display: flex; padding: 4px; border: none; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
+#layoutbtn:hover, #themebtn:hover, #refresh:hover, #zoom:hover { background: var(--bg-hover); color: var(--fg); }
+#zoom { font: inherit; font-size: 12px; line-height: 16px; }
+#zoom[hidden] { display: none; }
 
 .tip {
   position: fixed;
@@ -252,8 +271,9 @@ html, body {
   flex: none;
 }
 .banner[hidden] { display: none; }
-.readrows { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--border); flex: none; }
-.readrows button { flex: none; }
+.readrows, .outdated { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--border); flex: none; }
+.readrows button, .outdated button { flex: none; }
+.outdated[hidden] { display: none; }
 
 .content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
@@ -267,6 +287,7 @@ pre.text {
   word-break: break-word;
   tab-size: 4;
 }
+pre.text a { color: var(--accent); }
 pre.text.nowrap { white-space: pre; word-break: normal; }
 
 .picture { flex: 1; min-height: 0; overflow: auto; display: flex; padding: 12px; }
@@ -485,6 +506,27 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
   border: 1px solid var(--control-border);
   border-radius: 4px;
 }
+/* The styling of a text, below its editor */
+.facearea { flex: 1.5; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
+.facearea:has(.facepanel:not([hidden])) { flex: 3; }
+.facearea pre.text { min-height: 3em; }
+.facebar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--border); flex: none; }
+.facebar button, .facepanel button { border: 1px solid var(--border); background: var(--bg-pane); color: var(--fg); border-radius: 4px; min-width: 24px; min-height: 24px; padding: 2px 10px; font: inherit; cursor: pointer; }
+.facebar button:hover, .facepanel button:hover { background: var(--bg-hover); }
+.facebar button[hidden] { display: none; }
+.facebar button[aria-expanded="true"] { border-color: var(--accent); }
+.facebar .where { overflow-wrap: anywhere; }
+.facepanel { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 6px 20px; padding: 6px 12px 10px; max-height: 60%; overflow: auto; flex: none; }
+.facepanel[hidden] { display: none; }
+.facerow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.facerow.wide { grid-column: 1 / -1; }
+.facerow .name { width: 96px; }
+.facerow :is(select, input) { flex: 1; min-width: 0; max-width: 200px; min-height: 26px; padding: 2px 6px; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--control-border); border-radius: 4px; }
+.facerow input[type="color"] { flex: none; width: 34px; padding: 1px 2px; }
+.facerow ol { display: contents; list-style: none; }
+.facerow li { display: flex; align-items: center; gap: 4px; padding: 1px 2px 1px 8px; border: 1px solid var(--border); border-radius: 4px; }
+.facerow li button { padding: 0 6px; border: none; background: transparent; }
+@media (max-width: 640px) { .facepanel { grid-template-columns: 1fr; } }
 
 /* Docstrings */
 .docs { flex: none; width: 420px; max-width: 50%; overflow: auto; padding: 10px 14px; border-left: 1px solid var(--border); overflow-wrap: anywhere; }
@@ -498,6 +540,14 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
 .docs code { padding: 1px 3px; }
 .docs pre { margin: 8px 0; padding: 8px 10px; white-space: pre-wrap; }
 .docs pre code { padding: 0; }
+/* Julia code, whose parts are marked in src/docs.jl. */
+.docs .code-keyword { color: var(--ansi-red); }
+.docs .code-string { color: var(--ansi-green); }
+.docs .code-constant { color: var(--ansi-magenta); }
+.docs .code-macro, .docs .code-type { color: var(--ansi-cyan); }
+.docs .code-call { color: var(--ansi-blue); }
+.docs .code-comment { color: var(--muted); font-style: italic; }
+.docs .code-prompt { color: var(--ansi-green); font-weight: 600; }
 .docs a { color: var(--accent); }
 .docs table { border-collapse: collapse; }
 .docs :is(th, td) { padding: 3px 8px; border: 1px solid var(--border); text-align: left; }

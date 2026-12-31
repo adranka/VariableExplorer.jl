@@ -1,7 +1,7 @@
 # Finds variables that were added, changed or removed in a module.
 #
 # Two things trigger a scan:
-#   * A REPL hook. Each command gets a call prepended that signals a watcher task; when the
+#   * A REPL hook. It is called before each command and signals a watcher task; when the
 #     REPL is idle again the watcher asks for a full scan, which also recomputes every
 #     preview so that in-place edits such as `v[1] = 99` show up.
 #   * A timer, every `poll_interval` seconds, that catches what the hook can't see:
@@ -36,12 +36,13 @@ mutable struct Tracker
     sync::Any                    # (kind) -> Bool: called before each scan (see `sync!`)
     plutorun::Any                # the last run of a Pluto notebook that was seen
     refreshed::Float64           # when the last complete full scan began, or 0. Guarded by `lock`
+    onstart::Any                 # () -> nothing: called right before each REPL command (see `_command_started`)
 end
 
 function Tracker(mod::Module; onchange = (args...) -> nothing, isactive = () -> true, isidle = julia_idle,
         isprompt = isidle === julia_idle ? at_prompt : () -> false, shown = (name, value) -> true)
     return Tracker(mod, ReentrantLock(), ReentrantLock(), Dict{Symbol,VarEntry}(), 1, 0,
-        Channel{Symbol}(64), onchange, isactive, isidle, isprompt, nothing, Task[], nothing, Channel{Nothing}(1), shown, kind -> false, nothing, 0.0)
+        Channel{Symbol}(64), onchange, isactive, isidle, isprompt, nothing, Task[], nothing, Channel{Nothing}(1), shown, kind -> false, nothing, 0.0, () -> nothing)
 end
 
 """
@@ -58,17 +59,26 @@ function fingerprint(@nospecialize(x))
     return held === x ? fp : (fp, _fingerprint(held))
 end
 
+# The timed scans call this often, also while the user types, so a size that is slow to find out is left out.
 function _fingerprint(@nospecialize(x))
-    shape = try
-        if x isa AbstractArray
-            size(x)
-        elseif x isa Union{AbstractDict,AbstractSet}
-            length(x)
+    shape = nothing
+    if x isa Union{AbstractArray,AbstractDict,AbstractSet,Channel} && slowlevel(x) < 2
+        timed = @timed try
+            x isa AbstractArray ? size(x) : x isa Channel ? _channelmark(x) : length(x)
+        catch
+            nothing
         end
-    catch
-        nothing
+        shape = timed.value
+        _owntime(timed) > SLOW_PREVIEW && mark_slow!(x, 2, _owntime(timed) > VERY_SLOW_PREVIEW)
     end
     return (objectid(x), typeof(x), shape)
+end
+
+# A type can give anything as its size. `==` isn't `true` or `false` for `missing`, and may throw for others.
+_samefingerprint(@nospecialize(a), @nospecialize(b)) = try
+    isequal(a, b)::Bool
+catch
+    a === b
 end
 
 """
@@ -87,7 +97,12 @@ function _scaninfo(t::Tracker, @nospecialize(x))
         end
     catch err
         err isa Busy && return nothing
-        err isa TookTooLong || rethrow()
+        err isa InterruptException && rethrow()
+        if !(err isa TookTooLong)
+            # One value must not keep the others from being listed.
+            @debug "VariableExplorer: can't describe a value" exception = (err, catch_backtrace())
+            return _typeinfo(x)
+        end
         info = partial[]
         mark_slow!(x, info === nothing ? 2 : 1)
         late[] = true
@@ -95,7 +110,22 @@ function _scaninfo(t::Tracker, @nospecialize(x))
     end
 end
 
-_sameinfo(a, b) = a["type"] == b["type"] && a["size"] == b["size"] && a["preview"] == b["preview"] && a["kind"] == b["kind"]
+_sameinfo(a, b) = a["type"] == b["type"] && a["size"] == b["size"] && a["preview"] == b["preview"] && a["kind"] == b["kind"] &&
+    a["declared"] == b["declared"]
+
+"The type that the global `name` is declared to have, as by `name::Int = 1`, or `Any`."
+declaredtype(mod::Module, name::Symbol) = Core.get_binding_type(mod, name)
+
+"What the list adds to the type of the variable `name`: `const`, a declared type such as `::Int64`, or nothing."
+function declaration(mod::Module, name::Symbol)
+    return try
+        isconst(mod, name) && return "const"
+        T = declaredtype(mod, name)
+        T === Any ? "" : "::" * _typetext(T)
+    catch
+        ""
+    end
+end
 
 """
 The variables of `mod` that the explorer shows, as name => value.
@@ -162,13 +192,14 @@ function scan!(t::Tracker; full::Bool = false, command::Bool = false)
         interrupted = false
         for (n, v, fp) in current
             entry = @lock t.lock get(t.vars, n, nothing)
-            entry === nothing || full || entry.fingerprint != fp || continue
+            entry === nothing || full || !_samefingerprint(entry.fingerprint, fp) || continue
             info = _scaninfo(t, v)
             if info === nothing
                 interrupted = true
                 break
             end
             info["name"] = String(n)
+            info["declared"] = Base.invokelatest(declaration, t.mod, n)
             # `t.lock` isn't held while a value is read, as requests need it too.
             @lock t.lock begin
                 if entry === nothing
@@ -177,7 +208,7 @@ function scan!(t::Tracker; full::Bool = false, command::Bool = false)
                     t.vars[n] = VarEntry(fp, info)
                     push!(added, info)
                 else
-                    if entry.fingerprint != fp || !_sameinfo(info, entry.info)
+                    if !_samefingerprint(entry.fingerprint, fp) || !_sameinfo(info, entry.info)
                         info["version"] = t.nextversion
                         t.nextversion += 1
                         entry.info = info
@@ -248,14 +279,12 @@ end
 _repl_backend() = isdefined(Base, :active_repl_backend) ? Base.active_repl_backend : nothing
 
 """
-Whether the REPL is waiting for input. `in_eval` alone isn't enough: the REPL leaves it
-set when a command throws, so also check whether the backend is waiting for the next
-command.
+Whether the REPL is waiting for input: its backend waits for the next command. Its field `in_eval` doesn't
+tell, as it is already unset while the backend shows a result, and stays set when a command throws.
 """
 function repl_idle(backend = _repl_backend())
     backend === nothing && return true
     try
-        backend.in_eval || return true
         return !isempty(backend.repl_channel.cond_take.waitq)
     catch
         return true
@@ -309,11 +338,16 @@ function request_scan(t::Tracker, kind::Symbol)
     return
 end
 
-# Called at the start of every REPL command (the hook prepends a call to it), in the REPL's own
-# task. So it must not start a task: that changes the random numbers of the tasks that the user
-# starts, also after `Random.seed!`. Nor may it throw, as the command then wouldn't run.
+# The hook calls this right before every REPL command, in the REPL's own task. So it must not start a
+# task: that changes the random numbers of the tasks that the user starts, also after `Random.seed!`.
+# Nor may it throw, as the command then wouldn't run.
 function _command_started(t::Tracker)
     REPL_TASK[] = current_task()
+    try
+        t.onstart()
+    catch err
+        @debug "VariableExplorer: can't prepare for a command" exception = (err, catch_backtrace())
+    end
     _signal(t)
     return nothing
 end
@@ -346,35 +380,57 @@ function _watchloop(t::Tracker)
     end
 end
 
-# Waiting allocates, which `@time` and `@allocated` in the user's command count too. So look
-# often only at first, for commands that end within moments.
-const MAX_POLL_INTERVAL = 0.1
+# How often to look whether a command has ended, in seconds: often only at first, as most end within moments.
+const FIRST_POLL_INTERVAL = 0.005
+const FIRST_POLLS = 20
+const POLL_INTERVAL = 0.1
 
 "Wait until `busy()` is `false`."
 function _wait_while(busy)
-    interval = 0.005
-    while busy()
-        sleep(interval)
-        interval = min(1.5 * interval, MAX_POLL_INTERVAL)
+    busy() || return
+    _poll(busy, FIRST_POLL_INTERVAL, FIRST_POLLS) && _poll(busy, POLL_INTERVAL, typemax(Int))
+    return
+end
+
+# `@time` and `@allocated` in the user's command count what is allocated here too. Each `sleep` would
+# make a new timer, while waiting for one that repeats allocates next to nothing.
+"Look every `interval` seconds, at most `n` times, until `busy()` is `false`. Returns whether it still is `true`."
+function _poll(busy, interval::Real, n::Int)
+    timer = Timer(interval; interval)
+    try
+        for _ in 1:n
+            wait(timer)
+            busy() || return false
+        end
+        return true
+    finally
+        close(timer)
     end
 end
 
+# The command is returned as it was, so that it runs, and its stack traces look, as without the explorer.
 function _make_hook(t::Tracker)
-    return function variable_explorer_hook(ast)
-        return Expr(:toplevel, Expr(:call, _command_started, t), ast)
+    return function variable_explorer_hook(command)
+        _command_started(t)
+        return command
     end
 end
+
+# Since Julia 1.14 a command isn't an `Expr`, and is turned into one and back if there is any function in the
+# list for those, which loses where its parts were in the text.
+_transforms(backend) = hasproperty(backend, :syntax_transforms) ? backend.syntax_transforms : backend.ast_transforms
+_new_transforms() = isdefined(REPL, :repl_syntax_transforms) ? REPL.repl_syntax_transforms : REPL.repl_ast_transforms
 
 function install_hook!(t::Tracker)
     t.hook === nothing || return
     t.hook = _make_hook(t)
     backend = _repl_backend()
     if backend !== nothing
-        push!(backend.ast_transforms, t.hook)
+        push!(_transforms(backend), t.hook)
     else
         # No REPL yet (for example when called from startup.jl): the REPL copies this
         # list when it starts.
-        push!(REPL.repl_ast_transforms, t.hook)
+        push!(_new_transforms(), t.hook)
     end
     return
 end
@@ -382,8 +438,8 @@ end
 function remove_hook!(t::Tracker)
     t.hook === nothing && return
     backend = _repl_backend()
-    backend !== nothing && filter!(h -> h !== t.hook, backend.ast_transforms)
-    filter!(h -> h !== t.hook, REPL.repl_ast_transforms)
+    backend !== nothing && filter!(h -> h !== t.hook, _transforms(backend))
+    filter!(h -> h !== t.hook, _new_transforms())
     t.hook = nothing
     return
 end

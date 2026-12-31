@@ -9,6 +9,7 @@ full audit. If something doesn't work for you, please open an issue.
 |:--|:--|:--|
 | Anywhere | Tab, Shift+Tab | Go to the next or previous control. A grid, a tree or the row of tabs counts as one |
 | | Shift+F10, or the menu key | Open the right click menu of a variable, tab, column header, cell, tree entry or divider |
+| | Ctrl++, Ctrl+-, Ctrl+0 | Zoom in, zoom out, or go back to the normal size. Cmd instead of Ctrl on macOS |
 | Refresh button | Escape | Hide its tooltip, which also shows when the button gets the focus |
 | List of variables | Space | Open the variable in a temporary tab, which the next one replaces |
 | | Enter | Open the variable in a tab that stays |
@@ -22,7 +23,7 @@ full audit. If something doesn't work for you, please open an issue.
 | Trees | Up, Down, Home, End | Go from entry to entry |
 | | Right, Left | Open or close an entry, or go to what is inside it or around it |
 | | Enter | Open the entry in its own tab |
-| | F2 | Edit the field, if it is one of a mutable struct. Enter saves (Ctrl+Enter if the text has several lines), Escape cancels |
+| | F2 | Edit the entry, if it is a field of a mutable struct or a value of a dictionary. Enter saves (Ctrl+Enter if the text has several lines), Escape cancels |
 | Tabs | Left, Right, Home, End | Go from tab to tab |
 | | Delete | Close the tab |
 | | Ctrl+Shift+PageUp/PageDown | Move the tab |

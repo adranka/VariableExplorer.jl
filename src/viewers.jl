@@ -20,6 +20,8 @@ The value to show in place of `x`, by default `x` itself. Add a method for a typ
 an array or table but isn't one, and return one that wraps it.
 """
 showas(@nospecialize(x)) = x
+# A variable that a closure captured is in a box if it is assigned again.
+showas(b::Core.Box) = isdefined(b, :contents) ? b.contents : b
 
 """
     viewkind(x) -> Symbol
@@ -33,7 +35,8 @@ cursor uses them up. If those of your type can be read again, return `:table` fo
 """
 function viewkind(x)
     x isa AbstractString && return :text
-    x isa Union{Number,AbstractChar,Symbol,Nothing,Missing,Function,Module,Type} && return :text
+    x isa Function && return holdsdata(x) ? :tree : :text
+    x isa Union{Number,AbstractChar,Symbol,Nothing,Missing,Module,Type} && return :text
     if x isa AbstractArray
         # Only a vector of rows is a table, not a matrix of them, nor a vector with keys,
         # which can be shown as either (see `ArrayTable`).
@@ -79,17 +82,22 @@ _isragged(@nospecialize(x)) = x isa Union{NamedTuple,AbstractDict} && !allequal(
     showvariable(name::Symbol, value) -> Bool
 
 Whether the variable `name` appears in the explorer. By default functions, modules,
-types and compiler-generated names are hidden.
+types and compiler-generated names are hidden. A function that holds data, such as the variables that
+a closure captured, does appear. The constants that `@enum` defines for its values are hidden too, but not
+other variables that hold one of them.
 """
 function showvariable(name::Symbol, @nospecialize(value))
     s = String(name)
     startswith(s, '#') && return false
-    value isa Union{Function,Module,Type,Core.TypeofVararg} && return false
-    return true
+    value isa Function && return holdsdata(value)
+    value isa Enum && return name !== Symbol(value)
+    return !(value isa Union{Module,Type,Core.TypeofVararg})
 end
 
+# The type of a closure has a name that Julia made up.
 # Types defined in a Pluto notebook are shown without the module it runs in.
-typestring(@nospecialize(x)) = _truncate(replace(sprint(show, typeof(x); context = :compact => true), r"(Main\.)?var\"workspace#\d+\"\." => ""), MAX_PREVIEW_CHARS)
+typestring(@nospecialize(x)) = isclosure(x) ? "Function" : _typetext(typeof(x))
+_typetext(@nospecialize(T)) = _truncate(replace(sprint(show, T; context = :compact => true), r"(Main\.)?var\"workspace#\d+\"\." => ""), MAX_PREVIEW_CHARS)
 
 """
     sizestring(x) -> String
@@ -122,7 +130,9 @@ The one-line text in the Value column of the variable list.
 """
 function preview(@nospecialize(x))
     s = try
-        if x isa AbstractRange && _isinfinite(x)
+        if isclosure(x)
+            _closuretext(x)
+        elseif x isa AbstractRange && _isinfinite(x)
             _show_start(x, 4000)
         elseif x isa AbstractArray && (length(x) > MAX_INLINE_ARRAY || ndims(x) > 2)
             summary(x)
@@ -531,7 +541,7 @@ end
 # behind one of its cells (see `pivot_step`). `{"v": "table"}` is an array with names or keys
 # as a table (see `ArrayTable`), or the picture of a plot or image (see `Picture`). `{"section": name}` is a
 # section of a value (see `sections`), and `{"read": true}` the rows that were read from a table that may
-# have them only once (see `read_rows!`). Positions, not indices, so offset arrays work too.
+# have them only once, or the elements of an iterator (see `read_rows!`). Positions, not indices, so offset arrays work too.
 
 struct EntryGone <: Exception end
 Base.showerror(io::IO, ::EntryGone) = print(io, "this entry no longer exists")
@@ -548,9 +558,12 @@ function _element(s::AbstractSet, id::AbstractString)
     throw(EntryGone())
 end
 
-function _entry(d::AbstractDict, id::AbstractString)
+_entry(d::AbstractDict, id::AbstractString) = last(_find_entry(d, id))
+
+"The key with that `_keyid` and its value."
+function _find_entry(d::AbstractDict, id::AbstractString)
     for (k, v) in d
-        _keyid(d, k) == id && return v
+        _keyid(d, k) == id && return k, v
     end
     throw(EntryGone())
 end
@@ -565,7 +578,7 @@ function children(@nospecialize(x), from::Integer = 0)
     total = x isa Union{AbstractDict,AbstractSet} ? length(x) : nfields(x)
     entry = clamp(from, 0, max(total - 1, 0))
     start = entry - entry % MAX_TREE_CHILDREN
-    page(itr) = Iterators.take(Iterators.drop(itr, start), MAX_TREE_CHILDREN)
+    page(itr) = _treepage(itr, start)
     out = if x isa AbstractDict
         Dict{String,Any}[_child(_truncate(cellvalue_string(k), MAX_PREVIEW_CHARS), v, Dict("k" => _keyid(x, k))) for (k, v) in page(x)]
     elseif x isa AbstractSet
@@ -576,11 +589,21 @@ function children(@nospecialize(x), from::Integer = 0)
     return Dict{String,Any}("children" => out, "total" => total, "from" => start, "pagesize" => MAX_TREE_CHILDREN)
 end
 
+# A comprehension over a dictionary makes an array of its length and fills it without checking bounds. If a
+# background task adds entries meanwhile, that writes past the end and can crash Julia. So this adds them one by one.
+function _treepage(itr, start::Integer)
+    out = Any[]
+    for x in Iterators.take(Iterators.drop(itr, start), MAX_TREE_CHILDREN)
+        push!(out, x)
+    end
+    return out
+end
+
 "Field `i` of a struct, or element `i` of a tuple, named tuple or pair."
 function _fieldchild(@nospecialize(x), i::Int)
     x isa Union{Tuple,Pair} && return _child(string(i), getfield(x, i), Dict("i" => i))
     T = typeof(x)
-    label = string(fieldname(T, i))
+    label = _fieldlabel(x, i)
     x isa NamedTuple && return _child(label, getfield(x, i), Dict("i" => i))
     isdefined(x, i) && return _child(label, getfield(x, i), Dict("f" => i))
     return Dict{String,Any}("label" => label, "type" => string(fieldtype(T, i)),
@@ -623,7 +646,7 @@ end
 
 _matrix(@nospecialize(x)) = x isa AbstractMatrix ? x : throw(EntryGone())
 
-_notread(@nospecialize(x)) = throw(ArgumentError("The rows that were read are no longer kept. To read what is left, open the variable again."))
+_notread(@nospecialize(x)) = throw(ArgumentError("What was read is no longer kept. To read what is left, open the variable again."))
 
 """
 Follow `path` from `x` to the value it names. `pivot` makes pivot tables, `section` the
@@ -723,6 +746,7 @@ function _describe(@nospecialize(x), kind::Symbol, tablecache, from::Integer)
         s, truncated = text_content(x)
         d["text"] = s
         d["truncated"] = truncated
+        merge!(d, _extra(style_info, x))
     elseif kind === :grid
         merge!(d, grid_info(x), _extra(label_info, x), _extra(view_info, x))
         note = indices_note(x)
@@ -749,7 +773,8 @@ function _describe(@nospecialize(x), kind::Symbol, tablecache, from::Integer)
     if kind in (:text, :tree)
         merge!(d, _extra(view_info, x))
         # To offer to read the rows.
-        _readsonce(x) && (d["readsonce"] = true)
+        _readsonce(x) && !(x isa AbstractChannel) && (d["readsonce"] = true)
+        _isiterator(x) && (d["iterator"] = true)
     end
     return d
 end

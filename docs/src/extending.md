@@ -49,6 +49,7 @@ this page are public, so they change only in a breaking release. Anything else i
 | Opens in the wrong viewer | [`viewkind`](@ref VariableExplorer.viewkind) |
 | Stands for an array or table, but isn't one | [`showas`](@ref VariableExplorer.showas) |
 | Has several parts worth a view of their own | [`sections`](@ref VariableExplorer.sections) |
+| Has properties that aren't its fields | `Base.propertynames`, which adds a **Properties** button. [`showproperties`](@ref VariableExplorer.showproperties) hides it, or shows it for a type with only a `getproperty` method |
 | Shouldn't be listed | [`showvariable`](@ref VariableExplorer.showvariable) |
 | Is an array with names or keys for its dimensions | [`axislabels`](@ref VariableExplorer.axislabels) |
 | Is a sparse array | [`storedentries`](@ref VariableExplorer.storedentries) |
