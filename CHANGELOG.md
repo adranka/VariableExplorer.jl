@@ -61,6 +61,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Read rows** is no longer offered for a channel of named tuples. It took out all items, and waited for more.
 - The window no longer flashes white when it opens in the dark theme.
 - Fields of Julia's own objects, such as locks, channels and IO buffers, can no longer be edited, as that could block or crash Julia. A `Ref` or `Threads.Atomic` still can.
+- Ctrl+C is no longer sometimes lost if it is pressed while the explorer reads the variables.
 
 ## [1.1.0] - 2026-12-28
 
