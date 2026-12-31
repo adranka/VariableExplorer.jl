@@ -92,9 +92,6 @@ can edit each element individually.
 
 Best to start playing around in the interface, but here's a summary of what you could do:
 
-The Type column also tells how a variable is declared: `const Int64` for a constant, `::Int64` for one made with
-`x::Int = 1`, and `Int64 (::Real)` if it holds an `Int64` now but was declared with a wider type.
-
 When you right click on the variable in the list, you can decide to:
 - Open the variable,
 - Copy the name of the variable,
@@ -139,10 +136,8 @@ mutable struct or a value of a dictionary, right click it and choose **Edit valu
 A few things to know about editing:
 - Cells are changed in place, so anything else that uses the same array will see the change.
 - What you type is read as a plain value (`2.5`, `missing`, `:name`), it's never run as code.
-- To edit an array that is in a cell, as in a `Vector{Vector{Int}}`, right click the cell and choose **Open cell in new tab**. Its elements can be edited there.
 - In a column that can hold any value (`Any`), a number keeps its type if the new value fits it. If not, it gets the type of what you typed.
 - The type of the array stays the same, so you can't put `2.5` in a `Vector{Int}`. The same goes for a variable with a declared type, like `x::Int`.
-- Strings keep their type too, such as `SubstitutionString`. The styling of a styled string (`styled"{bold:text}"`) moves along with its text. New text looks like the text it replaces, or like what is right before it. To change the styling itself, see [below](#Styled-Strings).
 - Fields are set like `x.field = value` does. If the type defines its own `setproperty!`, that is what runs, so it can refuse a value or change other fields too. Undo only puts back the field you edited.
 - Only fields and dictionary entries with a single value can be edited, like numbers, strings, dates and enums. `const` fields can't be, nor those of structs in a set.
 - Some other things can't be edited either, such as constants, ranges and other read-only arrays, strings of more than 5 million characters, fields of immutable structs and of Julia's own objects (e.g. a `Channel`), keys of dictionaries, and values of dictionaries that are read-only (e.g. `Base.ImmutableDict`) or in a set. An array inside any of these can still be opened and edited.
@@ -150,18 +145,10 @@ A few things to know about editing:
 
 #### Styled Strings
 
-Click **Edit** in the tab of a styled string, and then **Font face** below the text. It changes the part of the text
-that is selected, or all of it if nothing is. The preview shows the result, and nothing is stored until you press **Save**.
-This works for variables, and for fields of mutable structs, values of dictionaries and cells of arrays and tables that are open in their own tab. For a cell, right click it and choose **Open cell in new tab**.
-
-An attribute that is **not set** comes from somewhere else. That is what **inherit** is for: it lists named faces, such
-as `error` or `bold`, and each fills in what the face doesn't set itself. For example, a face that inherits from `error`
-and sets the slant to `italic` is italic, in the color of `error`. If several of them set the same attribute, the
-first one counts. What none of them sets is as in any other text. The attributes that come from them are shown as **inherited**. To
-override one, set it. The name is what is stored, so if you change the face `error` later, the text changes too.
-
-A name in the text, as in `styled"{bold:text}"`, is shown as inheriting from that face. If the selected text has several faces, they are
-combined into a single one that looks the same when you change something.
+[Styled strings](https://docs.julialang.org/en/v1/stdlib/StyledStrings/) have a much richer editor. In addition to changing
+the text, one can also change the styles. Click **Edit** in the tab of a styled string, and then **Font face** below 
+the text. Highlight any piece of text and then change the styling however you like. If no text is selected, the styling
+applies to the whole string.
 
 #### Sorting and Filtering
 
@@ -202,7 +189,7 @@ The variable explorer allows one to save and load Julia variables. This is done 
 - **Load…** loads a file into the module being shown. It will ask before replacing any variables.
 
 A few things to be aware of:
-- Not everything can be saved, such as tasks, locks and closures, or a channel that a task is waiting for. You'll get a message with what was left out.
+- Not everything can be saved, such as tasks, locks and closures, or a channel that a task is waiting for. You'll get a message with what was left out. 
 - Files, streams, processes and timers work only in the Julia session that made them. A variable with one inside is saved, with a warning, and it is closed when you load it.
 - GPU and distributed arrays are saved as a regular `Array`.
 - If the variables need a package (e.g. DataFrames), it gets loaded as well, as long as it's in your
