@@ -4341,6 +4341,15 @@ struct Shown
 end
 Base.show(io::IO, x::Shown) = (x.f(); print(io, "shown"))
 
+@testset "a standard input that isn't a terminal" begin
+    # As in CI. The task that waits for commands to end must not fail.
+    mktemp() do _, io
+        redirect_stdin(io) do
+            @test !VE.prompting() && VE._wait_for_input() === nothing
+        end
+    end
+end
+
 # In a real REPL whose keyboard is a stream, as it relies on some of the REPL's internals.
 @testset "tracking a REPL" begin
     until(f) = timedwait(f, 60; pollint = 0.01) === :ok
@@ -4369,25 +4378,27 @@ Base.show(io::IO, x::Shown) = (x.f(); print(io, "shown"))
         VE.start!(t; poll_interval = 0)          # so only the hook asks for scans
         @test t.hook in VE._transforms(backend)
 
+        # These wait for what a command does, not for a number of scans: there can be two for a command, as the REPL
+        # can look idle between running it and showing its result.
         write(keyboard, "repltest_v = [1, 2]\n")
-        @test until(() -> commands() == 1) && preview(:repltest_v) == "[1, 2]"
+        @test until(() -> preview(:repltest_v) == "[1, 2]") && commands() > 0
         # Nothing is read while a command runs. An in-place edit shows up when it ends.
         gate = Base.Event()
         Core.eval(Main, :(repltest_gate = $gate))
         write(keyboard, "repltest_v[1] = 5; wait(repltest_gate); repltest_v[2] = 6\n")
-        @test until(() -> !VE.repl_idle())
+        @test until(() -> !isempty(gate.notify.waitq))
         VE.request_scan(t, :full)
         sleep(0.3)
-        @test !VE.repl_idle() && commands() == 1 && preview(:repltest_v) == "[1, 2]"
+        @test !VE.repl_idle() && preview(:repltest_v) == "[1, 2]"
         notify(gate)
-        @test until(() -> commands() == 2) && preview(:repltest_v) == "[5, 6]"
+        @test until(() -> preview(:repltest_v) == "[5, 6]")
         # The explorer doesn't change the random numbers of tasks that a command starts.
-        write(keyboard, "repltest_seeded() = (Random.seed!(1); nothing)\n")
-        @test until(() -> commands() == 3)
-        write(keyboard, "repltest_seeded()\n")
-        @test until(() -> commands() == 4)
-        write(keyboard, "repltest_random = fetch(Threads.@spawn rand(UInt64))\n")
-        @test until(() -> commands() == 5)
+        for command in ("repltest_seeded() = (Random.seed!(1); nothing)", "repltest_seeded()", "repltest_random = fetch(Threads.@spawn rand(UInt64))")
+            ncommands = commands()
+            write(keyboard, command, "\n")
+            @test until(() -> commands() > ncommands)
+        end
+        @test until(() -> Base.invokelatest(isdefined, Main, :repltest_random))
         # A new task has the same generator, but no hook.
         expected = fetch(Threads.@spawn (Random.seed!(1); fetch(Threads.@spawn rand(UInt64))))
         @test Base.invokelatest(getglobal, Main, :repltest_random) == expected
@@ -4399,7 +4410,7 @@ Base.show(io::IO, x::Shown) = (x.f(); print(io, "shown"))
         wait(shown)
         @test !VE._repl_backend().in_eval && !VE.repl_idle()
         notify(gate)
-        @test until(() -> commands() == ncommands + 1) && VE.repl_idle()
+        @test until(() -> commands() > ncommands && VE.repl_idle())
         Core.eval(Main, :(displaytest = nothing))
         # If an interrupt hits one of the explorer's tasks, another takes over. The task itself must fail,
         # as Julia then passes the interrupt on to the command.
@@ -4409,10 +4420,9 @@ Base.show(io::IO, x::Shown) = (x.f(); print(io, "shown"))
         end
         @test until(() -> all(istaskfailed, interrupted) && count(!istaskdone, t.tasks) == 2)
         sleep(0.5)                               # they scan again
-        ncommands = commands()
         # A command that throws ends too.
         write(keyboard, "(repltest_v[1] = 7; error())\n")
-        @test until(() -> commands() == ncommands + 1) && preview(:repltest_v) == "[7, 6]" && VE.repl_idle()
+        @test until(() -> preview(:repltest_v) == "[7, 6]" && VE.repl_idle())
 
         # While a program shows a menu, values can be read but not edited.
         srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])

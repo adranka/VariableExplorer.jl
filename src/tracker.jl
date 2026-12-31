@@ -311,6 +311,8 @@ end
 
 "If a command waits for the keyboard, wait until something is typed."
 function _wait_for_input()
+    # A file or `/dev/null` has none, and no command waits for it.
+    hasproperty(stdin, :cond) || return
     cond = stdin.cond
     # This only waits beside the command, and reads nothing. What is typed wakes up both, and can't
     # arrive between the check and the wait, as that needs the lock.
