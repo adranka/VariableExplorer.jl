@@ -1048,8 +1048,8 @@ end
     html(md) = VE._docentry("x", Markdown.parse(md))["html"]
     part(text, kind) = "<span class=\"code-$kind\">$text</span>"
     # Without the colors it is still the same text.
-    # Julia 1.14 ends a block with a line break.
-    plain(h) = VE._unescape_html(replace(match(r"<pre><code[^>]*>(.*?)\n?</code></pre>"s, h)[1], r"</?span[^>]*>" => ""))
+    # Julia 1.14 ends a block with a line break, which is in the last part if that has a color.
+    plain(h) = VE._unescape_html(chomp(replace(match(r"<pre><code[^>]*>(.*?)</code></pre>"s, h)[1], r"</?span[^>]*>" => "")))
     code = "function f(x::Int)\n    @show \"é<&\$x\" 1.5 # hi 🏖\n    return x < 2 && true\nend"
     h = html("```julia\n$code\n```")
     @test plain(h) == code
