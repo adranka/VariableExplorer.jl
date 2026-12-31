@@ -4490,6 +4490,28 @@ end
     @test VE._command_started(t) === nothing
 end
 
+@testset "opening and closing doesn't change random numbers" begin
+    # Those of the current task, and of the tasks that it starts.
+    numbers() = (fetch(Threads.@spawn rand(UInt64)), rand(UInt64))
+    m = Module(:RandomTest)
+    # In a task of its own, as this seeds the generator.
+    fetch(Threads.@spawn begin
+        Random.seed!(1)
+        expected = numbers()
+        Random.seed!(1)
+        ex = VE._keep_random(() -> VE._start_explorer(m, 0.5))
+        @test numbers() == expected
+        VE.EXPLORER[] = ex
+        Random.seed!(1)
+        close_variable_explorer()
+        @test VE.EXPLORER[] === nothing && numbers() == expected
+        # Also if it fails.
+        Random.seed!(1)
+        @test_throws ErrorException VE._keep_random(() -> (wait(Threads.@spawn 1); error("oops")))
+        @test numbers() == expected
+    end)
+end
+
 @testset "a command can free a value that a tab shows" begin
     m = Module(:FreeTest)
     Core.eval(m, :(t = $(ColTable((a = [1, 2],)))))

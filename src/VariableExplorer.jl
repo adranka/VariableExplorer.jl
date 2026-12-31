@@ -121,6 +121,24 @@ Calling it again brings the window back if it was closed. `close_variable_explor
 stops it.
 """
 function variable_explorer(mod::Union{Module,Nothing} = nothing; browser::Bool = false, host::Union{AbstractString,Sockets.IPAddr} = LOOPBACK, port::Integer = 0, readonly::Bool = false, poll_interval::Real = 0.5, debug::Union{Bool,AbstractString} = false)
+    return _keep_random(() -> _variable_explorer(mod; browser, host, port, readonly, poll_interval, debug))
+end
+
+"""
+Run `f` without changing the random numbers that the user gets. Starting a task changes those of the tasks
+that the current one starts later, also after `Random.seed!`.
+"""
+function _keep_random(f)
+    rng = Random.default_rng()
+    before = copy(rng)
+    return try
+        f()
+    finally
+        copy!(rng, before)
+    end
+end
+
+function _variable_explorer(mod::Union{Module,Nothing}; browser::Bool, host::Union{AbstractString,Sockets.IPAddr}, port::Integer, readonly::Bool, poll_interval::Real, debug::Union{Bool,AbstractString})
     attach_vscode!()
     mod = _shown_module(mod)
     readonly |= _isworkspace(mod)
@@ -158,7 +176,9 @@ end
 
 Close the window and stop tracking variables.
 """
-function close_variable_explorer()
+close_variable_explorer() = _keep_random(_close_variable_explorer)
+
+function _close_variable_explorer()
     @lock EXPLORER_LOCK begin
         ex = EXPLORER[]
         ex === nothing && return nothing

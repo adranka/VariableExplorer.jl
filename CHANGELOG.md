@@ -39,6 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Warnings that a type's own `show` method logs no longer appear at the prompt after every command. With `debug = true` they are in the log file.
 - `@time` and `@allocated` count far fewer allocations of the explorer in commands that take a while.
 - A command can free the memory of a value that is open in a tab, as in `x = nothing; GC.gc()`. It was only freed after the next command.
+- Opening or closing the explorer no longer changes the random numbers of tasks started afterwards, as with `Threads.@spawn` after `Random.seed!`.
 - Stack traces of commands in the REPL no longer have an extra line while the explorer is open.
 - Typing a value that doesn't fit the declared type of a variable, such as 2.5 for `x::Int`, says so instead of showing an unclear error.
 - Editing a styled string, such as `styled"{bold:text}"`, keeps its styling, and strings of other types than `String`, such as a `SubstitutionString`, keep their type. They turned into a plain `String`. If the text doesn't fit the type, a message says so.
