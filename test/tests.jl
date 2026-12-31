@@ -4426,7 +4426,7 @@ Base.show(io::IO, x::Shown) = (x.f(); print(io, "shown"))
         oldstdin = stdin
         redirect_stdin(keys)
         try
-            menu = REPL.TerminalMenus.RadioMenu(["add", "wait", "quit"])
+            menu = REPL.TerminalMenus.RadioMenu(["add", "wait", "quit"]; charset = :ascii)
             terminal = REPL.Terminals.TTYTerminal("dumb", stdin, devnull, devnull)
             Core.eval(Main, quote
                 function repltest_menu()
