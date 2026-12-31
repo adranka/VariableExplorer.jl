@@ -4483,15 +4483,46 @@ end
     state = current_task().rngState4
     VE._command_started(t)
     @test current_task().rngState4 == state
+    # What fails in it doesn't keep the command from running.
+    t.onstart = () -> error("oops")
+    @test hook(ex) === ex
     VE.stop!(t)
     @test VE._command_started(t) === nothing
 end
 
-@testset "waiting for a long command polls less and less" begin
+@testset "a command can free a value that a tab shows" begin
+    m = Module(:FreeTest)
+    Core.eval(m, :(t = $(ColTable((a = [1, 2],)))))
+    ex = VE._start_explorer(m, 0)
+    try
+        srv = ex.server
+        child = srv.locals = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m), srv.clients, srv.lock, Dict{String,Any}(), false, VE.CellEdit[])
+        for s in (srv, child)
+            @test VE.handle_message(s, JSON.json(Dict("id" => 1, "type" => "describe", "name" => "t")))["ok"] && !isempty(s.tablecache)
+        end
+        @test ex.tracker.hook(:(t = nothing)) == :(t = nothing)
+        @test isempty(srv.tablecache) && isempty(child.tablecache)
+    finally
+        ex.server.locals = nothing
+        VE._shutdown!(ex)
+    end
+end
+
+@testset "waiting for a long command" begin
     calls = Ref(0)
-    stop = time() + 1
-    VE._wait_while(() -> (calls[] += 1; time() < stop))
-    @test 5 < calls[] < 30
+    function wait_for(seconds)
+        calls[] = 0
+        stop = time() + seconds
+        before = Base.gc_num()
+        VE._wait_while(() -> (calls[] += 1; time() < stop))
+        return Base.gc_alloc_count(Base.GC_Diff(Base.gc_num(), before))
+    end
+    wait_for(0.2)
+    # `@time` in the command counts what this allocates. The least of a few, as other tasks allocate too.
+    @test minimum(_ -> wait_for(1), 1:3) < 20
+    # It looks less often after a moment.
+    @test 5 < calls[] < 40
+    @test VE._wait_while(() -> (calls[] += 1; false)) === nothing
 end
 
 struct Shown
@@ -4767,6 +4798,15 @@ Base.show(io::IO, x::Stuck) = wait(x.until)
     @test VE.on_main_thread(() -> VE.on_main_thread(() -> 1, 0.01)) == 1
     @test_throws VE.Busy VE.on_main_thread(() -> VE.on_main_thread(() -> 1; isidle = () -> false))
     @test_throws DivideError VE.on_main_thread(() -> div(1, 0))
+    # What a type's own `show` logs doesn't appear at the prompt.
+    noisy = Module(:NoisyTest)
+    Core.eval(noisy, :(x = $(Shown(() -> @warn "noise"))))
+    logger = Test.TestLogger()
+    Base.CoreLogging.with_logger(logger) do
+        added = VE.scan!(VE.Tracker(noisy; isidle = () -> true); full = true).added
+        @test only(added)["preview"] == "shown"
+    end
+    @test isempty(logger.logs)
 end
 
 @testset "slow previews" begin

@@ -36,12 +36,13 @@ mutable struct Tracker
     sync::Any                    # (kind) -> Bool: called before each scan (see `sync!`)
     plutorun::Any                # the last run of a Pluto notebook that was seen
     refreshed::Float64           # when the last complete full scan began, or 0. Guarded by `lock`
+    onstart::Any                 # () -> nothing: called right before each REPL command (see `_command_started`)
 end
 
 function Tracker(mod::Module; onchange = (args...) -> nothing, isactive = () -> true, isidle = julia_idle,
         isprompt = isidle === julia_idle ? at_prompt : () -> false, shown = (name, value) -> true)
     return Tracker(mod, ReentrantLock(), ReentrantLock(), Dict{Symbol,VarEntry}(), 1, 0,
-        Channel{Symbol}(64), onchange, isactive, isidle, isprompt, nothing, Task[], nothing, Channel{Nothing}(1), shown, kind -> false, nothing, 0.0)
+        Channel{Symbol}(64), onchange, isactive, isidle, isprompt, nothing, Task[], nothing, Channel{Nothing}(1), shown, kind -> false, nothing, 0.0, () -> nothing)
 end
 
 """
@@ -342,6 +343,11 @@ end
 # Nor may it throw, as the command then wouldn't run.
 function _command_started(t::Tracker)
     REPL_TASK[] = current_task()
+    try
+        t.onstart()
+    catch err
+        @debug "VariableExplorer: can't prepare for a command" exception = (err, catch_backtrace())
+    end
     _signal(t)
     return nothing
 end
@@ -374,16 +380,31 @@ function _watchloop(t::Tracker)
     end
 end
 
-# Waiting allocates, which `@time` and `@allocated` in the user's command count too. So look
-# often only at first, for commands that end within moments.
-const MAX_POLL_INTERVAL = 0.1
+# How often to look whether a command has ended, in seconds: often only at first, as most end within moments.
+const FIRST_POLL_INTERVAL = 0.005
+const FIRST_POLLS = 20
+const POLL_INTERVAL = 0.1
 
 "Wait until `busy()` is `false`."
 function _wait_while(busy)
-    interval = 0.005
-    while busy()
-        sleep(interval)
-        interval = min(1.5 * interval, MAX_POLL_INTERVAL)
+    busy() || return
+    _poll(busy, FIRST_POLL_INTERVAL, FIRST_POLLS) && _poll(busy, POLL_INTERVAL, typemax(Int))
+    return
+end
+
+# `@time` and `@allocated` in the user's command count what is allocated here too. Each `sleep` would
+# make a new timer, while waiting for one that repeats allocates next to nothing.
+"Look every `interval` seconds, at most `n` times, until `busy()` is `false`. Returns whether it still is `true`."
+function _poll(busy, interval::Real, n::Int)
+    timer = Timer(interval; interval)
+    try
+        for _ in 1:n
+            wait(timer)
+            busy() || return false
+        end
+        return true
+    finally
+        close(timer)
     end
 end
 

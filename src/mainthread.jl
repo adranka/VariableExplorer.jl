@@ -52,6 +52,8 @@ Run `f` on Julia's first thread and return its result. `isidle()` says whether n
 running. If one is when `f` would start, this throws `Busy`, and `f` won't run any more. If `f`
 runs for more than `timeout` seconds, this throws `TookTooLong`, but `f` goes on.
 
+What `f` logs isn't shown, but does go to the log file if there is one.
+
 Within such a job, `f` is called at once. It can throw `Busy` too, as a command may have started if the
 job has waited for something.
 """
@@ -77,7 +79,8 @@ function _run_job(job::MainJob, f, isidle)
         task_local_storage(:VariableExplorer_main, true)
         # From here to the first value that `f` reads, nothing yields to a command.
         Base.invokelatest(isidle)::Bool || throw(Busy())
-        job.value = Base.invokelatest(f)
+        # The value's own methods, such as `show`, may warn. That would land at the prompt after each command.
+        job.value = _quietly(() -> Base.invokelatest(f))
         @atomic job.state = :done
     catch err
         job.value = err

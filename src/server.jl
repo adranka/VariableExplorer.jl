@@ -172,6 +172,17 @@ _urlhost(ip::Sockets.IPv6) = "[$ip]"
 hasclients(srv::ExplorerServer) = @lock srv.lock !isempty(srv.clients)
 
 """
+Let go of the values cached for the open tabs, as a command is about to start. It may replace one and
+collect garbage, as in `x = nothing; GC.gc()`. The cache is of no use until it ends, and is emptied then anyway.
+"""
+function release_cached!(srv::ExplorerServer)
+    @lock srv.lock for s in (srv, srv.locals)
+        s === nothing || empty!(s.tablecache)
+    end
+    return
+end
+
+"""
 Let go of the values kept for the windows if none is open, so that the user can free their memory.
 Called when a window closes, and after each request, which may have kept some after that. The list of
 edits to undo stays, for a page that is loaded again.

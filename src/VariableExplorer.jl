@@ -222,6 +222,7 @@ function _start_explorer(mod, poll_interval, readonly, log, tracker::Tracker; po
             tracker.onchange = (a, c, r, cmd) -> on_tracker_change(server, a, c, r, cmd)
             tracker.isactive = () -> hasclients(server)
             tracker.sync = kind -> sync!(server, kind)
+            tracker.onstart = () -> release_cached!(server)
             start!(tracker; poll_interval)
             return Explorer(mod, tracker, server, nothing, nothing, log)
         catch
