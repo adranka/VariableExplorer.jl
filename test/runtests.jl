@@ -271,8 +271,6 @@ mutable struct Scale <: Function
 end
 end
 
-# The tests are in a file of their own, as Julia compiles a block as a whole: with all of them in
-# this one, that took 8 GB of memory and some minutes. Of a file, it compiles one testset at a time.
 @testset "VariableExplorer.jl" begin
     include("tests.jl")
 end
