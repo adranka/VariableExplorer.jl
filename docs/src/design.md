@@ -163,9 +163,10 @@ examples. A few rely on internals of the other package, which are listed in
 
 ## Tests
 
-Run them with `Pkg.test()`. They're all in `test/runtests.jl`, except for the
-[Aqua](https://github.com/JuliaTesting/Aqua.jl) and [JET](https://github.com/aviatesk/JET.jl) checks, which
-are in `test/quality.jl`.
+Run them with `Pkg.test()`. They're all in `test/tests.jl`, which `test/runtests.jl` includes, except
+for the [Aqua](https://github.com/JuliaTesting/Aqua.jl) and [JET](https://github.com/aviatesk/JET.jl)
+checks, which are in `test/quality.jl`. Keep the testsets at the top level of that file: Julia compiles a
+block as a whole, which takes gigabytes of memory if all of them are inside one.
 
 They talk to the server directly without opening a window, so changes to the page need to be tried by
 hand. `demo/supported_types_demo.jl` is a good way to do that. VS Code, Pluto and Makie aren't tested

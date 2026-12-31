@@ -224,7 +224,7 @@ cover the page.
 
 ## The tests themselves
 
-`test/runtests.jl` also uses internals, which can break a test while the explorer still works:
+The tests also use internals, which can break a test while the explorer still works:
 `Infiltrator.TEST_TERMINAL_REF` and `TEST_REPL_REF`, and `REPL.LineEditREPL`, `REPL.run_repl` and
 `REPL.REPLBackend` with a terminal that adds methods to `REPL.Terminals`.
 
