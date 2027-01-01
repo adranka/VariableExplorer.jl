@@ -4097,9 +4097,17 @@ end
         @test timedwait(() -> !ispath(folder), 5) === :ok
         @test get("/saved", "id" => info["id"]).status == 404          # only once
 
-        info = JSON.parse(String(post("/save", "", "name" => "v").body))
+        info = JSON.parse(String(post("/save", "[\"v\"]").body))
         @test info["saved"] == ["v"] && info["filename"] == "v.jld2"
-        @test post("/save", "", "name" => "gone").status == 404
+        # Only some of them, which still share what they shared.
+        Core.eval(m, :(same = v))
+        VE.scan!(t; full = true)
+        info = JSON.parse(String(post("/save", "[\"same\",\"v\"]").body))
+        @test sort(info["saved"]) == ["same", "v"] && info["filename"] == "variables.jld2"
+        vars = Dict(VE.read_jld2(srv.saved[2]).vars)
+        @test sort!(collect(keys(vars))) == [:same, :v] && vars[:same] === vars[:v] == [1, 2, 3]
+        @test post("/save", "[\"v\",\"gone\"]").status == 404
+        @test post("/save", "[]").status == 400 && post("/save", "not JSON").status == 400
 
         # Nothing is replaced without asking.
         Core.eval(m, :(v[1] = 99))

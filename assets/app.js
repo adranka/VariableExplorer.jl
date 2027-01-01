@@ -320,6 +320,7 @@ let shownScope = '';
 let followLocals = true;   // show the locals when the program stops, unless the user went back
 let localsTimer = null;
 let varApi = null;
+let varSelection = null;   // which variables are selected, for the actions that take several
 
 // The type of a variable with how it is declared: `const Int64`, `::Int64`, or `Int64 (::Real)` if other
 // types fit it too.
@@ -352,20 +353,32 @@ function initVariableList() {
     ],
     defaultColDef: { resizable: true, sortable: true },
     getRowId: (p) => p.data.name,
-    rowSelection: { mode: 'singleRow', checkboxes: false, enableClickSelection: true },
-    // A double click starts with a click, whose temporary tab it then keeps.
-    onRowClicked: (e) => openTab(varRef(e.data.name), [], e.data.name, true),
-    onRowDoubleClicked: (e) => openTab(varRef(e.data.name), [], e.data.name),
+    rowSelection: { mode: 'multiRow', checkboxes: false, headerCheckbox: false, enableClickSelection: false },
+    onSelectionChanged: updateCount,
+    // A double click starts with a click, whose temporary tab it then keeps. With Ctrl or Shift, clicks only select.
+    onRowClicked: (e) => { if (varSelection.pick(e.node, e.event)) openTab(varRef(e.data.name), [], e.data.name, true); },
+    onRowDoubleClicked: (e) => { if (!e.event.shiftKey && !e.event.ctrlKey && !e.event.metaKey) openTab(varRef(e.data.name), [], e.data.name); },
     onCellKeyDown: (e) => {
       if (!e.data) return;
-      if (e.event.key === 'Enter') openTab(varRef(e.data.name), [], e.data.name);
-      else if (e.event.key === ' ') openTab(varRef(e.data.name), [], e.data.name, true);
+      // Of several that are selected, Enter opens only the focused one, as in VS Code.
+      if (e.event.key === 'Enter') { varSelection.only(e.node); openTab(varRef(e.data.name), [], e.data.name); }
+      else if (e.event.key === ' ') { varSelection.only(e.node); openTab(varRef(e.data.name), [], e.data.name, true); }
       else if (isCopyKey(e.event)) { e.event.preventDefault(); copyValue(varTarget(e.data.name)); }
       else if (isCopyKey(e.event, true)) { e.event.preventDefault(); copyValue(varTarget(e.data.name), 'julia'); }
     },
     onCellContextMenu: (e) => {
       if (!e.data) return;
-      e.node.setSelected(true, true);
+      // On one of several that are selected, the menu is for all of them.
+      if (!e.node.isSelected()) varSelection.only(e.node);
+      const names = varSelection.rows().map((node) => node.data.name);
+      if (names.length > 1) {
+        const scope = shownScope;
+        showMenu(e.event, [
+          { label: 'Copy names', action: () => copyText(names.join('\n'), `Copied ${formatCount(names.length)} names`) },
+          { label: `Save ${countVariables(names.length)} as JLD2…`, action: () => saveVariables(names, scope) },
+        ]);
+        return;
+      }
       const t = varTarget(e.data.name);
       showMenu(e.event, [
         { label: 'Open', action: () => openTab(t.ref, [], t.title) },
@@ -374,7 +387,7 @@ function initVariableList() {
         { label: 'Copy', hint: 'Ctrl+C', action: () => copyValue(t) },
         { label: 'Copy as Julia code', hint: 'Ctrl+Shift+C', action: () => copyValue(t, 'julia') },
         { label: exportLabel(e.data.tabular), action: () => exportValue(t) },
-        { label: 'Save as JLD2…', action: () => saveVariables(t.ref) },
+        { label: 'Save as JLD2…', action: () => saveVariables([t.ref.name], t.ref.scope) },
       ]);
     },
     preventDefaultOnContextMenu: true,
@@ -382,6 +395,7 @@ function initVariableList() {
     tooltipShowDelay: 600,
     animateRows: false,
   });
+  varSelection = new RowSelection(document.getElementById('vargrid'), varApi);
   document.getElementById('vargrid').addEventListener('contextmenu', (ev) => {
     const colId = headerColumn(ev.target);
     if (colId) showMenu(ev, [columnLayoutItem(ev, varApi, colId)]);
@@ -404,6 +418,8 @@ function setVariables(scope, title, list, refreshed) {
 }
 
 function showScope(scope) {
+  // The other scope may have variables of the same names.
+  if (scope !== shownScope) varSelection.clear();
   shownScope = scope;
   varApi.setGridOption('rowData', [...scopes[scope].vars.values()]);
   // Loading sets variables of the module; a debugger's locals can't be set.
@@ -484,7 +500,9 @@ function applyUpdate(msg) {
 function updateCount() {
   const shown = varApi.getDisplayedRowCount();
   const total = scopes[shownScope].vars.size;
-  setText(document.getElementById('count'), shown === total ? `${total} variable${total === 1 ? '' : 's'}` : `${shown} of ${total}`);
+  const selected = varSelection.rows().length;
+  setText(document.getElementById('count'), (shown === total ? `${total} variable${total === 1 ? '' : 's'}` : `${shown} of ${total}`)
+    + (selected > 1 ? `, ${selected} selected` : ''));
 }
 
 // ---------------------------------------------------------------------------
@@ -2926,16 +2944,16 @@ function skippedText(skipped) {
 
 let saving = false;
 
-// Save one variable, given as a `ref`, or all that are listed.
-async function saveVariables(ref = { scope: shownScope }) {
+// Save the variables called `names`, or all that are listed.
+async function saveVariables(names = null, scope = shownScope) {
   if (saving) return;   // Julia keeps only the last file, so a second save would drop the first
   saving = true;
   const button = document.getElementById('save');
   button.disabled = true;
   // The first save of a type is slow, as Julia compiles the code that writes it.
-  const done = working(ref.name === undefined ? 'Saving the variables…' : `Saving ${ref.name}…`);
+  const done = working(!names ? 'Saving the variables…' : `Saving ${names.length === 1 ? names[0] : countVariables(names.length)}…`);
   try {
-    const info = await postFile('/save', ref);
+    const info = await postFile('/save', { scope }, names ? JSON.stringify(names) : '');
     const q = new URLSearchParams({ token: TOKEN, id: info.id, filename: info.filename, dir: info.dir });
     const a = el('a', { href: `/saved?${q}`, download: info.filename });
     document.body.append(a);
