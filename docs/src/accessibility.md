@@ -12,7 +12,7 @@ full audit. If something doesn't work for you, please open an issue.
 | | Ctrl++, Ctrl+-, Ctrl+0 | Zoom in, zoom out, or go back to the normal size. Cmd instead of Ctrl on macOS |
 | Refresh button | Escape | Hide its tooltip, which also shows when the button gets the focus |
 | List of variables | Space | Open the variable in a temporary tab, which the next one replaces |
-| | Enter | Open the variable in a tab that stays |
+| | Enter | Open the variable in a tab that stays. If several are selected, only the one with the focus |
 | | Shift+up/down, Shift+Space | Select several variables. With Ctrl, Shift+up/down goes to the first or last one |
 | | Ctrl+Space | Add the variable to the selected ones, or take it out. On macOS the system may use this key itself |
 | | Ctrl+A, Escape | Select all the variables shown, or none |

@@ -420,6 +420,15 @@ const keyboard = {
     await focused(page, { row: String(last) });
     await page.keyboard.press('Escape');
     await selected([]);
+    // Enter opens only the focused one, and leaves just that selected.
+    await page.keyboard.press('Shift+ArrowUp');
+    await until(async () => assert.equal(await page.evaluate(() => varSelection.rows().length), 2));
+    const tabs = await page.getByRole('tab').count();
+    await page.keyboard.press('Enter');
+    await selected([await label(last - 1)]);
+    await page.getByRole('tab', { name: await label(last - 1), exact: true }).waitFor();
+    assert.ok(await page.getByRole('tab').count() <= tabs + 1);
+    await focused(page, { row: String(last - 1) });
     // Only what the filter shows is saved.
     await page.keyboard.press('Control+a');
     await page.locator('#filter').fill('a_matrix');

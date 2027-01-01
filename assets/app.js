@@ -360,7 +360,8 @@ function initVariableList() {
     onRowDoubleClicked: (e) => { if (!e.event.shiftKey && !e.event.ctrlKey && !e.event.metaKey) openTab(varRef(e.data.name), [], e.data.name); },
     onCellKeyDown: (e) => {
       if (!e.data) return;
-      if (e.event.key === 'Enter') openTab(varRef(e.data.name), [], e.data.name);
+      // Of several that are selected, Enter opens only the focused one, as in VS Code.
+      if (e.event.key === 'Enter') { varSelection.only(e.node); openTab(varRef(e.data.name), [], e.data.name); }
       else if (e.event.key === ' ') { varSelection.only(e.node); openTab(varRef(e.data.name), [], e.data.name, true); }
       else if (isCopyKey(e.event)) { e.event.preventDefault(); copyValue(varTarget(e.data.name)); }
       else if (isCopyKey(e.event, true)) { e.event.preventDefault(); copyValue(varTarget(e.data.name), 'julia'); }
