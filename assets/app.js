@@ -1037,6 +1037,7 @@ class Tab {
     this.gridLayout = null;      // the order and widths of the columns, and the scroll position, for the grid drawn after that
     this.summary = null;         // the column summarized beside the grid: { col, name }
     this.pages = new Map();      // first entry shown of a tree's lists, by path
+    this.openEntries = new Map();   // what is in those, while the tree is drawn again, by path
     this.expanded = new Set();   // tree entries the user opened, kept across refreshes
 
     // `button` is what moves along the bar: the tab itself, and the button that closes it. A list of
@@ -1274,6 +1275,7 @@ class Tab {
     try {
       if (this.pivot) await this.pivot.loadFields();
       const d = await this.ask('describe', { ...this.ref, path: this.path, from: this.pageStart(this.path) });
+      await this.loadOpenEntries(d, redrawTree);
       if (this.closed) return;
       this.setGone(false);
       this.loadDocs();
@@ -1328,6 +1330,19 @@ class Tab {
       this.loading = false;
       if (this.reloadAfter) { this.reloadAfter = false; this.load(); }
     }
+  }
+
+  // Load what is in the open entries of a tree that is about to be drawn again. If they were empty until it is there, the focus
+  // would be lost for that long, and the keys that are pressed.
+  async loadOpenEntries(d, redrawTree) {
+    this.openEntries = new Map();
+    if (d.kind !== 'tree' || !this.tree || (!redrawTree && sameDescription(this.desc, d))) return;
+    const loaded = new Map();
+    await Promise.all([...this.expanded].map(async (key) => {
+      const path = JSON.parse(key), from = this.pageStart(path);
+      try { loaded.set(key, { from, data: await this.ask('children', { ...this.ref, path, from }) }); } catch { /* it is asked for again, which shows the error */ }
+    }));
+    this.openEntries = loaded;
   }
 
   render(d, redrawTree = false) {
@@ -2026,7 +2041,16 @@ class Tab {
     const canChange = d.editable && !READONLY;
     const cellCount = (rows, cols) => (rows * cols === 1 ? 'the cell' : `${formatCount(rows)}×${formatCount(cols)} cells`);
     // Changes of more than one cell are confirmed, as they can't be undone. The dialog to fill them does for that.
-    const confirmChange = (question, action) => confirmDialog(question, "This can't be undone.", action, false);
+    const confirmChange = async (question, action) => {
+      const yes = await confirmDialog(question, "This can't be undone.", action, false);
+      refocus();
+      return yes;
+    };
+    // After a dialog the cell has the focus again, also if its row was drawn again meanwhile.
+    const refocus = () => {
+      const cell = document.activeElement === document.body && !selection.api.isDestroyed() && selection.api.getFocusedCell();
+      if (cell) selection.api.setFocusedCell(cell.rowIndex, cell.column);
+    };
     // Set all cells of `box`, or those with the focus, to one text, or clear them if it is `null`. `verb` is what to ask to
     // confirm, if anything.
     const fillCells = async (value, box = selection.target(), verb = value === null ? 'Clear' : null) => {
@@ -2073,6 +2097,7 @@ class Tab {
       const lists = [...box.cols].map((id) => (isTable ? d.columns[colIndex.get(id)] : d).choices);
       const choices = lists.every((l) => l && JSON.stringify(l) === JSON.stringify(lists[0])) ? lists[0] : null;
       const value = await askValue(`Fill ${count} with`, 'Fill', choices);
+      refocus();
       if (value !== null) fillCells(value, box);
     };
     const changeItems = (e) => {
@@ -2411,6 +2436,7 @@ class Tab {
     tree.addEventListener('keydown', (e) => this.treeKeydown(e));
     this.content.append(tree);
     this.treeFocused = refocus;
+    this.openEntries.clear();   // what is opened from here on is read then
     this.updateTree();
   }
 
@@ -2529,6 +2555,12 @@ class Tab {
       if (expanded) this.expanded.add(pathKey);
       else this.expanded.delete(pathKey);
       if (!expanded) { if (sub) sub.remove(); sub = null; return; }
+      const ready = this.openEntries.get(pathKey);
+      if (ready && ready.from === this.pageStart(path)) {
+        sub = this.treeList(ready.data, path, title);
+        li.append(sub);
+        return;
+      }
       try {
         const data = await this.ask('children', { ...this.ref, path, from: this.pageStart(path) });
         if (!expanded || !this.tree || !this.tree.contains(li)) return;
@@ -2980,6 +3012,9 @@ async function fixTypes() {
     button.disabled = false;
   }
 }
+
+// Escape closes the dialog, and not a tooltip of the grid behind it, which would keep the key from the dialog.
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.querySelector('dialog[open]')) e.stopPropagation(); }, true);
 
 function confirmDialog(question, detail, action, mono = true) {
   return new Promise((resolve) => {

@@ -53,6 +53,8 @@ async function openSettings(page) {
 }
 
 async function axe(page, label) {
+  // The text of a tooltip that is fading has too little contrast.
+  await page.waitForFunction(() => [...document.querySelectorAll('.ag-tooltip')].every((n) => getComputedStyle(n).opacity === '1'));
   if (!await page.evaluate(() => !!window.axe)) await page.evaluate(axeSource);
   const found = await page.evaluate((tags) => window.axe.run(document, { runOnly: tags }), TAGS);
   // An open entry of a tree has the name of its own row, but axe takes all that is inside it as its text.
@@ -469,6 +471,21 @@ const keyboard = {
     await page.keyboard.press('Escape');
     await page.locator('dialog').waitFor({ state: 'detached' });
     await until(async () => assert.ok((await focus(page)).row));
+    // Nor if the tooltip of the cell under the mouse is open, which Escape would close otherwise.
+    await until(async () => {                    // an update of the grid may close it
+      await cellAt(page, 3, 'c3').hover();
+      await cellAt(page, 1, 'c1').hover();
+      await page.locator('.ag-tooltip:not(.ag-tooltip-hiding)').first().waitFor({ timeout: 1000 });
+    });
+    await paste(page, '0\t0\n0\t0');
+    await page.keyboard.press('Escape');
+    await page.locator('dialog').waitFor({ state: 'detached' });
+    await until(async () => assert.ok((await focus(page)).row));
+    // The focus goes back to the cell also if the rows were drawn again meanwhile.
+    await paste(page, '0\t0\n0\t0');
+    await page.evaluate(() => activeTab().gridApi.redrawRows());
+    await page.keyboard.press('Escape');
+    await until(async () => assert.equal((await focus(page)).row, '1'));
     // What changed while the dialog was open is not overwritten.
     await paste(page, '0\t0\n0\t0');
     await page.evaluate(() => request('set_cells', { ...activeTab().ref, path: [], range: { r0: 1, r1: 2, cols: [1] }, value: '9', version: activeTab().desc.version }));
@@ -654,6 +671,20 @@ const keyboard = {
     await body(page).locator('textarea.editor').fill('second');
     await button(page, 'Save').click();
     await until(async () => assert.match(await body(page).locator('.text').textContent(), /second/));
+  },
+  'a tree keeps the focus while it is drawn again': async (page) => {
+    await openSettings(page);
+    const kept = await page.evaluate(async () => {
+      const tab = activeTab(), { tree } = tab;
+      let lost = 0;
+      const watch = new MutationObserver(() => { if (!document.activeElement.matches('[role="treeitem"] [role="treeitem"]')) lost++; });
+      watch.observe(tab.content, { childList: true, subtree: true });
+      tab.markStale(true);
+      while (tab.tree === tree) await new Promise((r) => setTimeout(r, 5));
+      await new Promise((r) => setTimeout(r, 200));
+      return { lost, label: document.activeElement.querySelector('.key').textContent };
+    });
+    assert.deepEqual(kept, { lost: 0, label: 'rate' });
   },
   'a tree has one tab stop, and a menu': async (page) => {
     await open(page, 'a_struct');
