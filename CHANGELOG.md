@@ -14,6 +14,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A column of a `DataFrame` can be renamed from the right click menu of its header. It keeps its sorting, filters and number format. Many other tables can't, e.g. a `NamedTuple`, as the names are part of their type. For your own table type, add methods to `VariableExplorer.canrename` and `VariableExplorer.renamecolumn!` ([#64]).
 - Pasting or clearing more than one cell asks for confirmation first, as it can't be undone.
 
+### Fixed
+
+- Escape closes a dialog also if the tooltip of a cell is open behind it.
+- While a tree is updated, its open entries no longer disappear for a moment, which could lose the focus or a key that was pressed.
+
 ### Removed
 
 - Edits can no longer be undone: the **Undo** button and Ctrl+Z are gone, as undo had too many pitfalls. To take back an edit, type the old value again. Ctrl+Z still undoes typing in a text field.
