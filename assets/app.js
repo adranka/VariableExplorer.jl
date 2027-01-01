@@ -880,12 +880,6 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Escape') hideChartTip();
   if (e.target === document.body) activeTab()?.selection?.keydown(e);
-  // In a text field or cell editor, Ctrl+Z undoes typing.
-  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && activeTab() &&
-      !e.target.closest('input, textarea') && !activeTab().undoBtn.hidden) {
-    e.preventDefault();
-    activeTab().undo();
-  }
 });
 
 function el(tag, attrs = {}, ...children) {
@@ -1059,7 +1053,6 @@ class Tab {
     this.exportBtn = el('button', { title: 'Save to a file', onclick: () => exportValue(this.target()) }, 'Export…');
     this.summaryBtn = el('button', { title: 'Statistics and plots of a column', 'aria-expanded': 'false', hidden: '', onclick: () => this.toggleSummary() }, 'Summary');
     this.pivotBtn = el('button', { title: 'Summarize this table in a pivot table', hidden: '', onclick: () => openPivot(this.ref, this.path, this.title) }, 'Pivot');
-    this.undoBtn = el('button', { title: 'Undo the last edit in this tab (Ctrl+Z)', hidden: '', onclick: () => this.undo() }, 'Undo');
     this.editBtn = el('button', { title: 'Change the value', hidden: '', onclick: () => this.startEdit() }, 'Edit');
     this.sizeBtn = el('button', { title: 'Show the picture at its own size, instead of fitting it to the tab', hidden: '', onclick: () => this.toggleSize() }, 'Actual size');
     this.viewBtns = [['Array', false], ['Table', true]]
@@ -1073,7 +1066,7 @@ class Tab {
     const juliaBtn = el('button', { title: 'Copy Julia code that rebuilds it, to paste into the REPL', onclick: () => copyValue(this.target(), 'julia') }, 'Copy as Julia');
     this.body = el('div', { class: 'tabbody', id: bodyId, role: 'tabpanel', 'aria-labelledby': tabId },
       el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl, this.viewEl,
-        el('span', { class: 'actions' }, this.sectionSwitch, this.viewSwitch, this.sizeBtn, this.undoBtn, this.summaryBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn, this.docsBtn)),
+        el('span', { class: 'actions' }, this.sectionSwitch, this.viewSwitch, this.sizeBtn, this.summaryBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn, this.docsBtn)),
       this.banner, this.outdatedBar, this.row = el('div', { class: 'tabrow' }, this.content, source ? this.pivot.el : null));
     this.pane.bodies.append(this.body);
     this.load();
@@ -1308,7 +1301,7 @@ class Tab {
         // What is left from the section shown before.
         if (section !== null) {
           this.sizeEl.textContent = '';
-          for (const b of [this.viewSwitch, this.editBtn, this.undoBtn]) b.hidden = true;
+          for (const b of [this.viewSwitch, this.editBtn]) b.hidden = true;
         }
         this.showError(errorText(err.message));
       }
@@ -1371,7 +1364,6 @@ class Tab {
     this.sizeEl.textContent = [d.size, d.note, this.section === null && this.failedSection && this.failedSection.note, d.kind === 'grid' && d.unit && `in ${d.unit}`, this.editNote(d)].filter(Boolean).join(' · ');
     this.exportBtn.textContent = d.kind === 'image' ? 'Export image…' : exportLabel(isGridKind(d.kind));
     this.editBtn.hidden = !(d.editable && d.kind === 'text');
-    this.undoBtn.hidden = !d.undo;
     this.sizeBtn.hidden = d.kind !== 'image' || !!d.error;
     this.drawSections(d);
     this.viewSwitch.hidden = !d.tableview;
@@ -1591,7 +1583,7 @@ class Tab {
   // Set the field of a mutable struct, the value of a dictionary, or the cell, at `path`, which `d` described when the edit started.
   setField(path, d, value, styling = {}) {
     this.redrawTree = true;   // before Julia sends an `update`, so that the tree is drawn again only once
-    return request('set_field', { ...this.ref, path, tab: this.path, value, old: d.edittext, version: d.version, from: this.editId, ...styling });
+    return request('set_field', { ...this.ref, path, value, old: d.edittext, version: d.version, from: this.editId, ...styling });
   }
 
   // Edit a field in its entry `li` of the tree. As in a grid, leaving the editor saves too.
@@ -1754,13 +1746,12 @@ class Tab {
     try {
       const res = await request('set_cell', {
         ...this.ref, path: this.editedPath, row, col,
-        tab, value: e.newValue == null ? '' : String(e.newValue), version: this.desc.version,
+        value: e.newValue == null ? '' : String(e.newValue), version: this.desc.version,
         old: this.editedValue, from: this.editId,
       });
       // Another section or view may be shown by now, which leaving the cell for it has saved.
       if (!this.desc || JSON.stringify(tab) !== JSON.stringify(this.path)) return;
       this.desc.version = res.version;
-      this.undoBtn.hidden = !res.undo;
       if (JSON.stringify(this.editedPath) !== JSON.stringify(this.gridPath())) return;   // another slice is shown now
       if (this.view) this.gridApi.refreshInfiniteCache();   // the row may move or leave the view
       else {
@@ -1772,58 +1763,6 @@ class Tab {
       toast(errorText(err.message), true);
       if (/changed since/.test(err.message)) this.markStale();
     }
-  }
-
-  // Undo the last edit made in this tab, and show the cell.
-  async undo() {
-    let res;
-    const { path, title } = this;
-    this.redrawTree = true;   // as in `setField`
-    try {
-      res = await request('undo', { ...this.ref, path, from: this.editId });
-    } catch (err) {
-      toast(errorText(err.message), true);
-      if (!err.busy) this.markStale();   // the edit was dropped, so the button may go
-      return;
-    }
-    if (res.field !== undefined) {
-      this.markStale();
-      toast(`Undid the edit of ${res.field}: back to ${res.value === '' ? 'empty text' : res.value}`);
-      return;
-    }
-    const d = this.desc;
-    if (!d || JSON.stringify(path) !== JSON.stringify(this.path)) {   // another section or view is shown by now
-      this.markStale();
-      toast(`Undid the last edit of ${title}`);
-      return;
-    }
-    if (!isGridKind(d.kind) || !this.gridApi) {   // the tab of a single cell
-      this.markStale();
-      toast(`Undid the edit of ${this.title}: back to ${res.value === '' ? 'empty text' : res.value}`);
-      return;
-    }
-    d.version = res.version;
-    this.undoBtn.hidden = !res.undo;
-    // Go to the slice and the page of columns the cell is in.
-    const step = this.slice && res.path[res.path.length - 1];
-    const page = Math.floor(res.col / COLUMN_PAGE) * COLUMN_PAGE;
-    if ((step && JSON.stringify(res.path) !== JSON.stringify(this.gridPath())) || page !== this.colStart) {
-      if (step) this.slice = { pos: step.s, r: step.r - 1, c: step.c - 1 };
-      this.applySlice(d);
-      this.colStart = page;
-      this.clear();
-      this.renderGrid(d);
-    } else {
-      this.gridApi.refreshInfiniteCache();
-      this.loadSummary();
-    }
-    const isTable = d.kind === 'table';
-    const colId = isTable ? 'col:' + d.columns[res.col].name : 'c' + res.col;
-    if (!this.view) this.gridApi.ensureIndexVisible(res.row - 1);
-    this.gridApi.ensureColumnVisible(colId);
-    const rowfirst = isTable ? 1 : d.rowfirst;
-    const cell = this.cellPath({ column: { getColId: () => colId }, data: { _r: res.row + rowfirst - 1 } }, new Map([[colId, res.col]]), rowfirst, isTable);
-    toast(`Undid the edit of ${cell.title}: back to ${res.value === '' ? 'empty text' : res.value}`);
   }
 
   renderGrid(d) {

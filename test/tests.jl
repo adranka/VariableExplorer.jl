@@ -472,14 +472,14 @@ end
     # The columns of a vector of rows are copies, so an edit of one would be lost.
     m = Module(:LineTest)
     Core.eval(m, :(rows = $rows; t = $t; M = $M))
-    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.Client[], ReentrantLock(), Dict{String,Any}(), false)
     VE.scan!(srv.tracker; full = true)
     ask(type, name, path; more...) = VE.handle_message(srv, JSON.json(Dict("type" => type, "name" => name, "path" => path, (string(k) => v for (k, v) in more)...)))
     iseditable(name, step) = ask("describe", name, [step])["data"]["editable"]
     @test !iseditable("rows", Dict("col" => "a")) && iseditable("t", Dict("col" => "a")) && iseditable("M", Dict("row" => 1))
     @test !iseditable("t", Dict("row" => 1))
-    r = ask("set_cell", "t", [Dict("col" => "a")]; row = 1, col = 0, value = "11", old = 10, version = VE.version_of(srv.tracker, "t"), tab = [Dict("col" => "a")])
-    @test r["ok"] && t.a == [11, 20] && ask("undo", "t", [Dict("col" => "a")])["ok"] && t.a == [10, 20]
+    r = ask("set_cell", "t", [Dict("col" => "a")]; row = 1, col = 0, value = "11", old = 10, version = VE.version_of(srv.tracker, "t"))
+    @test r["ok"] && t.a == [11, 20]
     @test !ask("set_cell", "rows", [Dict("col" => "a")]; row = 1, col = 0, value = "5", old = 1, version = VE.version_of(srv.tracker, "rows"))["ok"]
 
     @test VE.describe(t)["namedtuple"] && !VE.describe(ColTable(t))["namedtuple"]
@@ -626,7 +626,7 @@ end
     m = Module(:ReleaseTest)
     Core.eval(m, :(t = $(ColTable((a = [1, 2],))); c = $(Cursor(2))))
     srv = VE.start_server(VE.Tracker(m; isidle = () -> true))
-    child = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), srv.clients, srv.lock, Dict{String,Any}(), false, VE.CellEdit[])
+    child = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), srv.clients, srv.lock, Dict{String,Any}(), false)
     connect(f) = HTTP.WebSockets.open(f, "ws://127.0.0.1:$(srv.port)/ws?token=$(srv.token)"; headers = ["Origin" => "http://127.0.0.1:$(srv.port)"])
     function ask(ws, type, name)
         HTTP.WebSockets.send(ws, JSON.json(Dict("id" => 1, "type" => type, "name" => name)))
@@ -810,7 +810,7 @@ end
         Distributed.rmprocs(pids)
     end
 
-    # A GPU array can be edited, also through slices, and undone.
+    # A GPU array can be edited, also through slices.
     x, y = JLArray(A), JLArray(B)
     m = Module(:RemoteTest)
     @test VE.editable(m, "x", [], x) && VE.editable(m, "x", [], x')
@@ -820,8 +820,6 @@ end
     @test VE.set_cell!(view(x, 2:3, 1:4), 2, 3, "-4") === -4.0 && Array(x)[3, 4] == -4
     @test VE.check_shown(x, 2, 2, -1) === nothing
     @test_throws VE.EditError VE.check_shown(x, 2, 2, 9)
-    e = VE.CellEdit("x", "[]", UInt(0), [], 2, 2, Some(10.0), -1.0)
-    @test VE.undo_cell!(x, e) == 10 && Array(x)[2, 3] == 10
     z = JLArray([1.0 + 2im 3.0])
     @test VE.set_cell!(z', 1, 0, "5+1im") == 5 + 1im && Array(z)[1, 1] == 5 - 1im
 
@@ -915,7 +913,7 @@ end
     # What the window asks for.
     m = Module(:KeysTest)
     Core.eval(m, :(A = $both))
-    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.Client[], ReentrantLock(), Dict{String,Any}(), false)
     VE.scan!(srv.tracker)
     ask(type, path, more...) = VE.dispatch(srv, type, Dict{String,Any}("name" => "A", "path" => path, more...))
     page = ("r0" => 0, "r1" => 100, "c0" => 0, "c1" => 100)
@@ -931,7 +929,7 @@ end
 
 # Send messages about the variables of `m`, as the window does.
 function asker(m)
-    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m; isidle = () -> true), VE.Client[], ReentrantLock(), Dict{String,Any}(), false)
     VE.scan!(srv.tracker)
     page = ("r0" => 0, "r1" => 100, "c0" => 0, "c1" => 100)
     ask(type, name, more...) = VE.dispatch(srv, type, Dict{String,Any}("name" => name, (type == "slice" ? page : ())..., more...))
@@ -1283,8 +1281,6 @@ end
     edit("mixed", 2, 0, "\\1", "\\2")
     edit("mixed", 3, 0, "plain", "text")
     @test styles(m.mixed[1]) == want && m.mixed[2] isa SubstitutionString && m.mixed[3] isa String
-    ask("undo", "mixed"); ask("undo", "mixed"); ask("undo", "mixed")
-    @test styles(m.mixed[1]) == styles(s) && m.mixed[2] == s"\1"
     for i in 1:3
         ask("set_field", "h", "path" => [Dict("f" => i)], "old" => s.string, "value" => new, "version" => VE.version_of(srv.tracker, "h"))
         @test styles(getfield(m.h, i)) == want && getfield(m.h, i) isa A{String}
@@ -1380,7 +1376,7 @@ end
     @test ask("describe", "t", here)["editable"] && ask("slice", "t", here)["rows"] == [[1], [2]]
     ask("set_cell", "t", here, "row" => 2, "col" => 0, "old" => 2, "value" => "7", version("t"))
     @test t.a == [3, 1, 7, 5]                               # shares memory with the table
-    @test ask("undo", "t", here)["undo"] == 0 && t.a == [3, 1, 2, 5]
+    t.a[3] = 2
     ask("set_cell", "M", path(Dict("rows" => [2, 3], "cols" => [2, 3])), "row" => 1, "col" => 1, "old" => 23, "value" => "0", version("M"))
     @test M[2, 3] == 0
     # Rows of a sorted table can move after an edit, and those of a vector of rows are copies.
@@ -1647,8 +1643,6 @@ end
     field = "path" => [Dict("f" => 1)]
     ask("set_field", "l", field, "value" => "one", "old" => "one", version("l"), "styling" => [step("one", 0, 3, "inverse" => true)])
     @test faces(m.l.text) == ["one" => F(inverse = true)]
-    ask("undo", "l", field)
-    @test isempty(faces(m.l.text))
     @test_throws VE.EditError ask("restyle", "plain", "value" => "one", "from" => 0, "to" => 3, version("plain"))
     @test_throws "changed since" ask("restyle", "s", "value" => "one", "from" => 0, "to" => 3, "version" => -1)
 end
@@ -1853,7 +1847,7 @@ end
     m = Module(:ObservableTest)
     Core.eval(m, :(x = $x; plain = (a = [1, 2],)))
     t = VE.Tracker(m; isidle = () -> true)
-    srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false)
     t.onchange = (a, c, r, cmd) -> VE.on_tracker_change(srv, a, c, r, cmd)
     ask(type; more...) = VE.handle_message(srv, JSON.json(Dict("type" => type, "name" => "x", (String(k) => v for (k, v) in more)...)))
     VE.scan!(t; full = true)
@@ -2322,7 +2316,7 @@ end
     @test ask("slice", "t", "filter" => [Dict("col" => 0, "model" => Dict("filterType" => "text", "type" => "equals", "filter" => "high"))])["index"] == [2]
     @test edit("t", 1, 0, "low", "mid")["value"] == "mid" && c[1] == "mid"
     @test edit("t", 1, 0, "mid", "missing")["value"] == "missing" && c[1] === missing
-    @test ask("undo", "t")["value"] == "mid" && c[1] == "mid"
+    @test edit("t", 1, 0, "missing", "mid")["value"] == "mid" && c[1] == "mid"
     @test_throws "isn't one of the values" edit("t", 1, 0, "mid", "other")
     @test CategoricalArrays.levels(c) == ["low", "mid", "high"]
     layout = Dict("rows" => [Dict("col" => "c")], "values" => [Dict("col" => "n", "agg" => "sum")])
@@ -2388,7 +2382,7 @@ end
     @test ask("describe", "o")["choices"] == [all; "missing"; "nothing"]
     @test !haskey(ask("describe", "a"), "choices")
     @test edit("v", 1, 0, text(m.red), text(m.blue))["value"] == text(m.blue) && m.v == [m.blue, m.green]
-    @test ask("undo", "v")["value"] == text(m.red) && m.v[1] === m.red
+    @test edit("v", 1, 0, text(m.blue), text(m.red))["value"] == text(m.red) && m.v[1] === m.red
     @test_throws "isn't one of the values" edit("v", 1, 0, text(m.red), "2")
     edit("t", 2, 0, text(m.blue), "green")                # the bare name is fine too
     @test m.t.c == [m.red, m.green]
@@ -2446,7 +2440,8 @@ end
     over_2 = "filter" => [Dict("col" => 0, "model" => Dict("filterType" => "number", "type" => "greaterThan", "filter" => 2))]
     @test ask("slice", "t", over_2, "sort" => [Dict("col" => 0, "desc" => true)])["index"] == [3, 2]
     @test edit("t", 1, 0, 1.5, "2.25")["value"] == 2.25 && q[1] == 2.25u"m"
-    @test edit("t", 1, 0, 2.25, "7 m")["value"] == 7 && ask("undo", "t")["value"] == 2.25 && q[1] == 2.25u"m"
+    @test edit("t", 1, 0, 2.25, "7 m")["value"] == 7 && q[1] == 7u"m"
+    @test edit("t", 1, 0, 7, "2.25")["value"] == 2.25 && q[1] == 2.25u"m"
     @test_throws VE.EditError edit("t", 1, 0, 2.25, "7 s")
     layout = Dict("rows" => [Dict("col" => "g")], "values" => [Dict("col" => "len", "agg" => "sum")])
     pivot = "path" => [Dict("p" => layout)]
@@ -3098,9 +3093,6 @@ end
                 "old" => 60, "value" => "0", "version" => version, "from" => "tab 1")))
             @test next_of_type("edited")["from"] == "tab 1"
             @test next_of_type("reply")["ok"] && VE.version_of(t, "v") == version && m.v[60] == 0
-            HTTP.WebSockets.send(ws, JSON.json(Dict("id" => 2, "type" => "undo", "name" => "v", "path" => [], "from" => "tab 2")))
-            @test next_of_type("edited")["from"] == "tab 2"
-            @test next_of_type("reply")["ok"] && m.v[60] == 60
         end
     finally
         VE.stop_server(srv)
@@ -3162,71 +3154,17 @@ end
     @test ask("slice", "c", "path" => path, sorted)["rows"] == [[4], [3]]
 end
 
-@testset "undoing cell edits" begin
-    m = Module(:UndoTest)
-    Core.eval(m, :(v = [0.1, 2.0]; A = zeros(Int, 2, 2, 2); t = (a = [1, 2], b = ["x", "y"]); u = Vector{Any}(undef, 1); d = Dict("k" => (w = v,))))
-    t = VE.Tracker(m)
-    srv = VE.start_server(t)
-    t.onchange = (a, c, r, cmd) -> VE.on_tracker_change(srv, a, c, r, cmd)
-    send(msg) = VE.handle_message(srv, JSON.json(msg))
-    function set(name, row, col, old, value; path = [], tab = path)
-        r = send(Dict("type" => "set_cell", "name" => name, "path" => path, "tab" => tab, "row" => row, "col" => col,
-            "old" => old, "value" => value, "version" => VE.version_of(t, name)))
-        @test r["ok"]
-        return r["data"]
-    end
-    undo(name; path = []) = send(Dict("type" => "undo", "name" => name, "path" => path))
-    try
-        VE.scan!(t)
-        @test !undo("v")["ok"]
-        @test set("v", 1, 0, 0.1, "5")["undo"] == 1
-        @test set("v", 1, 0, 5, "6")["undo"] == 2
-        set("t", 2, 1, "y", "new")
-        r = undo("v")["data"]                             # only edits of its own tab
-        @test r["value"] == 5.0 && r["undo"] == 1 && r["row"] == 1 && r["col"] == 0
-        @test r["version"] == VE.version_of(t, "v")
-        @test send(Dict("type" => "describe", "name" => "v"))["data"]["undo"] == 1
-        @test undo("v")["ok"] && m.v == [0.1, 2.0]
-        @test !undo("v")["ok"]
-        @test undo("t")["ok"] && m.t.b == ["x", "y"]
-
-        # A slice belongs to the tab of its array.
-        slice = [Dict("s" => [1, 1, 2], "r" => 2, "c" => 1)]
-        set("A", 2, 0, 0, "7"; path = slice, tab = [])
-        @test m.A[1, 2, 2] == 7
-        r = undo("A")["data"]
-        @test iszero(m.A) && r["path"][1]["s"] == [1, 1, 2]
-
-        # Edits inside other values, from their own tab.
-        inner = [Dict("k" => VE._keyid(m.d, "k")), Dict("i" => 1)]
-        set("d", 2, 0, 2, "9"; path = inner)
-        @test !undo("d")["ok"] && undo("d"; path = inner)["ok"] && m.v[2] == 2.0
-
-        # Refused, and dropped, if undoing would overwrite something else.
-        set("v", 1, 0, 0.1, "5")
-        m.v[1] = 8
-        r = undo("v")
-        @test !r["ok"] && occursin("cell changed", r["error"]) && m.v[1] == 8
-        @test occursin("nothing to undo", undo("v")["error"])
-        set("v", 1, 0, 8, "5")
-        Core.eval(m, :(v = [5.0, 5.0]))
-        @test occursin("was replaced", undo("v")["error"])
-        set("u", 1, 0, "#undef", "1")
-        @test occursin("#undef", undo("u")["error"])
-
-        set("t", 1, 0, 1, "3")
-        srv.readonly = true
-        @test !undo("t")["ok"] && m.t.a[1] == 3
-        srv.readonly = false
-        VE.on_tracker_change(srv, [], [], ["t"], false)   # the variable is gone
-        @test isempty(srv.undo)
-        for i in 1:VE.MAX_UNDO+5
-            VE._record_edit(srv, VE.CellEdit("x", "[]", UInt(0), [], i, 0, Some(1), 2))
-        end
-        @test length(srv.undo) == VE.MAX_UNDO && srv.undo[1].row == 6
-    finally
-        VE.stop_server(srv)
-    end
+@testset "editing cells of slices and nested arrays" begin
+    m = Module(:NestedCells)
+    Core.eval(m, :(v = [0.1, 2.0]; A = zeros(Int, 2, 2, 2); u = Vector{Any}(undef, 1); d = Dict("k" => (w = v,))))
+    srv, ask, _ = asker(m)
+    set(name, path, row, old, value) = ask("set_cell", name, "path" => path, "row" => row, "col" => 0, "old" => old, "value" => value, "version" => VE.version_of(srv.tracker, name))
+    set("A", [Dict("s" => [1, 1, 2], "r" => 2, "c" => 1)], 2, 0, "7")
+    @test m.A[1, 2, 2] == 7 && sum(m.A) == 7
+    set("d", [Dict("k" => VE._keyid(m.d, "k")), Dict("i" => 1)], 2, 2, "9")
+    @test m.v == [0.1, 9.0]
+    set("u", [], 1, "#undef", "1")
+    @test m.u[1] === 1
 end
 
 @testset "editing fields of mutable structs" begin
@@ -3271,12 +3209,12 @@ end
         job = Task(() -> 1)
     end)
     t = VE.Tracker(m; isidle = () -> true)
-    srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.Edit[])
+    srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false)
     VE.scan!(t; full = true)
     ask(type, name, path; more...) = VE.handle_message(srv, JSON.json(Dict("type" => type, "name" => name, "path" => path, (String(k) => v for (k, v) in more)...)))
     at(T, field) = Dict("f" => Base.fieldindex(T, field))
-    function set(name, path, text; tab = path[1:end-1], old = ask("describe", name, path)["data"]["edittext"])
-        return ask("set_field", name, path; value = text, old, tab, version = VE.version_of(t, name))
+    function set(name, path, text; old = ask("describe", name, path)["data"]["edittext"])
+        return ask("set_field", name, path; value = text, old, version = VE.version_of(t, name))
     end
     S = m.Settings
     marked(name, path = []) = [c["label"] for c in ask("children", name, path)["data"]["children"] if get(c, "editable", false)]
@@ -3284,7 +3222,7 @@ end
     @test marked("s") == ["rate", "count", "label", "maybe", "any", "day"]
     @test [c["label"] for c in ask("describe", "s", [])["data"]["children"] if get(c, "editable", false)] == marked("s")
     r = set("s", [at(S, :rate)], "2")
-    @test r["ok"] && r["data"]["value"] == 2 && r["data"]["undo"] == 1 && m.s.rate === 2.0
+    @test r["ok"] && r["data"]["value"] == 2 && m.s.rate === 2.0
     @test set("s", [at(S, :count)], "5")["ok"] && (@atomic m.s.count) == 5
     @test set("s", [at(S, :label)], "nothing\n b ")["ok"] && m.s.label == "nothing\n b "
     @test set("s", [at(S, :maybe)], "3")["ok"] && m.s.maybe === 3
@@ -3310,7 +3248,7 @@ end
     @test !set("s", [at(S, :id)], "4"; old = "1")["ok"] && m.s.id == 1
     @test !ask("describe", "s", [at(S, :id)])["data"]["editable"]
     @test !set("s", [Dict("f" => 99)], "4"; old = "1")["ok"]
-    @test !set("s", [], "4"; tab = [], old = "1")["ok"]
+    @test !set("s", [], "4"; old = "1")["ok"]
 
     # Inside other values, also immutable ones, but not in a set or an observable.
     frozen = [Dict("k" => VE._keyid(m.deep, "k")), Dict("a" => [1])]
@@ -3329,19 +3267,6 @@ end
     @test set("checked", [Dict("f" => 1)], "4")["ok"] && (m.checked.n, m.checked.twice) == (4, 8)
     @test occursin("must not be negative", set("checked", [Dict("f" => 1)], "-1")["error"]) && m.checked.n == 4
     @test occursin("only n can be set", set("checked", [Dict("f" => 2)], "1")["error"])
-
-    # Undoing.
-    r = ask("undo", "checked", [])["data"]
-    @test r["field"] == "n" && r["value"] == 1 && r["undo"] == 0 && (m.checked.n, m.checked.twice) == (1, 2)
-    set("checked", [Dict("f" => 1)], "4")
-    m.checked.n = 5
-    @test occursin("field changed", ask("undo", "checked", [])["error"]) && m.checked.n == 5
-    inner = [frozen; Dict("f" => 2)]
-    @test ask("undo", "deep", inner)["ok"] && m.s.rate == 9
-    set("deep", [inner; at(S, :rate)], "0.1")
-    m.deep["k"][1] = m.Frozen(1, m.Settings())
-    m.deep["k"][1].inner.rate = 0.1
-    @test occursin("struct was replaced", ask("undo", "deep", inner)["error"]) && m.deep["k"][1].inner.rate == 0.1
 
     # Fields of Julia's own objects aren't edited, also inside others, except for those made to hold a value.
     Core.eval(m, quote
@@ -3396,26 +3321,21 @@ end
     entries(name, path = []; from = 0) = ask("children", name, "path" => path, "from" => from)["children"]
     marked(name, path = []; more...) = [c["label"] for c in entries(name, path; more...) if get(c, "editable", false)]
     at(name, label, path = []) = Any[path; only(c["step"] for c in entries(name, path) if c["label"] == label)]
-    function set(name, path, text; old = ask("describe", name, "path" => path)["edittext"], tab = path[1:end-1], more...)
-        return ask("set_field", name, "path" => path, "value" => text, "old" => old, "tab" => tab, "version" => VE.version_of(srv.tracker, name), (string(k) => v for (k, v) in more)...)
+    function set(name, path, text; old = ask("describe", name, "path" => path)["edittext"], more...)
+        return ask("set_field", name, "path" => path, "value" => text, "old" => old, "version" => VE.version_of(srv.tracker, name), (string(k) => v for (k, v) in more)...)
     end
-    undo(name, path = []) = ask("undo", name, "path" => path)
 
     # In place, and the value keeps its type.
     same = m.d
     @test Set(marked("d")) == Set(["\"a\"", "\"b\""]) && any(c -> get(c, "editable", false), ask("describe", "d")["children"])
     r = set("d", at("d", "\"a\""), "7")
-    @test r["undo"] == 1 && r["value"] == 7 && m.d === same && m.d == Dict("a" => 7, "b" => 2)
+    @test r["value"] == 7 && m.d === same && m.d == Dict("a" => 7, "b" => 2)
     @test_throws "isn't a valid" set("d", at("d", "\"a\""), "x")
     @test_throws "can't be converted" set("d", at("d", "\"a\""), "2.5")
-    r = undo("d")
-    @test r["field"] == "\"a\"" && r["value"] == 1 && r["undo"] == 0 && m.d == Dict("a" => 1, "b" => 2)
     # From the tab of the value itself.
     path = at("d", "\"b\"")
     @test ask("describe", "d", "path" => path)["editable"]
-    @test set("d", path, "3"; tab = path)["undo"] == 1 && ask("describe", "d", "path" => path)["undo"] == 1
-    undo("d", path)
-    @test m.d["b"] == 2
+    @test set("d", path, "3")["value"] == 3 && m.d["b"] == 3
 
     @test Set(marked("any")) == Set([":x", "nothing", "1.5"])
     set("any", at("any", ":x"), "6")
@@ -3427,8 +3347,6 @@ end
         before = [c["label"] for c in entries(name)]
         set(name, at(name, label), "9")
         @test [c["label"] for c in entries(name)] == before && 9 in values(getglobal(m, Symbol(name)))
-        undo(name)
-        @test !(9 in values(getglobal(m, Symbol(name))))
     end
     deep = at("nested", "\"in\"", [Dict("i" => 1)])
     set("nested", at("nested", "\"deep\"", deep), "5")
@@ -3450,26 +3368,10 @@ end
     path = at("d", "\"a\"")
     m.d["a"] = 5
     @test_throws "entry changed since" set("d", path, "6"; old = "1")
-    set("d", path, "6")
-    m.d["a"] = 8
-    @test_throws "entry changed" undo("d")
-    set("d", path, "6")
-    delete!(m.d, "a")
-    @test_throws "entry is gone" undo("d")
-    @test !haskey(m.d, "a")
-    set("nested", at("nested", "\"deep\"", deep), "6")
-    m.nested[1]["in"] = Dict("deep" => 6)
-    @test_throws "dictionary was replaced" undo("nested", deep)
-    # Another dictionary can get the `objectid` of one that is gone, so that isn't what tells them apart.
-    set("nested", at("nested", "\"deep\"", deep), "7")
-    @test last(srv.undo).object isa WeakRef && last(srv.undo).object.value === m.nested[1]["in"]
-    @test undo("nested", deep)["value"] == 6
     # An immutable dictionary inside another value is copied when it is read.
     inline = [Dict("i" => 1), Dict("f" => 1)]
     set("inline", at("inline", "1", inline), "9")
     @test m.inline[1].p[1] == 9
-    GC.gc()
-    @test undo("inline", inline)["value"] == 1 && m.inline[1].p[1] == 1
     srv.readonly = true
     @test isempty(marked("d"))
 end
@@ -3499,12 +3401,10 @@ end
     # Styling, and the array stays the same one.
     array = m.x
     d = ask("describe", "x", "path" => at(2))
-    @test d["editable"] && d["editkind"] == "string" && "bold" in d["facenames"] && d["undo"] == 0
+    @test d["editable"] && d["editkind"] == "string" && "bold" in d["facenames"]
     r = set("x", at(2), "lia!"; styling = [Dict("text" => "lia", "from" => 0, "to" => 1, "set" => Dict("weight" => "bold"))])
-    @test r["undo"] == 1 && m.x === array && String(m.x[2]) == "lia!" && String(m.x[1]) == "ju"
+    @test r["value"] == "lia!" && m.x === array && String(m.x[2]) == "lia!" && String(m.x[1]) == "ju"
     @test VE.face_info(m.x[2], 0, 1)["weight"] == "bold" && VE.face_info(m.x[2], 1, 4)["inherit"] == ["blue"]
-    @test ask("describe", "x", "path" => at(2))["undo"] == 1
-    @test ask("undo", "x", "path" => at(2))["undo"] == 0 && m.x[2] == styled"{blue:lia}"
     # Text stays text, and other values are read as in a cell.
     set("any", at(1), "6")
     @test m.any[1] === "6"
@@ -3513,8 +3413,6 @@ end
     # More dimensions, other indices, tables, units, categories and arrays inside others.
     set("cube", at(2, 3, 4), "7")
     @test m.cube[2, 3, 4] == 7 && sum(m.cube) == 7
-    ask("undo", "cube", "path" => at(2, 3, 4))
-    @test iszero(m.cube)
     set("offset", at(2), "9")
     @test m.offset[0] == 9
     set("t", [Dict("t" => [2, 2])], "z\nz")
@@ -3594,7 +3492,7 @@ end
     busy = Ref(false)
     current = Ref{Any}(nothing)
     stop() = current[] = VE.DebugSession("f at a.jl:1", inner, (n, v) -> n !== :inherited, () -> !busy[])
-    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(main; isidle = () -> !busy[]), VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(main; isidle = () -> !busy[]), VE.Client[], ReentrantLock(), Dict{String,Any}(), false)
     VE.scan!(srv.tracker)
     ask(type, name, more...) = VE.handle_message(srv, JSON.json(Dict{String,Any}("type" => type, "name" => name, more...)))
     here = "scope" => "locals"
@@ -3619,7 +3517,7 @@ end
         # The program's own array changes.
         version = ask("describe", "v", here)["data"]["version"]
         @test ask("set_cell", "v", here, "row" => 1, "col" => 0, "value" => "9", "old" => 1, "version" => version)["ok"]
-        @test main.data[1] == 9 && ask("undo", "v", here)["ok"] && main.data[1] == 1
+        @test main.data[1] == 9
         Core.eval(inner, :(y = 2))
         VE.sync_locals!(srv, :command)
         @test ask("describe", "y", here)["ok"]
@@ -3698,7 +3596,7 @@ end
         # The task that handles a message has the session among what it captured.
         wait(@async (dispatcher; VE.attach_vscode!()))
         @test VE.VSCODE[].session === session
-        srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(main), VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+        srv = VE.ExplorerServer(nothing, 0, "", VE.Tracker(main), VE.Client[], ReentrantLock(), Dict{String,Any}(), false)
         previews() = Dict(v["name"] => v["preview"] for v in VE.snapshot(srv.locals.tracker))
         @test !VE.julia_idle() && !VE.sync_locals!(srv) && srv.locals === nothing     # it runs
         waiting()
@@ -4307,7 +4205,7 @@ end
     ex = VE._start_explorer(m, 0)
     try
         srv = ex.server
-        child = srv.locals = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m), srv.clients, srv.lock, Dict{String,Any}(), false, VE.CellEdit[])
+        child = srv.locals = VE.ExplorerServer(nothing, 0, "", VE.Tracker(m), srv.clients, srv.lock, Dict{String,Any}(), false)
         for s in (srv, child)
             @test VE.handle_message(s, JSON.json(Dict("id" => 1, "type" => "describe", "name" => "t")))["ok"] && !isempty(s.tablecache)
         end
@@ -4451,7 +4349,7 @@ end
         @test until(() -> preview(:repltest_v) == "[7, 6]" && VE.repl_idle())
 
         # While a program shows a menu, values can be read but not edited.
-        srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+        srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false)
         ask(type; more...) = VE.handle_message(srv, JSON.json(Dict("type" => type, "name" => "repltest_v", (String(k) => v for (k, v) in more)...)))
         edit() = ask("set_cell"; row = 1, col = 0, old = "7", value = "9", version = VE.version_of(t, "repltest_v"))
         value() = Base.invokelatest(getglobal, Main, :repltest_v)
@@ -4480,7 +4378,6 @@ end
             @test r["ok"] && !r["data"]["editable"]
             r = edit()
             @test !r["ok"] && !r["busy"] && occursin("read-only", r["error"]) && value() == [7, 6]
-            @test occursin("read-only", ask("undo"; path = [])["error"])
             @test_throws VE.EditError VE._check_writable(srv)
             # Each choice shows up, also one made in place that takes no time.
             for k in 8:10
@@ -4599,7 +4496,7 @@ Base.show(io::IO, x::Stuck) = wait(x.until)
     threads, idle = Int[], Ref(true)
     Core.eval(m, :(a = $(Shown(() -> push!(threads, Threads.threadid()))); b = 1; v = [1, 2]))
     t = VE.Tracker(m; isidle = () -> idle[])
-    srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false)
     ask(type, name, more...) = VE.handle_message(srv, JSON.json(Dict("type" => type, "name" => name, more...)))
     @test !fetch(Threads.@spawn VE.scan!(t)).interrupted
     @test fetch(Threads.@spawn ask("describe", "a"))["ok"] && !isempty(threads) && all(==(1), threads)
@@ -4620,7 +4517,7 @@ Base.show(io::IO, x::Stuck) = wait(x.until)
     calls = Ref(0)
     t.isidle = () -> (calls[] += 1) < 3             # when it arrives, and when its job starts
     r = ask("set_cell", "v", "row" => 1, "col" => 0, "old" => 1, "value" => "5", "version" => VE.version_of(t, "v"))
-    @test !r["ok"] && r["busy"] && m.v == [1, 2] && isempty(srv.undo)
+    @test !r["ok"] && r["busy"] && m.v == [1, 2]
 
     # An edit that waits for a scan to end doesn't read values if a command has started meanwhile.
     empty!(threads)
@@ -4667,7 +4564,7 @@ end
     slow = Sleepy(() -> (calls[] += 1; sleep(1.2)))
     Core.eval(m, :(a = $slow; any = Any[$slow]; other = Any[1]; stuck = $(Stuck(never)); z = 1))
     t = VE.Tracker(m; isidle = () -> true)
-    srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false, VE.CellEdit[])
+    srv = VE.ExplorerServer(nothing, 0, "", t, VE.Client[], ReentrantLock(), Dict{String,Any}(), false)
     preview(name) = t.vars[name].info["preview"]
     try
         # One that never ends doesn't keep the others from the list.
