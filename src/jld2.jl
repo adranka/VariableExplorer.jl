@@ -332,8 +332,9 @@ end
 # ---------------------------------------------------------------------------
 # Requests of the window
 #
-#   POST /save?name=…&scope=…   writes one variable, or without `name` all that are listed, to a
-#                               temporary file, and replies with its `id`
+#   POST /save?scope=…          writes the variables whose names are in the body, a JSON list, or all
+#                               that are listed if it is empty, to a temporary file, and replies
+#                               with its `id`
 #   GET  /saved?id=…            downloads that file, once
 #   POST /load?replace=…        loads the file that is the body of the request. If that would
 #                               replace variables, it is refused with their names unless
@@ -352,22 +353,26 @@ function serve_save(srv::ExplorerServer, stream, query)
     local reply
     try
         scoped = _scoped(srv, query)
-        reply = with_values(() -> save_variables(srv, scoped, get(query, "name", nothing)), scoped; timeout = Inf)
+        body = String(read(stream))
+        names = isempty(body) ? nothing : String[n for n in JSON.parse(body)]
+        reply = with_values(() -> save_variables(srv, scoped, names), scoped; timeout = Inf)
     catch err
         return _respond_error(stream, err)
     end
     return _respond_json(stream, 200, reply)
 end
 
-"Write variables of `scoped` to a temporary file, for `srv` to serve."
-function save_variables(srv::ExplorerServer, scoped::ExplorerServer, name)
+"Write the variables of `scoped` called `names`, or all if it is `nothing`, to a temporary file, for `srv` to serve."
+function save_variables(srv::ExplorerServer, scoped::ExplorerServer, names)
     t = scoped.tracker
-    vars = if name === nothing
+    vars = if names === nothing
         current_variables(t.mod, t.shown)
     else
-        found = lookup(t, name)
-        found === nothing && throw(VariableGone(name))
-        [Symbol(name) => something(found)]
+        map(names) do name
+            found = lookup(t, name)
+            found === nothing && throw(VariableGone(name))
+            Symbol(name) => something(found)
+        end
     end
     file = joinpath(mktempdir(; prefix = "VariableExplorer_"), "variables.jld2")
     result = try
@@ -386,7 +391,7 @@ function save_variables(srv::ExplorerServer, scoped::ExplorerServer, name)
     # A file that was never downloaded isn't wanted any more.
     old = @lock srv.lock (was = srv.saved; srv.saved = (id, file); was)
     old === nothing || _discard(old[2])
-    title = name === nothing ? "variables" : name
+    title = names !== nothing && length(names) == 1 ? only(names) : "variables"
     return Dict{String,Any}("id" => id, "filename" => export_filename(title, nothing; ext = ".jld2"), "dir" => pwd(),
         "saved" => result.saved, "skipped" => result.skipped, "warnings" => result.warnings)
 end

@@ -100,6 +100,10 @@ When you right click on the variable in the list, you can decide to:
 - Export to a file (CSV for arrays and tables, an image for plots, text for the rest),
 - Or save the variable to a JLD2 file
 
+To select several variables, Ctrl+click each one (Cmd+click on macOS), or Shift+click to select all from the last one you
+clicked. This doesn't open them. Then right click one of them to copy their names or save them to one JLD2 file. Variables that
+the filter hides are left out. The same can be done [with the keyboard](@ref Keyboard).
+
 When right clicking the variable tabs, you'll be able to:
 - keep it open, if it's temporary,
 - close it,
@@ -201,7 +205,7 @@ The variable explorer allows one to save and load Julia variables. This is done 
 [JLD2](https://github.com/JuliaIO/JLD2.jl) and comes with all the caveats associated with it.
 
 - **Save…** above the list saves all the variables. To save just one, right click it and choose
-  **Save as JLD2…**
+  **Save as JLD2…** To save some of them, select them first with Ctrl+click or Shift+click, and then right click one of them.
 - **Load…** loads a file into the module being shown. It will ask before replacing any variables.
 
 A few things to be aware of:

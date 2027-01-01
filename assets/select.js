@@ -4,6 +4,8 @@
 // Shift+arrow keys. (AG Grid has this only in its paid edition.) Dragging over row numbers
 // selects whole rows, and a click on the corner above them selects everything. Rows are known by their position in the grid, columns by their id.
 
+// `RowSelection`, at the end, selects whole rows that needn't be next to each other, as in the list of variables.
+
 const MOVE_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', 'Tab'];
 
 // The rows of cells in `text`, as copied from a spreadsheet: with tabs between the cells, and quotes around those
@@ -196,5 +198,93 @@ class CellSelection {
       }
       handled();
     } else if (e.key === 'Escape' || MOVE_KEYS.includes(e.key)) this.clear();
+  }
+}
+
+// Rows are known by their id, so they stay selected when the grid is sorted or its data is updated. The grid's own
+// selection by clicks is off, as in its free edition it can't be extended with the arrow keys.
+class RowSelection {
+  constructor(host, api) {
+    this.api = api;
+    this.anchor = null;   // the id of the row that Shift extends the selection from
+    host.addEventListener('keydown', (e) => this.keydown(e), true);
+  }
+
+  // The selected rows that are shown, in the order of the grid. Those that a filter hides don't count.
+  rows() {
+    const rows = [];
+    this.api.forEachNodeAfterFilterAndSort((node) => { if (node.isSelected()) rows.push(node); });
+    return rows;
+  }
+
+  clear() {
+    this.anchor = null;
+    this.api.deselectAll();
+  }
+
+  // Select `nodes` and nothing else.
+  set(nodes) {
+    const want = new Set(nodes);
+    const extra = this.api.getSelectedNodes().filter((node) => !want.has(node));
+    if (extra.length) this.api.setNodesSelected({ nodes: extra, newValue: false });
+    if (nodes.length) this.api.setNodesSelected({ nodes, newValue: true });
+  }
+
+  only(node) {
+    this.anchor = node.id;
+    this.set([node]);
+  }
+
+  toggle(node) {
+    this.anchor = node.id;
+    // Those hidden by a filter would come back with it.
+    const rows = this.rows();
+    this.set(node.isSelected() ? rows.filter((other) => other !== node) : [...rows, node]);
+  }
+
+  // Select from the anchor to `node`, and with `add` also keep the others.
+  extend(node, add = false) {
+    let from = this.anchor === null ? null : this.api.getRowNode(this.anchor);
+    if (!from?.displayed) from = node;   // gone, or hidden by a filter
+    this.anchor = from.id;
+    const [a, b] = [from.rowIndex, node.rowIndex].sort((x, y) => x - y);
+    const range = [];
+    for (let i = a; i <= b; i++) range.push(this.api.getDisplayedRowAtIndex(i));
+    this.set(add ? [...new Set([...this.rows(), ...range])] : range);
+  }
+
+  // A click or the space key on `node`, with the keys held down in `ev`. Returns whether it was a plain one.
+  pick(node, ev) {
+    const ctrl = ev.ctrlKey || ev.metaKey;
+    if (ev.shiftKey) this.extend(node, ctrl);
+    else if (ctrl) this.toggle(node);
+    else this.only(node);
+    return !ev.shiftKey && !ctrl;
+  }
+
+  keydown(e) {
+    if (e.altKey || !e.target.closest('.ag-cell')) return;
+    const at = this.api.getFocusedCell(), node = at && this.api.getDisplayedRowAtIndex(at.rowIndex);
+    if (!node) return;
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (ctrl && !e.shiftKey && e.key.toLowerCase() === 'a') {
+      this.set(Array.from({ length: this.api.getDisplayedRowCount() }, (_, i) => this.api.getDisplayedRowAtIndex(i)));
+    } else if (e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      // The arrow keys alone move only the focus, so the anchor may be far from it.
+      if (!node.isSelected()) this.anchor = node.id;
+      const last = this.api.getDisplayedRowCount() - 1, down = e.key === 'ArrowDown';
+      // Ctrl goes all the way to the edge.
+      const to = ctrl ? (down ? last : 0) : Math.max(0, Math.min(at.rowIndex + (down ? 1 : -1), last));
+      this.extend(this.api.getDisplayedRowAtIndex(to));
+      this.api.ensureIndexVisible(to);
+      this.api.setFocusedCell(to, at.column);
+    } else if (e.key === ' ' && (ctrl || e.shiftKey)) {
+      this.pick(node, e);
+    } else {
+      if (e.key === 'Escape') this.clear();
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
   }
 }

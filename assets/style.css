@@ -648,6 +648,8 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
   :root { --accent: Highlight; --border: ButtonBorder; --control-border: ButtonBorder; --chart: CanvasText; --muted: CanvasText; }
   #splitter, #divider, .bars .bar, .ag-cell.selected, .tab.active, .info button[aria-pressed="true"], #scopes button[aria-pressed="true"] { forced-color-adjust: none; }
   .ag-cell.selected, .info button[aria-pressed="true"], #scopes button[aria-pressed="true"] { background: Highlight; color: HighlightText; }
+  #vargrid .ag-row-selected { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  #vargrid .ag-row-selected::before { background: none; }
   .tab.active { background: Canvas; color: CanvasText; box-shadow: inset 0 -4px 0 Highlight; }
   .toast { border: 1px solid CanvasText; }
 }

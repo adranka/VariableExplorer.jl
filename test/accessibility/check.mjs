@@ -377,6 +377,74 @@ const keyboard = {
     await download;
     await until(async () => assert.match(await page.locator('.toast.bad').textContent(), /this won't work once loaded:\nwith_timer: it has a timer or event inside/));
   },
+  'several variables are selected and saved': async (page) => {
+    const selected = (want) => until(async () => assert.deepEqual(await page.evaluate(() => varSelection.rows().map((n) => n.data.name)), want));
+    const count = (want) => until(async () => assert.match(await page.locator('#count').textContent(), want));
+    const label = (n) => page.evaluate((i) => varApi.getDisplayedRowAtIndex(i).data.name, n);
+    const names = await Promise.all([0, 1, 2, 3, 4].map(label));
+    const last = await page.evaluate(() => varApi.getDisplayedRowCount() - 1);
+    // A plain click opens the variable, the others only select.
+    await row(page, names[0]).click();
+    await page.getByRole('tab', { name: names[0] }).waitFor();
+    await row(page, names[2]).click({ modifiers: ['ControlOrMeta'] });
+    await selected([names[0], names[2]]);
+    await count(/, 2 selected$/);
+    await row(page, names[4]).click({ modifiers: ['Shift'] });
+    await selected(names.slice(2));
+    await row(page, names[3]).dblclick({ modifiers: ['ControlOrMeta'] });   // takes it out, and adds it again
+    await selected(names.slice(2));
+    await row(page, names[0]).click({ modifiers: ['ControlOrMeta', 'Shift'] });
+    await selected(names);
+    assert.equal(await page.getByRole('tab').count(), 1);
+    // An update keeps them, and a plain click leaves one.
+    await command(page, [names[1]]);
+    await selected(names);
+    await axe(page, 'selected variables');
+    await row(page, names[1]).click();
+    await selected([names[1]]);
+    await count(/variables$/);
+    // The same with the keyboard.
+    await page.keyboard.press('Shift+ArrowDown');
+    await page.keyboard.press('Shift+ArrowDown');
+    await selected(names.slice(1, 4));
+    await focused(page, { row: '3' });
+    await page.keyboard.press('Shift+ArrowUp');
+    await selected(names.slice(1, 3));
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowUp');
+    await selected(names.slice(1, 3));
+    await page.keyboard.press('Control+ ');
+    await selected(names.slice(0, 3));
+    await page.keyboard.press('Control+Shift+ArrowDown');
+    await until(async () => assert.equal(await page.evaluate(() => varSelection.rows().length), last + 1));
+    await focused(page, { row: String(last) });
+    await page.keyboard.press('Escape');
+    await selected([]);
+    // Only what the filter shows is saved.
+    await page.keyboard.press('Control+a');
+    await page.locator('#filter').fill('a_matrix');
+    await selected(['a_matrix']);
+    // Shift starts anew if the row that it would extend from is hidden.
+    await row(page, 'a_matrix').click({ modifiers: ['ControlOrMeta'] });
+    await page.locator('#filter').fill('a_struct');
+    await row(page, 'a_matrix').waitFor({ state: 'hidden' });
+    await row(page, 'a_struct').click({ modifiers: ['Shift'] });
+    await selected(['a_struct']);
+    await page.locator('#filter').fill('');
+    await row(page, 'a_const').click();
+    await row(page, 'a_dict').click({ modifiers: ['ControlOrMeta'] });
+    await row(page, 'a_const').focus();
+    await page.keyboard.press('Shift+F10');
+    const request = page.waitForRequest((r) => r.url().includes('/save?'));
+    const download = page.waitForEvent('download', { timeout: 60000 });
+    await page.getByRole('menuitem', { name: 'Save 2 variables as JLD2…' }).press('Enter');
+    assert.deepEqual((await request).postDataJSON(), ['a_const', 'a_dict']);
+    assert.equal((await download).suggestedFilename(), 'variables.jld2');
+    // A right click on another variable is for that one.
+    await row(page, 'a_matrix').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Save as JLD2…' }).waitFor();
+    await selected(['a_matrix']);
+  },
   'a value of a dictionary is edited in a tree': async (page) => {
     await open(page, 'small_dict');
     const shows = (text) => until(async () => assert.ok((await body(page).locator('[role="treeitem"] .val').first().textContent()).endsWith(text)));
