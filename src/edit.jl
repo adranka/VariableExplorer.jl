@@ -610,6 +610,58 @@ function set_variable!(mod::Module, name::AbstractString, @nospecialize(x), text
     return v
 end
 
+"""
+    duplicate_kinds(x) -> Vector{String}
+
+The ways to duplicate a variable that holds `x`: `"alias"`, another name for the same object, `"copy"` if its type has a
+method for `copy`, and `"deepcopy"`. Only `"alias"` if nothing inside `x` can change, as the others would make no difference.
+"""
+function duplicate_kinds(@nospecialize(x))
+    isbits(x) || x isa Union{String,SubString{String},Symbol,Type,Module} ? ["alias"] :
+        applicable(copy, x) ? ["alias", "copy", "deepcopy"] : ["alias", "deepcopy"]
+end
+
+"""
+    duplicate_variable!(mod, name, x, new, kind; ready) -> new name
+
+Set a new variable, called what the user typed, to `x`, the value of `name`, or to a copy of it (see [`duplicate_kinds`](@ref)).
+`ready` is called right before that, as copying can take long.
+"""
+function duplicate_variable!(mod::Module, name::AbstractString, @nospecialize(x), new::AbstractString, kind::AbstractString; ready = Returns(nothing))
+    sym = _newname(mod, new)
+    kind in duplicate_kinds(x) || throw(EditError("`$name` can't be duplicated as `$kind`"))
+    v = kind == "alias" ? x : _duplicate(name, x, kind == "copy" ? copy : deepcopy)
+    ready()
+    result = assign_variables!(mod, [sym => v])
+    isempty(result.skipped) || throw(EditError("can't set `$sym`: $(only(result.skipped)["reason"])"))
+    return String(sym)
+end
+
+function _duplicate(name, @nospecialize(x), copier)
+    if copier === deepcopy
+        # Both would use the same file or timer of the system, and closing one of them breaks the other or crashes Julia.
+        inside = _process_inside(x)
+        inside === nothing || throw(EditError("`$name` has $(inside === Task ? "a task" : _processname(inside)) inside, which can't be copied"))
+    end
+    try
+        return copier(x)
+    catch err
+        err isa InterruptException && rethrow()
+        throw(EditError("can't copy `$name`: $(_reason(err))"))
+    end
+end
+
+"The name that the user typed for a new variable of `mod`, as a symbol."
+function _newname(mod::Module, text::AbstractString)
+    name = strip(text)
+    isempty(name) && throw(EditError("the new variable needs a name"))
+    # Parsed, as keywords aren't names, and as Julia writes some letters in another way.
+    sym = Base.isidentifier(name) ? Meta.parse(name; raise = false) : nothing
+    sym isa Symbol && !all(==('_'), name) || throw(EditError("`$name` can't be the name of a variable"))
+    isdefinedglobal(mod, sym) && throw(EditError("the name `$sym` is already used"))
+    return sym
+end
+
 # `T` is the type of the field, of the elements of an array or the values of a dictionary, or that a variable is declared to have, and `v` its value. One that can hold several types keeps the
 # type of its value if the text fits that, as in `_edittype`.
 function _parse_field(T::Type, @nospecialize(v), text::AbstractString)

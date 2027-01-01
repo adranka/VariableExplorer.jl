@@ -559,7 +559,7 @@ function _showsitself(srv::ExplorerServer, name)
 end
 
 "The types of messages that change a value."
-const EDITS = ("set_cell", "set_cells", "set_field", "set_value", "rename_column")
+const EDITS = ("set_cell", "set_cells", "set_field", "set_value", "rename_column", "duplicate")
 "Those that read no value, so they are answered at any time."
 const VALUELESS = ("list", "log", "refresh")
 
@@ -1085,6 +1085,23 @@ function on_rename_column(srv::ExplorerServer, msg)
     return _after_edit(srv, name, new, nothing)
 end
 
+"How a variable can be duplicated (see `duplicate_kinds`)."
+on_duplicate_kinds(srv::ExplorerServer, msg) = duplicate_kinds(last(_target(srv, msg)))
+
+"""
+Duplicate a variable. `msg` has its name, the typed name of the new one (`value`), and how to (`kind`, see `duplicate_kinds`).
+"""
+function on_duplicate(srv::ExplorerServer, msg)
+    name = string(msg["name"])
+    _check_writable(srv)
+    srv.session === nothing || throw(EditError("a variable of a stopped program can't be duplicated"))
+    found = lookup(srv.tracker, name)
+    found === nothing && throw(VariableGone(name))
+    new = duplicate_variable!(srv.tracker.mod, name, something(found), string(msg["value"]), string(msg["kind"]); ready = () -> _check_idle(srv))
+    _rescan(srv)
+    return new
+end
+
 "The function that answers each type of message."
 const HANDLERS = Dict{String,Function}(
     "list" => on_list,
@@ -1104,6 +1121,8 @@ const HANDLERS = Dict{String,Function}(
     "restyle" => on_restyle,
     "set_value" => on_set_value,
     "rename_column" => on_rename_column,
+    "duplicate_kinds" => on_duplicate_kinds,
+    "duplicate" => on_duplicate,
 )
 
 "The data to reply to a message of this `type`."

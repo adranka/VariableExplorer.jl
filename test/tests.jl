@@ -3278,6 +3278,47 @@ VE.Tables.columns(t::Renamable) = VE.ColumnTable(t.names, AbstractVector[t.cols.
 VE.canrename(::Renamable) = true
 VE.renamecolumn!(t::Renamable, old::Symbol, new::Symbol) = new === :bad ? error("not this name") : replace!(t.names, old => new)
 
+@testset "duplicating variables" begin
+    m = Module(:Duplicates)
+    Core.eval(m, :(v = [[1], [2]]; n = 1; s = "text"; p = $(Point(1, 2, ["a"])); f() = 1; const c = [1]; timer = (Timer(1e6),); tasks = [@async 1]; mods = [Base]))
+    srv, ask, _ = asker(m)
+    kinds(name) = ask("duplicate_kinds", name)
+    duplicate(name, new, kind) = ask("duplicate", name, "value" => new, "kind" => kind)
+    @test kinds("v") == ["alias", "copy", "deepcopy"] && kinds("p") == ["alias", "deepcopy"] && kinds("n") == kinds("s") == ["alias"]
+    @test duplicate("v", " same ", "alias") == "same"
+    @test m.same === m.v
+    duplicate("v", "shallow", "copy")
+    @test m.shallow !== m.v && m.shallow == m.v && m.shallow[1] === m.v[1]
+    duplicate("v", "deep", "deepcopy")
+    @test m.deep == m.v && m.deep[1] !== m.v[1]
+    duplicate("p", "q", "deepcopy")
+    @test m.q.tags == ["a"] && m.q.tags !== m.p.tags
+    @test duplicate("n", "ɛ", "alias") == "ε"       # as Julia writes it
+    @test getglobal(m, :ε) === 1
+    duplicate("c", "notconst", "copy")
+    @test !isconst(m, :notconst) && m.notconst == [1]
+    @test issubset(["same", "shallow", "deep", "q", "notconst"], [d["name"] for d in ask("list", "v")])   # listed at once
+    for name in ("n", "f", "c", "sum")
+        @test_throws "already used" duplicate("v", name, "copy")
+    end
+    for name in ("end", "a b", "1a", "a.b", "true", "__", "a = 1", "a # b", "a\0")
+        @test_throws "can't be the name" duplicate("v", name, "copy")
+    end
+    @test_throws "needs a name" duplicate("v", " ", "copy")
+    @test_throws "can't be duplicated as `copy`" duplicate("p", "x", "copy")
+    @test_throws "a timer or event inside" duplicate("timer", "x", "deepcopy")
+    @test_throws "a task inside" duplicate("tasks", "x", "deepcopy")
+    @test_throws "can't copy `mods`: deepcopy of Modules" duplicate("mods", "x", "deepcopy")
+    @test_throws VE.VariableGone duplicate("gone", "x", "alias")
+    srv.tracker.isidle = () -> false
+    @test_throws VE.Busy duplicate("v", "x", "copy")
+    srv.tracker.isidle = () -> true
+    srv.readonly = true
+    @test_throws "read-only" duplicate("v", "x", "copy")
+    @test !isdefined(m, :x) && m.n === 1 && m.c == [1]
+    close(m.timer[1])
+end
+
 @testset "renaming columns" begin
     m = Module(:Renames)
     Core.eval(m, :(nt = (a = [1, 2], b = [3, 4]); rows = [(a = 1,)]; M = [1 2; 3 4]))
