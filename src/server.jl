@@ -7,8 +7,8 @@
 # Messages from the window are JSON objects with an `id`, a `type`, a variable `name`
 # and a `path` to a value inside it; each gets a reply with the same `id`. The server
 # also pushes `update` messages when variables change. Replies carry the variable's
-# `version`; `set_cell`, `set_cells`, `set_field` and `set_value` messages, which edit a value, carry the
-# version they were made against and are refused if the variable has changed since. The first three also
+# `version`; `set_cell`, `set_cells`, `set_field`, `set_value` and `rename_column` messages, which edit a value, carry
+# the version they were made against and are refused if the variable has changed since. The first three also
 # carry what the window showed, which must still be there. While the REPL runs a
 # command, requests that read a value are refused with `busy`; the `update` that follows
 # the command tells the window to ask again. A reply says how many `seconds` it took to make, as the
@@ -511,6 +511,13 @@ function _edited_cell(srv::ExplorerServer, name, path)
     return editable_cell(a, idx) ? CellPlace(a, idx) : nothing
 end
 
+"""
+Whether the columns of the table `x`, found at `path`, can be renamed. Not if `x` is made anew each time it is shown, as the
+new name would be lost.
+"""
+_editable_names(srv::ExplorerServer, name, path, @nospecialize(x)) = _viewkind(x) === :table && _canrename(x) && _editable(srv, name, path, x) &&
+    _resolve(srv, something(lookup(srv.tracker, name)), path) === x
+
 "Say in `d`, which has a page of the entries of `x`, which of them can be edited."
 function _mark_editable!(d, srv::ExplorerServer, name, path, @nospecialize(x))
     haskey(d, "children") || return d
@@ -552,7 +559,7 @@ function _showsitself(srv::ExplorerServer, name)
 end
 
 "The types of messages that change a value."
-const EDITS = ("set_cell", "set_cells", "set_field", "set_value")
+const EDITS = ("set_cell", "set_cells", "set_field", "set_value", "rename_column")
 "Those that read no value, so they are answered at any time."
 const VALUELESS = ("list", "log", "refresh")
 
@@ -841,6 +848,7 @@ function on_describe(srv::ExplorerServer, msg)
     # Not if it is shown in another way than it should be.
     place = _edited_place(srv, name, path)
     d["editable"] = d["kind"] == string(_viewkind(x)) && (_editable(srv, name, path, x) || place !== nothing)
+    d["kind"] == "table" && (d["canrename"] = _editable_names(srv, name, path, x))
     _mark_editable!(d, srv, name, path, x)
     if d["editable"] && d["kind"] == "text"
         d["edittext"] = edit_text(x)
@@ -1062,6 +1070,21 @@ function on_set_value(srv::ExplorerServer, msg)
     return _after_edit(srv, name, cellvalue(v), get(msg, "from", nothing))
 end
 
+"""
+Rename a column of a table. `msg` has the name, path and version, the column's name (`old`) and the typed one (`value`).
+"""
+function on_rename_column(srv::ExplorerServer, msg)
+    name, path, x = _target(srv, msg)
+    _check_edit(srv, name, msg)
+    _editable_names(srv, name, path, x) || throw(EditError("the columns of `$name` can't be renamed here"))
+    old = String(msg["old"])
+    new = rename_column!(x, old, string(msg["value"]); ready = () -> _check_idle(srv))
+    # Before the tabs load the table again, so that they know the column by its new name then.
+    new == old || broadcast_message(srv, Dict{String,Any}("type" => "renamed", "name" => name, "scope" => get(msg, "scope", ""),
+        "path" => path, "old" => old, "new" => new))
+    return _after_edit(srv, name, new, nothing)
+end
+
 "The function that answers each type of message."
 const HANDLERS = Dict{String,Function}(
     "list" => on_list,
@@ -1080,6 +1103,7 @@ const HANDLERS = Dict{String,Function}(
     "set_field" => on_set_field,
     "restyle" => on_restyle,
     "set_value" => on_set_value,
+    "rename_column" => on_rename_column,
 )
 
 "The data to reply to a message of this `type`."

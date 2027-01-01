@@ -510,6 +510,68 @@ const keyboard = {
     await message(page, /Cleared the cell/);
     await shows(page, [[2, 'col:gap', 'missing'], [0, 'col:gap', '10']]);
   },
+  'a column is renamed and keeps how it is shown': async (page) => {
+    await open(page, 'renamed');
+    const header = (col) => body(page).locator(`.ag-header-cell[col-id="${col}"]`).first();
+    const rename = async (col, name) => {
+      await page.evaluate((id) => activeTab().gridApi.setFocusedHeader(id), col);
+      await page.keyboard.press('Shift+F10');
+      await page.locator('.menu').getByRole('menuitem', { name: 'Rename column…' }).press('Enter');
+      await focused(page, { tag: 'INPUT' });
+      await page.keyboard.type(name);   // in place of the old name, which is selected
+    };
+    // Sorted by one column, filtered by another, with a number format, an order, a width and a summary.
+    await page.evaluate(() => {
+      const tab = activeTab();
+      tab.formats.set('col:x', 'commas');
+      tab.gridApi.applyColumnState({ state: [{ colId: 'col:k', sort: 'asc' }] });
+      tab.gridApi.setFilterModel({ 'col:x': { filterType: 'number', type: 'greaterThan', filter: 1 } });
+      tab.gridApi.setColumnWidths([{ key: 'col:x', newWidth: 200 }]);
+      tab.gridApi.moveColumns(['col:x'], 1);
+      tab.openSummary(2);
+      openPivot(tab.ref, [], tab.title);
+    });
+    const pivotShows = (name, sum) => until(async () => {
+      assert.ok((await body(page).locator('.pivotpane').textContent()).includes(name));
+      assert.ok((await body(page).locator('.ag-cell').allTextContents()).includes(sum));
+    });
+    await until(() => page.evaluate(() => { if (!activeTab().pivot.fields.length) throw new Error('no fields yet'); }));
+    await page.evaluate(() => activeTab().pivot.place({ col: 'x' }, 'values'));
+    await pivotShows('Sum of x', '4.5');
+    await page.evaluate(() => activateTab(tabKey(activeTab().ref, [])));
+    await shows(page, [[0, 'col:k', '1'], [1, 'col:k', '2']]);
+    const state = () => page.evaluate(() => {
+      const { gridApi, view, formats, summary } = activeTab();
+      return { view, formats: [...formats], summary: summary.name, order: gridApi.getAllGridColumns().map((c) => c.getColId()), width: gridApi.getColumn('col:new x')?.getActualWidth() };
+    });
+    await rename('col:x', 'new x');
+    await axe(page, 'rename dialog');
+    await page.keyboard.press('Enter');
+    await message(page, /Renamed x to new x/);
+    await until(async () => assert.deepEqual(await state(), {
+      view: { sort: [{ col: 0, desc: false }], filter: [{ col: 2, model: { filterType: 'number', type: 'greaterThan', filter: 1 } }] },
+      formats: [['col:new x', 'commas']], summary: 'new x', order: ['_r', 'col:new x', 'col:k', 'col:word', 'col:y'], width: 200,
+    }));
+    await shows(page, [[0, 'col:k', '1'], [1, 'col:k', '2']]);
+    await until(async () => assert.match((await focus(page)).label, /new x/));
+    // The sorted one too.
+    await rename('col:k', 'key');
+    await page.keyboard.press('Enter');
+    await shows(page, [[0, 'col:key', '1'], [1, 'col:key', '2']]);
+    assert.deepEqual((await state()).view.sort, [{ col: 0, desc: false }]);
+    await rename('col:key', 'word');
+    await page.keyboard.press('Enter');
+    await message(page, /There already is a column `word`/);
+    await header('col:key').waitFor();
+    // The pivot table sums the same column.
+    await page.evaluate(() => openPivot(activeTab().ref, [], activeTab().title));
+    await pivotShows('Sum of new x', '4.5');
+    // A table that can't be renamed doesn't offer it.
+    await open(page, 'a_table');
+    await body(page).locator('.ag-header-cell[col-id="col:n"]').first().click({ button: 'right' });
+    await page.locator('.menu').waitFor();
+    assert.equal(await page.locator('.menu').getByRole('menuitem', { name: 'Rename column…' }).count(), 0);
+  },
   'an enum to fill cells with is picked from a list': async (page) => {
     await open(page, 'filled');
     await cellAt(page, 0, 'c0').click();
@@ -908,7 +970,7 @@ const keyboard = {
   },
   'filters and messages are announced': async (page) => {
     await page.locator('#filter').fill('a_s');
-    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 32'));
+    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 33'));
     await page.locator('#filter').fill('');
     await open(page, 'a_table');
     await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));
