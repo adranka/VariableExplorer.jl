@@ -1009,7 +1009,7 @@ function on_set_cell(srv::ExplorerServer, msg)
     _check_idle(srv)
     v = set_cell!(x, row, col, string(msg["value"]))
     tab = JSON.json(get(msg, "tab", path))
-    _record_edit(srv, CellEdit(name, tab, root, path, row, col, old, v))
+    _record_edit(srv, cell_edit(x, name, tab, root, path, row, col, old, v))
     reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, row, col)), v), get(msg, "from", nothing))
     reply["undo"] = _undo_count(srv, name, tab)
     return reply

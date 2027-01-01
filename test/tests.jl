@@ -820,7 +820,7 @@ end
     @test VE.set_cell!(view(x, 2:3, 1:4), 2, 3, "-4") === -4.0 && Array(x)[3, 4] == -4
     @test VE.check_shown(x, 2, 2, -1) === nothing
     @test_throws VE.EditError VE.check_shown(x, 2, 2, 9)
-    e = VE.CellEdit("x", "[]", UInt(0), [], 2, 2, Some(10.0), -1.0)
+    e = VE.cell_edit(x, "x", "[]", UInt(0), [], 2, 2, Some(10.0), -1.0)
     @test VE.undo_cell!(x, e) == 10 && Array(x)[2, 3] == 10
     z = JLArray([1.0 + 2im 3.0])
     @test VE.set_cell!(z', 1, 0, "5+1im") == 5 + 1im && Array(z)[1, 1] == 5 - 1im
@@ -3164,7 +3164,8 @@ end
 
 @testset "undoing cell edits" begin
     m = Module(:UndoTest)
-    Core.eval(m, :(v = [0.1, 2.0]; A = zeros(Int, 2, 2, 2); t = (a = [1, 2], b = ["x", "y"]); u = Vector{Any}(undef, 1); d = Dict("k" => (w = v,))))
+    Core.eval(m, :(v = [0.1, 2.0]; A = zeros(Int, 2, 2, 2); t = (a = [1, 2], b = ["x", "y"]); u = Vector{Any}(undef, 1); d = Dict("k" => (w = v,));
+        w = [5, 0, 0]; rows = (a = [5, 0, 0], b = [1, 2, 3])))
     t = VE.Tracker(m)
     srv = VE.start_server(t)
     t.onchange = (a, c, r, cmd) -> VE.on_tracker_change(srv, a, c, r, cmd)
@@ -3211,6 +3212,28 @@ end
         set("v", 1, 0, 8, "5")
         Core.eval(m, :(v = [5.0, 5.0]))
         @test occursin("was replaced", undo("v")["error"])
+
+        # Also if another cell with the same value took its place, as the array was resized.
+        set("w", 1, 0, 5, "0")
+        popfirst!(m.w)
+        @test occursin("added or removed", undo("w")["error"]) && m.w == [0, 0]
+        set("w", 2, 0, 0, "3")
+        pop!(m.w)                                         # the cell is gone
+        @test occursin("added or removed", undo("w")["error"]) && m.w == [0]
+        set("rows", 1, 0, 5, "0")
+        foreach(popfirst!, m.rows)
+        @test occursin("added or removed", undo("rows")["error"]) && m.rows.a == [0, 0]
+        set("w", 1, 0, 0, "4")                            # edits after a resize can be undone
+        @test undo("w")["ok"] && m.w == [0]
+        # A new column before it, or none left
+        e = VE.cell_edit((a = [0],), "x", "[]", UInt(0), [], 1, 0, Some(5), 0)
+        for x in ((z = [0], a = [0]), (;))
+            @test_throws VE.EditError VE.undo_cell!(x, e)
+            @test all(==([0]), x)
+        end
+        x = (a = [0], z = [0])
+        @test VE.undo_cell!(x, e) == 5 && x == (a = [5], z = [0])
+
         set("u", 1, 0, "#undef", "1")
         @test occursin("#undef", undo("u")["error"])
 
@@ -3221,7 +3244,7 @@ end
         VE.on_tracker_change(srv, [], [], ["t"], false)   # the variable is gone
         @test isempty(srv.undo)
         for i in 1:VE.MAX_UNDO+5
-            VE._record_edit(srv, VE.CellEdit("x", "[]", UInt(0), [], i, 0, Some(1), 2))
+            VE._record_edit(srv, VE.cell_edit(m.v, "x", "[]", UInt(0), [], i, 0, Some(1), 2))
         end
         @test length(srv.undo) == VE.MAX_UNDO && srv.undo[1].row == 6
     finally

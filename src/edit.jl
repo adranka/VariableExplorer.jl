@@ -389,6 +389,23 @@ struct CellEdit
     col::Int
     old::Any         # `Some(value)`, or `nothing` if the cell was `#undef`
     new::Any
+    shape::Any       # what `_cellshape` gave after the edit, to notice that cells may have moved
+end
+
+"The edit of a cell of `x`, which has the new value already."
+cell_edit(@nospecialize(x), name, tab, root, path, row, col, @nospecialize(old), @nospecialize(new)) =
+    CellEdit(name, tab, root, path, row, col, old, new, _cellshape(x, col))
+
+"""
+The size of the array `x`, or the name and length of column `col` of the table `x`, or `nothing` if it has no such
+column. If this changed, a row and column may be those of another cell, also if that holds the same value.
+"""
+function _cellshape(@nospecialize(x), col::Integer)
+    _viewkind(x) === :table || return size(x)
+    cols = Tables.columns(x)
+    names = collect(Tables.columnnames(cols))
+    0 <= col < length(names) || return nothing
+    return (names[col+1], length(Tables.getcolumn(cols, names[col+1])))
 end
 
 "An edit of a field of a mutable struct that can be undone. `path` leads to the field."
@@ -429,10 +446,12 @@ end
 
 """
 Put back the value that the cell of `x` had before the edit `e`, and return it. Refused if
-the cell no longer holds what the edit stored.
+the cell no longer holds what the edit stored, or if the array or table was resized.
 """
 function undo_cell!(@nospecialize(x), e::CellEdit)
     e.old === nothing && throw(EditError("can't undo: the cell was #undef before the edit"))
+    _viewkind(x) in (:grid, :table) && isequal(_cellshape(x, e.col), e.shape) ||
+        throw(EditError("can't undo: rows or columns were added or removed after the edit"))
     a, idx = _cell_location(x, e.row, e.col)
     cell = readcell(a, idx...)
     cell !== nothing && isequal(something(cell), e.new) ||
@@ -640,5 +659,5 @@ set_place!(p::EntryPlace, text::AbstractString, @nospecialize(old)) = _store_ent
 
 "The edit to undo, for the place that `path` leads to."
 place_edit(p::FieldPlace, name, tab, root, path, @nospecialize(old), @nospecialize(new)) = FieldEdit(name, tab, root, path, WeakRef(p.x), old, new)
-place_edit(p::CellPlace, name, tab, root, path, @nospecialize(old), @nospecialize(new)) = CellEdit(name, tab, root, p.path, p.row, p.col, Some(old), new)
+place_edit(p::CellPlace, name, tab, root, path, @nospecialize(old), @nospecialize(new)) = cell_edit(p.x, name, tab, root, p.path, p.row, p.col, Some(old), new)
 place_edit(p::EntryPlace, name, tab, root, path, @nospecialize(old), @nospecialize(new)) = EntryEdit(name, tab, root, path, _dictmark(p.d), old, new)

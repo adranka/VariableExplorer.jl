@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Undoing an edit of a cell could change another cell, if rows or columns were added or removed in the REPL after the edit and the other cell had the same value. It is now refused if the size of the array or table changed, also if the cell didn't move.
+
 ## [1.2.0] - 2026-12-31
 
 ### Added
