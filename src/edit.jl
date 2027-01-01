@@ -520,6 +520,50 @@ function _cellname(@nospecialize(x), row, col)
     return ndims(x) == 1 ? "row $i" : "row $i, column $(_at(axes(x, 2), col + 1))"
 end
 
+# ---------------------------------------------------------------------------
+# Renaming the columns of a table
+
+"""
+    canrename(x) -> Bool
+
+Whether the columns of the table `x` can be renamed in place, with [`renamecolumn!`](@ref). `true` for a `DataFrame`. Many
+tables can't, as the names are part of their type: a `NamedTuple` of vectors, or a `Table` of TypedTables.jl. Add a method
+for your own table type if its names can change.
+"""
+canrename(@nospecialize(x)) = false
+
+"""
+    renamecolumn!(x, old::Symbol, new::Symbol)
+
+Rename the column `old` of the table `x` to `new`, in place. It stays where it is among the columns. Called only if
+[`canrename`](@ref) is `true`, `x` has a column `old`, and none is called `new`.
+"""
+function renamecolumn! end
+
+"""
+    rename_column!(x, old, new; ready) -> new name
+
+Rename the column `old` of the table `x` to what the user typed, without the spaces around it. `ready` is called once the
+name is checked, right before the change.
+"""
+function rename_column!(@nospecialize(x), old::AbstractString, new::AbstractString; ready = Returns(nothing))
+    _canrename(x) || throw(EditError("the columns of this type of table can't be renamed"))
+    names = Symbol.(Tables.columnnames(Tables.columns(x)))
+    Symbol(old) in names || throw(EditError("there is no column `$old` any more"))
+    name = String(strip(new))
+    isempty(name) && throw(EditError("a column needs a name"))
+    '\0' in name && throw(EditError("a name can't have a null character"))
+    name == old && return name
+    Symbol(name) in names && throw(EditError("there already is a column `$name`"))
+    ready()
+    try
+        renamecolumn!(x, Symbol(old), Symbol(name))
+    catch err
+        throw(EditError("can't rename `$old`: " * sprint(showerror, err)))
+    end
+    return name
+end
+
 """
     set_variable!(mod, name, x, text) -> new value
 

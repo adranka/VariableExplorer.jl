@@ -34,6 +34,7 @@ _plainvalue(@nospecialize(v)) = _orusual(plainvalue, Any, v)
 _axislabels(x::AbstractArray) = _orusual(axislabels, AbstractArray, x)
 _storedentries(x::AbstractArray) = _orusual(storedentries, AbstractArray, x)
 _showproperties(@nospecialize(x)) = _orusual(showproperties, Any, x)
+_canrename(@nospecialize(x)) = _orusual(canrename, Any, x)
 _choices(a::AbstractArray) = _orusual(choices, AbstractArray, a)
 
 "What `f(x, args...)` adds to what the window is told of `x`, or nothing if it throws."

@@ -29,6 +29,7 @@ export variable_explorer, close_variable_explorer, refresh_explorer
 public viewkind, preview, sizestring, showvariable, showcode, showas, sections, showproperties
 public plainvalue, choices, columnunit, axislabels, storedentries
 public isremote, isondisk, hostread, canstore, remotestore!
+public canrename, renamecolumn!
 
 include("mainthread.jl")
 include("indices.jl")

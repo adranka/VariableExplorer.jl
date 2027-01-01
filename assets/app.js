@@ -112,10 +112,23 @@ function handleMessage(msg) {
     case 'refresh':
       for (const tab of tabs.values()) tab.refreshing = true;
       break;
+    case 'renamed':
+      columnRenamed(msg);
+      break;
     case 'edited':
       for (const tab of tabs.values()) if (tab.editId !== msg.from) tab.markStale(true);
       break;
   }
+}
+
+// A column of the table at `path` has a new name. Tabs of this table, and the layout of its pivot table, know columns by name.
+function columnRenamed({ name, scope, path, old, new: now }) {
+  const at = JSON.stringify(path);
+  for (const tab of tabs.values()) {
+    if (!tab.pivot && tab.ref.name === name && tab.ref.scope === scope && JSON.stringify(tab.path) === at) tab.columnRenamed(old, now);
+  }
+  const layout = pivotLayouts.get(pivotKey({ name, scope }, path));
+  if (layout) for (const { id } of PIVOT_AREAS) for (const item of layout[id]) if (item.col === old) item.col = now;
 }
 
 function setStatus(text, bad = false) {
@@ -1020,6 +1033,8 @@ class Tab {
     this.colStart = 0;
     this.slice = null;           // what an array with over 2 dimensions shows: { pos, r, c }
     this.formats = new Map();    // number formats the user picked, by column
+    this.renamed = null;         // the last column renamed since the grid was drawn: { old, now }
+    this.gridLayout = null;      // the order and widths of the columns, and the scroll position, for the grid drawn after that
     this.summary = null;         // the column summarized beside the grid: { col, name }
     this.pages = new Map();      // first entry shown of a tree's lists, by path
     this.expanded = new Set();   // tree entries the user opened, kept across refreshes
@@ -1326,6 +1341,10 @@ class Tab {
       return;
     }
     this.desc = d;
+    if (this.renamed) {
+      const has = (name) => d.kind === 'table' && d.columns.some((c) => c.name === name);
+      if (has(this.renamed.now) || !has(this.renamed.old)) this.renamed = null;   // or else this was asked for before
+    }
     if (this.failedSection && this.failedSection.name === this.section) this.failedSection = null;   // it works now
     this.drawInfo(d);
     if (this.pivot && this.pivot.isEmpty()) { this.showPivotHint(); return; }
@@ -1341,6 +1360,9 @@ class Tab {
     }
     const scroller = this.content.querySelector('.text, .tree');
     const scroll = scroller && prev && prev.kind === d.kind ? [scroller.scrollTop, scroller.scrollLeft] : null;
+    // The header that was used to rename a column keeps the focus.
+    const header = this.gridLayout && this.content.contains(document.activeElement) ? headerColumn(document.activeElement) : null;
+    const place = header && prev.columns.findIndex((c) => `col:${c.name}` === header);
     this.clear();
     if (d.kind === 'grid' || d.kind === 'table') this.renderGrid(d);
     else if (d.kind === 'tree') this.renderTree(d);
@@ -1349,6 +1371,7 @@ class Tab {
     // The focus was in the editor, which is gone.
     if (this.edited && document.activeElement === document.body && !this.editBtn.hidden) this.editBtn.focus();
     this.edited = false;
+    if (header && d.kind === 'table' && d.columns[place]) this.gridApi.setFocusedHeader(`col:${d.columns[place].name}`);
     if (scroll) {
       const restore = () => {
         const el2 = this.content.querySelector('.text, .tree');
@@ -1793,6 +1816,49 @@ class Tab {
     }
   }
 
+  async renameColumn(old) {
+    const { version } = this.desc, { path } = this;
+    const value = await askValue(`Rename column ${old} to`, 'Rename', null, old);
+    if (value === null || value === old) return;
+    this.setTemporary(false);
+    try {
+      // The tabs are told to load the table again, this one too.
+      const res = await request('rename_column', { ...this.ref, path, old, value, version });
+      if (res.value !== old) toast(`Renamed ${old} to ${res.value}`);
+    } catch (err) {
+      toast(errorText(err.message), true);
+      if (/changed since/.test(err.message)) this.markStale();
+    }
+  }
+
+  // Know the column `old` as `now` from here on. The grid still has the old name until the table is loaded again.
+  columnRenamed(old, now) {
+    const from = `col:${old}`, to = `col:${now}`;
+    const rename = (id) => (id === from ? to : id);
+    if (this.gridState) {
+      const { sort: { sortModel }, filter: { filterModel } } = this.gridState;
+      this.gridState = {
+        sort: { sortModel: sortModel.map((s) => ({ ...s, colId: rename(s.colId) })) },
+        filter: { filterModel: Object.fromEntries(Object.entries(filterModel).map(([id, model]) => [rename(id), model])) },
+      };
+    }
+    const format = this.formats.get(from);
+    this.formats.delete(from);
+    if (format) this.formats.set(to, format);
+    else this.formats.delete(to);
+    if (this.summary && this.summary.name === old) this.summary.name = now;
+    if (!this.gridLayout && this.gridApi && !this.gridApi.isDestroyed()) {
+      const { columnOrder, columnSizing, scroll } = this.gridApi.getState();
+      this.gridLayout = { columnOrder, columnSizing, scroll };
+    }
+    if (this.gridLayout) {
+      const { columnOrder, columnSizing } = this.gridLayout;
+      if (columnOrder) this.gridLayout.columnOrder = { orderedColIds: columnOrder.orderedColIds.map(rename) };
+      if (columnSizing) this.gridLayout.columnSizing = { columnSizingModel: columnSizing.columnSizingModel.map((c) => ({ ...c, colId: rename(c.colId) })) };
+    }
+    this.renamed = { old, now };
+  }
+
   renderGrid(d) {
     const isTable = d.kind === 'table';
     const ncols = d.ncols;
@@ -2035,10 +2101,13 @@ class Tab {
       const items = pivot ? [] : [{ label: 'Summary and plots', action: () => this.openSummary(colIndex.get(colId)) }];
       items.unshift(...openItem('Open column in new tab', this.linePath('col', { column: { getColId: () => colId } }, colIndex, rowfirst, isTable)));
       if (hasLines) items.push({ label: 'Copy column', action: () => copyColumn(colId) });
+      if (d.canrename) items.push({ label: 'Rename column…', action: () => this.renameColumn(d.columns[colIndex.get(colId)].name) });
       items.push(columnLayoutItem(ev, this.gridApi, colId, !pivot));
       if (canFormat(colId)) formatMenu(ev, colId, items);
       else showMenu(ev, items);
     });
+    const { gridLayout } = this;
+    this.gridLayout = null;
     this.gridRow = el('div', { class: 'gridrow' }, host);
     this.content.append(this.gridRow);
     if (this.summary) this.openSummary(this.summary.col);
@@ -2055,7 +2124,7 @@ class Tab {
       suppressFieldDotNotation: true,
       tooltipShowDelay: 400,
       overlayNoRowsTemplate: '<span class="muted">Empty</span>',
-      initialState: isTable && !pivot && this.gridState ? this.gridState : undefined,
+      initialState: isTable && !pivot && (this.gridState || gridLayout) ? { ...this.gridState, ...gridLayout } : undefined,
       // Edits go to Julia, which changes the value; the grid's rows only mirror it.
       readOnlyEdit: true,
       // What the user saw when they started typing. Julia refuses the edit if the cell
@@ -2110,7 +2179,8 @@ class Tab {
       .map((s) => ({ col: colIndex.get(s.colId), desc: s.sort === 'desc' }));
     const filter = Object.entries(filterModel || {}).filter(([id]) => colIndex.has(id))
       .map(([id, model]) => ({ col: colIndex.get(id), model }));
-    this.gridState = { sort: { sortModel: sortModel || [] }, filter: { filterModel: filterModel || {} } };
+    // Not from a grid that is about to be replaced, as it has the old name of a column.
+    if (!this.renamed) this.gridState = { sort: { sortModel: sortModel || [] }, filter: { filterModel: filterModel || {} } };
     const before = JSON.stringify(this.view);
     this.view = sort.length || filter.length ? { sort, filter } : null;
     if (JSON.stringify(this.view) !== before) {
@@ -2924,20 +2994,22 @@ function confirmDialog(question, detail, action, mono = true) {
   });
 }
 
-// Ask for a value to type, or to pick from `choices`. `null` if the user cancels.
-function askValue(question, action, choices) {
+// Ask for a value to type, which starts as `start`, or to pick from `choices`. `null` if the user cancels.
+function askValue(question, action, choices, start = '') {
   return new Promise((resolve) => {
     const id = newId();
     const done = (value) => { box.close(); box.remove(); resolve(value); };
     const input = choices
       ? el('select', { 'aria-labelledby': id }, ...choices.map((c) => el('option', { value: c }, c)))
       : el('input', { class: 'mono', spellcheck: 'false', autocomplete: 'off', 'aria-labelledby': id });
+    if (!choices) input.value = start;
     const box = el('dialog', { class: 'confirm', 'aria-labelledby': id, oncancel: () => done(null) },
       el('form', { onsubmit: (e) => { e.preventDefault(); done(input.value); } }, el('p', { id }, question), input,
         el('div', {}, el('button', { type: 'button', onclick: () => done(null) }, 'Cancel'), el('button', { class: 'primary' }, action))));
     document.body.append(box);
     box.showModal();
     input.focus();
+    if (!choices) input.select();
   });
 }
 

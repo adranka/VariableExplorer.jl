@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - A block of cells copied from the window, Excel or another spreadsheet can be pasted into an array or table, from the focused cell on, with Ctrl+V or the right click menu. All values are checked first, so if one doesn't fit, or the block goes past the edge, nothing is changed. In a sorted or filtered table, it goes to the rows that are shown ([#59]).
 - The selected cells can be filled with one value, from the right click menu or by pasting a single value, and cleared with Delete. Clearing sets them to `missing` if the type allows it, or else to `nothing` or an empty string ([#60]).
+- A column of a `DataFrame` can be renamed from the right click menu of its header. It keeps its sorting, filters and number format. Many other tables can't, e.g. a `NamedTuple`, as the names are part of their type. For your own table type, add methods to `VariableExplorer.canrename` and `VariableExplorer.renamecolumn!` ([#64]).
 - Pasting or clearing more than one cell asks for confirmation first, as it can't be undone.
 
 ### Removed
@@ -108,3 +109,4 @@ Initial release.
 [#42]: https://github.com/adranka/VariableExplorer.jl/issues/42
 [#59]: https://github.com/adranka/VariableExplorer.jl/issues/59
 [#60]: https://github.com/adranka/VariableExplorer.jl/issues/60
+[#64]: https://github.com/adranka/VariableExplorer.jl/issues/64

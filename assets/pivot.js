@@ -44,8 +44,10 @@ const PIVOT_GROUPS = [
 // The layouts chosen so far, so that a pivot table opens again as it was closed.
 const pivotLayouts = new Map();
 
+function pivotKey(ref, path) { return tabKey(ref, path) + '\u0000pivot'; }
+
 function openPivot(ref, path, title) {
-  const key = tabKey(ref, path) + '\u0000pivot';
+  const key = pivotKey(ref, path);
   if (!tabs.has(key)) tabs.set(key, new Tab(key, ref, path, `${title} pivot`, { path, title }));
   activateTab(key);
 }

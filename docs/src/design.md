@@ -132,6 +132,9 @@ sorting and filters, and Julia finds the rows of the table. Every value is parse
 stored. An array can still refuse a value of the right type (e.g. off the diagonal of a `Diagonal`), and then the old
 values are put back. Rows that the window hasn't loaded can be changed too, without a check of what they held.
 
+Renaming a column needs a method of `renamecolumn!` for the type of table. The window knows columns by name, so before the tabs
+load the table again, they get a `renamed` message to move the sorting, filters and number format over to the new name.
+
 After an edit, all the other tabs are updated too, since they could be showing the same array. See
 `src/edit.jl`.
 

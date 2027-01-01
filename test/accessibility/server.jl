@@ -64,6 +64,16 @@ Core.eval(m, quote
     Base.getindex(x::Parts, i::Int) = x.v[i]
     Base.setindex!(x::Parts, v, i::Int) = (x.v[i] = v)
     $VE.sections(x::Parts) = ("Doubled" => () -> 2 .* x.v,)
+    # A table whose columns can be renamed, like those of a `DataFrame`.
+    struct Renamable
+        names::Vector{Symbol}
+        cols::Vector{AbstractVector}
+    end
+    $VE.Tables.istable(::Type{Renamable}) = true
+    $VE.Tables.columnaccess(::Type{Renamable}) = true
+    $VE.Tables.columns(t::Renamable) = $VE.ColumnTable(t.names, t.cols)
+    $VE.canrename(::Renamable) = true
+    $VE.renamecolumn!(t::Renamable, old::Symbol, new::Symbol) = replace!(t.names, old => new)
     a_drawing = Drawing(100)
     slow_drawing = SlowDrawing()
     slow_too = SlowDrawing()
@@ -88,6 +98,7 @@ Core.eval(m, quote
     pasted_matrix = zeros(Int, 300, 120)
     pasted_table = (k = [3, 1, 2], word = ["c", "a", "b"], gap = Union{Missing,Int}[30, 10, 20])
     filled = [green, green, green]
+    renamed = Renamable([:k, :word, :x, :y], [[3, 1, 2], ["c", "a", "b"], [0.5, 1.5, 2.5], [1, 2, 3]])
     a_string = "Hello"
     fancy = $(styled"🏖 {bold:bold} {strikethrough,(underline=(red,curly)):both} {(fg=white,bg=blue):badge} {(bg=yellow):marked} {inverse:inverse} {red,inverse:red} {link={https://julialang.org}:link} {link={javascript:alert(1)}:bad} {black:c} {red:c} {green:c} {yellow:c} {blue:c} {magenta:c} {cyan:c} {white:c} {bright_black:c} {bright_red:c} {bright_green:c} {bright_yellow:c} {bright_blue:c} {bright_magenta:c} {bright_cyan:c} {bright_white:c}")
     styled_cells = $([styled"{red:ju}", styled"{blue:lia}"])

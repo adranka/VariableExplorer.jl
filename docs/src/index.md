@@ -145,6 +145,10 @@ You'll be asked to confirm before you paste or clear more than one cell, as it c
 checked first. If one doesn't fit, or the block goes past the last row or column, you'll get a
 message and nothing is changed. If the table is sorted or filtered, only the rows you see are changed.
 
+To rename a column of a `DataFrame`, right click its header and choose **Rename column…** It keeps its sorting, filters and
+number format. As with `rename!`, code that uses the old name stops working, and so do tabs you opened from just that column.
+Most other tables don't have this, since the names are part of their type (e.g. a `NamedTuple` of vectors).
+
 A few things to know about editing:
 - Cells are changed in place, so anything else that uses the same array will see the change.
 - What you type is read as a plain value (`2.5`, `missing`, `:name`), it's never run as code. This also means that values which are copied as code, like the colors of an image (`RGB{Float64}(0.0, 0.0, 0.5)`), can't be pasted.

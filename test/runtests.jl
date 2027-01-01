@@ -11,6 +11,7 @@ import LinearAlgebra
 import NamedArrays
 import Observables
 import CategoricalArrays
+import DataFrames
 import DataStructures
 import Dictionaries
 using Base64: base64decode

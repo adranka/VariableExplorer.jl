@@ -2702,7 +2702,7 @@ VE.columnunit(::Type{Celsius}) = (; label = "°C", number = Float64, strip = c -
     c = [Celsius(20), Celsius(21)]
     @test VE.preview(c) == "[20.0, 21.0] °C" && VE.set_cell!(c, 1, 0, "25") == Celsius(25) == c[1]
     for name in (:viewkind, :preview, :sizestring, :showvariable, :showcode, :showas, :sections, :showproperties, :plainvalue, :choices, :columnunit, :axislabels,
-                 :storedentries, :isremote, :isondisk, :hostread, :canstore, :remotestore!)
+                 :storedentries, :isremote, :isondisk, :hostread, :canstore, :remotestore!, :canrename, :renamecolumn!)
         @test Base.ispublic(VE, name) && Base.Docs.hasdoc(VE, name)
     end
 end
@@ -3265,6 +3265,58 @@ end
     @test_throws "changed since" ask("set_cells", "M", "range" => Dict("r0" => 0, "r1" => 1), "value" => "1", "version" => -1)
     srv.readonly = true
     @test_throws "read-only" set("M", 0, 1, [0], "value" => "1")
+end
+
+# A table whose type says that its columns can be renamed, but refuses a name.
+mutable struct Renamable
+    names::Vector{Symbol}
+    cols::Vector{Vector{Int}}
+end
+VE.Tables.istable(::Type{Renamable}) = true
+VE.Tables.columnaccess(::Type{Renamable}) = true
+VE.Tables.columns(t::Renamable) = VE.ColumnTable(t.names, AbstractVector[t.cols...])
+VE.canrename(::Renamable) = true
+VE.renamecolumn!(t::Renamable, old::Symbol, new::Symbol) = new === :bad ? error("not this name") : replace!(t.names, old => new)
+
+@testset "renaming columns" begin
+    m = Module(:Renames)
+    Core.eval(m, :(nt = (a = [1, 2], b = [3, 4]); rows = [(a = 1,)]; M = [1 2; 3 4]))
+    df = Core.eval(m, :(df = $(DataFrames.DataFrame(a = [3, 1, 2], b = ["x", "y", "z"]))))
+    Core.eval(m, :(part = $(view(df, 1:2, :)); inside = Dict(:t => df); own = $(Renamable([:a, :b], [[1], [2]]))))
+    srv, ask, _ = asker(m)
+    rename(name, old, new, more...) = ask("rename_column", name, "old" => old, "value" => new, "version" => VE.version_of(srv.tracker, name), more...)
+    can(name, more...) = ask("describe", name, more...)["canrename"]
+    column = df.a
+    @test can("df") && rename("df", "a", " first one ")["value"] == "first one"
+    @test names(df) == ["first one", "b"] && df[!, 1] === column
+    @test [c["name"] for c in ask("describe", "df")["columns"]] == ["first one", "b"]
+    @test_throws "there already is a column `b`" rename("df", "first one", "b")
+    @test_throws "needs a name" rename("df", "b", "  ")
+    @test_throws "null character" rename("df", "b", "a\0")
+    @test_throws "no column `a` any more" rename("df", "a", "c")
+    @test_throws "changed since" ask("rename_column", "df", "old" => "b", "value" => "c", "version" => -1)
+    @test rename("df", "b", "b")["value"] == "b" && names(df) == ["first one", "b"]
+    # Inside another value, and a table of another type.
+    step = only(ask("children", "inside")["children"])["step"]
+    @test can("inside", "path" => [step])
+    rename("inside", "b", "c", "path" => [step])
+    @test names(df) == ["first one", "c"]
+    @test can("own") && rename("own", "a", "z")["value"] == "z" && m.own.names == [:z, :b]
+    @test_throws "can't rename `z`: not this name" rename("own", "z", "bad")
+    # The names of these are in their type, or those of another table.
+    for name in ("nt", "rows", "part")
+        @test !can(name)
+        @test_throws "can't be renamed here" rename(name, "a", "z")
+    end
+    @test !can("df", "path" => [Dict("rows" => [1, 2])])
+    @test !haskey(ask("describe", "M"), "canrename")
+    srv.tracker.isidle = () -> false
+    @test_throws VE.Busy rename("own", "z", "y")
+    srv.tracker.isidle = () -> true
+    srv.readonly = true
+    @test !can("df")
+    @test_throws "read-only" rename("df", "c", "d")
+    @test names(df) == ["first one", "c"] && m.own.names == [:z, :b]
 end
 
 @testset "editing fields of mutable structs" begin

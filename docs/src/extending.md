@@ -57,6 +57,7 @@ this page are public, so they change only in a breaking release. Anything else i
 | Is an array whose elements come from a list | [`choices`](@ref VariableExplorer.choices) |
 | Is a number with a unit | [`columnunit`](@ref VariableExplorer.columnunit) |
 | Is an array that is slow to read one element at a time | [`isremote`](@ref VariableExplorer.isremote), [`hostread`](@ref VariableExplorer.hostread) |
+| Is a table whose columns can be renamed | [`canrename`](@ref VariableExplorer.canrename), [`renamecolumn!`](@ref VariableExplorer.renamecolumn!) |
 | Is an array that is read from a file | also [`isondisk`](@ref VariableExplorer.isondisk) |
 | Doesn't print as Julia code | [`showcode`](@ref VariableExplorer.showcode), for **Copy as Julia** |
 
@@ -141,6 +142,15 @@ VariableExplorer.isondisk(::MyArray) = true      # only if it is read from a fil
 Blocks are now read as `Array(x[ranges...])`. If another way is faster, add a method to `hostread`.
 Cells can't be edited unless [`canstore`](@ref VariableExplorer.canstore) is `true`; they are then set with
 [`remotestore!`](@ref VariableExplorer.remotestore!).
+
+### A table whose columns can be renamed
+
+```julia
+VariableExplorer.canrename(::MyTable) = true
+VariableExplorer.renamecolumn!(t::MyTable, old::Symbol, new::Symbol) = replace!(t.names, old => new)
+```
+
+The right click menu of its column headers gets **Rename column…**
 
 ## Testing it
 
