@@ -127,6 +127,11 @@ The window could be showing an old value by the time you edit it. To avoid overw
 haven't seen, each edit of a cell or field includes the version of the variable and the value that was shown. If
 either doesn't match, the edit is refused and the tab shows the new value.
 
+Pasting, filling and clearing are all the same `set_cells` request. It names the rows by their place in the window, with the
+sorting and filters, and Julia finds the rows of the table. Every value is parsed and checked before the first one is
+stored. An array can still refuse a value of the right type (e.g. off the diagonal of a `Diagonal`), and then the old
+values are put back. Rows that the window hasn't loaded can be changed too, without a check of what they held.
+
 After an edit, all the other tabs are updated too, since they could be showing the same array. See
 `src/edit.jl`.
 

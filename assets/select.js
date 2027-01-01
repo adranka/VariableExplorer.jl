@@ -6,11 +6,30 @@
 
 const MOVE_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', 'Tab'];
 
+// The rows of cells in `text`, as copied from a spreadsheet: with tabs between the cells, and quotes around those
+// that hold tabs or line breaks.
+function parseCells(text) {
+  const rows = [[]];
+  const cell = /"([^"]*(?:""[^"]*)*)"(?=[\t\r\n]|$)|[^\t\r\n]*/y;
+  for (let at = 0; ;) {
+    cell.lastIndex = at;
+    const [all, quoted] = cell.exec(text);
+    rows[rows.length - 1].push(quoted === undefined ? all : quoted.replaceAll('""', '"'));
+    at += all.length;
+    if (text[at] === '\t') { at++; continue; }
+    at += text.startsWith('\r\n', at) ? 2 : 1;
+    if (at >= text.length) return rows;   // a line break at the end starts no row
+    rows.push([]);
+  }
+}
+
 class CellSelection {
-  // `copy` copies the selected block.
-  constructor(host, copy) {
+  // `copy` copies the selected block, `paste` gets the text to paste, and `clear` clears the cells of `target()`.
+  constructor(host, { copy, paste, clear }) {
     this.host = host;
     this.copy = copy;
+    this.paste = paste;
+    this.clearCells = clear;
     this.api = null;         // set once the grid exists
     this.range = null;       // { from: {row, col}, to: {row, col}, whole }, or null: just the focused cell
     this.box = null;         // the same as { r0, r1, cols: Set of ids }
@@ -22,6 +41,7 @@ class CellSelection {
       if (cell) this.extendTo(cell.row, cell.col);
     });
     host.addEventListener('keydown', (e) => this.keydown(e), true);
+    host.addEventListener('paste', (e) => this.pasted(e));
   }
 
   focused() {
@@ -42,6 +62,13 @@ class CellSelection {
 
   // More than one cell, so not what the focus outline shows already.
   isBlock() { return !!this.box && (this.box.r1 > this.box.r0 || this.box.cols.size > 1); }
+
+  // The cells that a paste, fill or clear is for, like `box`: the block, or else the focused cell. `null` if there is none.
+  target() {
+    const at = this.focused();
+    if (this.isBlock() || !at || at.col === '_r') return this.box;
+    return { r0: at.row, r1: at.row, cols: new Set([at.col]) };
+  }
 
   set(range) {
     const key = JSON.stringify(range);
@@ -135,6 +162,13 @@ class CellSelection {
     if (right) this.api.ensureColumnVisible(col);
   }
 
+  // Ctrl+V. The browser sends this event to what has the focus, with no need to ask for the clipboard.
+  pasted(e) {
+    if (!this.api || this.api.isDestroyed() || e.target.closest('input, textarea') || !this.target()) return;
+    e.preventDefault();
+    this.paste(e.clipboardData.getData('text/plain'));
+  }
+
   keydown(e) {
     if (!this.api || this.api.isDestroyed() || this.api.getEditingCells().length) return;
     // The page has the focus once the focused cell is scrolled out of view, and the corner
@@ -147,6 +181,9 @@ class CellSelection {
       handled();
     } else if (isCopyKey(e) && (this.isBlock() || (corner && this.box))) {
       this.copy();
+      handled();
+    } else if (e.key === 'Delete' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (this.target()) this.clearCells();
       handled();
     } else if (e.shiftKey && e.key.startsWith('Arrow')) {
       const cell = this.focused();

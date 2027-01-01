@@ -6,6 +6,7 @@
 const TOKEN = new URLSearchParams(location.search).get('token') || '';
 const COLUMN_PAGE = 100;   // columns per page for wide matrices and tables
 const BLOCK_SIZE = 100;    // rows per request
+const MAX_REQUEST_BYTES = 15e6;   // HTTP.jl closes the connection on a message of more than 16 MiB
 // A tab with a request that takes Julia longer than this, in seconds, is slow: twice in a row, or once. As in src/slow.jl.
 const SLOW = 0.2, VERY_SLOW = 1;
 
@@ -881,6 +882,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') hideChartTip();
   if (e.target === document.body) activeTab()?.selection?.keydown(e);
 });
+document.addEventListener('paste', (e) => { if (e.target === document.body) activeTab()?.selection?.pasted(e); });
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -1765,6 +1767,32 @@ class Tab {
     }
   }
 
+  // Change a block of cells: `range` as for a copy, and `change` with a `value` for all of them or the `values` of each, where
+  // `null` clears a cell. `seen` is what `shownCells` gave. Julia checks all of them before it changes any. Returns whether it did.
+  async setCells(range, change, seen, message) {
+    this.setTemporary(false);
+    const tab = JSON.stringify(this.path), path = this.gridPath();
+    const done = working(`Changing ${this.title}…`);
+    try {
+      const body = { ...this.ref, path, range, ...change, ...seen, from: this.editId, ...(this.view || {}) };
+      if (new Blob([JSON.stringify(body)]).size > MAX_REQUEST_BYTES) throw new Error('These are too many cells to change at once.');
+      const res = await request('set_cells', body);
+      toast(message);
+      if (!this.desc || tab !== JSON.stringify(this.path)) return false;   // as in editCell
+      this.desc.version = res.version;
+      if (JSON.stringify(path) !== JSON.stringify(this.gridPath())) return false;
+      this.gridApi.refreshInfiniteCache();
+      this.loadSummary();
+      return true;
+    } catch (err) {
+      toast(errorText(err.message), true);
+      if (/changed since/.test(err.message)) this.markStale();
+      return false;
+    } finally {
+      done();
+    }
+  }
+
   renderGrid(d) {
     const isTable = d.kind === 'table';
     const ncols = d.ncols;
@@ -1906,7 +1934,7 @@ class Tab {
     };
 
     const host = el('div', { class: 'grid' });
-    const selection = this.selection = new CellSelection(host, () => copySelection());
+    const selection = this.selection = new CellSelection(host, { copy: () => copySelection(), paste: (text) => pasteCells(text), clear: () => fillCells(null) });
     for (const def of columnDefs) def.cellClassRules = { selected: (p) => selection.isBlock() && selection.has(p.rowIndex, def.colId) };
     // The columns of the selected block as they are ordered here, or `null` for all: whole rows of a
     // wide matrix have more columns than this page of them.
@@ -1919,6 +1947,79 @@ class Tab {
     const selectionSize = () => {
       const { r0, r1, cols } = selection.box;
       return `${formatCount(r1 - r0 + 1)}×${formatCount(selection.range.whole ? ncols : cols.size)}`;
+    };
+    // What the grid shows of the cells in some rows and columns, and the version, so that Julia can tell whether they still
+    // hold that. Taken before asking the user to confirm, as they can change meanwhile.
+    const shownCells = (r0, r1, cols) => {
+      const rows = [];
+      selection.api.forEachNode(({ data, rowIndex }) => {
+        if (data && rowIndex >= r0 && rowIndex <= r1) rows.push([rowIndex - r0, isTable ? data._r : data._r - rowfirst + 1, cols.map((j) => data['c' + j])]);
+      });
+      return { old: { cols, rows }, version: this.desc.version };
+    };
+    const canChange = d.editable && !READONLY;
+    const cellCount = (rows, cols) => (rows * cols === 1 ? 'the cell' : `${formatCount(rows)}×${formatCount(cols)} cells`);
+    // Changes of more than one cell are confirmed, as they can't be undone. The dialog to fill them does for that.
+    const confirmChange = (question, action) => confirmDialog(question, "This can't be undone.", action, false);
+    // Set all cells of `box`, or those with the focus, to one text, or clear them if it is `null`. `verb` is what to ask to
+    // confirm, if anything.
+    const fillCells = async (value, box = selection.target(), verb = value === null ? 'Clear' : null) => {
+      if (!canChange) { toast(`${this.title} can't be edited here`, true); return; }
+      const whole = box === selection.box && selection.range.whole && ncols > pageSize;
+      const shown = [...box.cols].map((id) => colIndex.get(id));
+      const { r0, r1 } = box;
+      const count = cellCount(r1 - r0 + 1, whole ? ncols : shown.length);
+      const seen = shownCells(r0, r1, shown);
+      const many = r1 > r0 || shown.length > 1;
+      if (verb && many && !await confirmChange(`${verb} ${count}?`, verb.split(' ')[0])) return;
+      const ok = await this.setCells({ r0, r1: r1 + 1, ...(whole ? {} : { cols: shown }) }, { value }, seen, `${value === null ? 'Cleared' : 'Filled'} ${count}`);
+      if (ok && this.view && !selection.api.isDestroyed()) selection.clear();   // other rows can be in those places now
+    };
+    // Paste cells from the first one of `box` on. A single one fills all of them, as in a spreadsheet.
+    const pasteCells = async (text, box = selection.target()) => {
+      if (!canChange) { toast(`${this.title} can't be edited here`, true); return; }
+      if (!text) { toast('There is no text on the clipboard', true); return; }
+      const values = parseCells(text).map((row) => row.map((v) => (v === '' ? null : v)));   // as copied from a missing value
+      const width = values[0].length;
+      if (values.some((row) => row.length !== width)) { toast("The rows on the clipboard don't have the same number of cells", true); return; }
+      if (values.length === 1 && width === 1 && (box.r1 > box.r0 || box.cols.size > 1)) { fillCells(values[0][0], box, 'Paste one value into'); return; }
+      // In the order on screen, and then the next pages.
+      const onPage = selection.columns();
+      const from = onPage.slice(onPage.findIndex((id) => box.cols.has(id)));
+      const cols = [...from.map((id) => colIndex.get(id)), ...Array.from({ length: ncols - c1 }, (_, k) => c1 + k)];
+      const { r0 } = box, r1 = r0 + values.length - 1;
+      const shown = from.slice(0, width);
+      const seen = shownCells(r0, r1, shown.map((id) => colIndex.get(id)));
+      const count = cellCount(values.length, width);
+      if ((values.length > 1 || width > 1) && !await confirmChange(`Paste ${count} over what is there now?`, 'Paste')) return;
+      const ok = await this.setCells({ r0, r1: r1 + 1, cols }, { values }, seen, `Pasted ${count}`);
+      if (!ok || selection.api.isDestroyed()) return;
+      if (this.view) selection.clear();
+      else selection.set({ from: { row: r0, col: shown[0] }, to: { row: r1, col: shown[shown.length - 1] }, whole: false });
+    };
+    // Ctrl+V needs no permission to read the clipboard, but a menu does.
+    const pasteFromMenu = async (box) => {
+      let text;
+      try { text = await navigator.clipboard.readText(); } catch { toast("The clipboard can't be read from the menu here. Press Ctrl+V instead.", true); return; }
+      pasteCells(text, box);
+    };
+    const askToFill = async (box, count) => {
+      const lists = [...box.cols].map((id) => (isTable ? d.columns[colIndex.get(id)] : d).choices);
+      const choices = lists.every((l) => l && JSON.stringify(l) === JSON.stringify(lists[0])) ? lists[0] : null;
+      const value = await askValue(`Fill ${count} with`, 'Fill', choices);
+      if (value !== null) fillCells(value, box);
+    };
+    const changeItems = (e) => {
+      if (!canChange) return [];
+      const id = e.column.getColId();
+      const box = selection.isBlock() ? selection.box : colIndex.has(id) ? { r0: e.rowIndex, r1: e.rowIndex, cols: new Set([id]) } : null;
+      if (!box) return [];
+      const count = selection.isBlock() ? `${selectionSize()} cells` : 'cell';
+      return [
+        { label: 'Paste', hint: 'Ctrl+V', action: () => pasteFromMenu(box) },
+        ...(selection.isBlock() ? [{ label: `Fill ${count}…`, action: () => askToFill(box, count) }] : []),
+        { label: `Clear ${count}`, hint: 'Delete', action: () => fillCells(null, box) },
+      ];
     };
     const openItem = (label, to) => (to ? [{ label, action: () => openTab(this.ref, to.path, to.title) }] : []);
     // A vector has no rows or columns to tell from its cells and the whole.
@@ -1990,6 +2091,7 @@ class Tab {
           selection.isBlock()
             ? { label: `Copy ${selectionSize()} cells`, hint: 'Ctrl+C', action: copySelection }
             : { label: 'Copy cell', hint: 'Ctrl+C', action: () => copyText(cellText(e), 'Copied the cell') },
+          ...changeItems(e),
           ...(hasLines && e.data ? [{ label: 'Copy row', action: () => copyValue({ ...t, range: { r0: e.rowIndex, r1: e.rowIndex + 1 }, what: 'the row' }) }] : []),
           ...(hasLines && colIndex.has(e.column.getColId()) ? [{ label: 'Copy column', action: () => copyColumn(e.column.getColId()) }] : []),
           { label: t.view ? 'Copy all rows shown' : 'Copy all', action: () => copyValue(t) },
@@ -2809,16 +2911,33 @@ async function fixTypes() {
   }
 }
 
-function confirmDialog(question, detail, action) {
+function confirmDialog(question, detail, action, mono = true) {
   return new Promise((resolve) => {
     const id = newId();
     // Closing it first gives the focus back to what had it.
     const done = (yes) => { box.close(); box.remove(); resolve(yes); };
-    const box = el('dialog', { class: 'confirm', 'aria-labelledby': id, oncancel: () => done(false) }, el('p', { id }, question), el('p', { class: 'mono' }, detail),
+    const box = el('dialog', { class: 'confirm', 'aria-labelledby': id, oncancel: () => done(false) }, el('p', { id }, question), el('p', mono ? { class: 'mono' } : {}, detail),
       el('div', {}, el('button', { onclick: () => done(false) }, 'Cancel'),
         el('button', { class: 'primary', onclick: () => done(true) }, action)));
     document.body.append(box);
     box.showModal();
+  });
+}
+
+// Ask for a value to type, or to pick from `choices`. `null` if the user cancels.
+function askValue(question, action, choices) {
+  return new Promise((resolve) => {
+    const id = newId();
+    const done = (value) => { box.close(); box.remove(); resolve(value); };
+    const input = choices
+      ? el('select', { 'aria-labelledby': id }, ...choices.map((c) => el('option', { value: c }, c)))
+      : el('input', { class: 'mono', spellcheck: 'false', autocomplete: 'off', 'aria-labelledby': id });
+    const box = el('dialog', { class: 'confirm', 'aria-labelledby': id, oncancel: () => done(null) },
+      el('form', { onsubmit: (e) => { e.preventDefault(); done(input.value); } }, el('p', { id }, question), input,
+        el('div', {}, el('button', { type: 'button', onclick: () => done(null) }, 'Cancel'), el('button', { class: 'primary' }, action))));
+    document.body.append(box);
+    box.showModal();
+    input.focus();
   });
 }
 

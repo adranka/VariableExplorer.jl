@@ -464,7 +464,8 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
 .confirm::backdrop { background: rgb(0 0 0 / 0.3); }
 .confirm p { margin: 0 0 10px; overflow-wrap: anywhere; }
 .confirm .mono { font-family: var(--mono); }
-.confirm > div { display: flex; justify-content: flex-end; gap: 8px; }
+.confirm > div, .confirm form > div { display: flex; justify-content: flex-end; gap: 8px; }
+.confirm input, .confirm select { box-sizing: border-box; width: 100%; margin: 0 0 12px; padding: 4px 8px; border: 1px solid var(--control-border); border-radius: 4px; background: var(--bg); color: var(--fg); }
 .confirm button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
 
 .offscreen { position: fixed; left: -9999px; top: 0; opacity: 0; }

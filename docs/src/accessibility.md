@@ -17,6 +17,8 @@ full audit. If something doesn't work for you, please open an issue.
 | | Shift+arrow keys, Ctrl+A | Select cells |
 | | Enter, or typing | Edit the cell |
 | | Ctrl+C | Copy the selected cells |
+| | Ctrl+V | Paste cells, from the focused or first selected one on |
+| | Delete | Clear the selected cells |
 | Column headers | Enter | Sort. Shift+Enter sorts by more than one |
 | | Shift+left/right, Alt+left/right | Move or resize the column |
 | Column filters | Enter, Escape | Go into the filter, and out of it |

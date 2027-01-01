@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- A block of cells copied from the window, Excel or another spreadsheet can be pasted into an array or table, from the focused cell on, with Ctrl+V or the right click menu. All values are checked first, so if one doesn't fit, or the block goes past the edge, nothing is changed. In a sorted or filtered table, it goes to the rows that are shown ([#59]).
+- The selected cells can be filled with one value, from the right click menu or by pasting a single value, and cleared with Delete. Clearing sets them to `missing` if the type allows it, or else to `nothing` or an empty string ([#60]).
+- Pasting or clearing more than one cell asks for confirmation first, as it can't be undone.
+
 ### Removed
 
 - Edits can no longer be undone: the **Undo** button and Ctrl+Z are gone, as undo had too many pitfalls. To take back an edit, type the old value again. Ctrl+Z still undoes typing in a text field.
@@ -100,3 +106,5 @@ Initial release.
 [#39]: https://github.com/adranka/VariableExplorer.jl/issues/39
 [#40]: https://github.com/adranka/VariableExplorer.jl/pull/40
 [#42]: https://github.com/adranka/VariableExplorer.jl/issues/42
+[#59]: https://github.com/adranka/VariableExplorer.jl/issues/59
+[#60]: https://github.com/adranka/VariableExplorer.jl/issues/60

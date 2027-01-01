@@ -72,6 +72,18 @@ const focused = (page, want) => until(async () => { const f = await focus(page);
 
 // -- The checks
 
+// As Ctrl+V does. The checks that run at the same time share the real clipboard.
+const paste = (page, text) => page.evaluate((t) => {
+  const clipboardData = new DataTransfer();
+  clipboardData.setData('text/plain', t);
+  document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+}, text);
+const cellAt = (page, r, col) => body(page).locator(`.ag-row[row-index="${r}"] .ag-cell[col-id="${col}"]`);
+// The texts of some cells, each as [row, column id].
+const shows = (page, want) => until(async () => { for (const [r, col, text] of want) assert.deepEqual(await cellAt(page, r, col).allTextContents(), [text]); });
+const confirm = (page, name) => page.locator('dialog').getByRole('button', { name, exact: true }).click();
+const message = (page, want) => until(async () => assert.match(await page.locator('#toast').textContent(), want));
+
 const views = {
   start: async () => {},
   tree: async (page) => {
@@ -425,6 +437,88 @@ const keyboard = {
     await page.locator('#filter').fill('::');            // found by how it is declared
     await row(page, 'a_const').waitFor({ state: 'hidden' });
     assert.ok(await row(page, 'declared').isVisible());
+  },
+  'cells are pasted, filled and cleared': async (page) => {
+    await open(page, 'pasted_matrix');
+    await cellAt(page, 1, 'c1').click();
+    await paste(page, '1\t2\r\n3\t4\r\n');
+    await confirm(page, 'Paste');
+    await message(page, /Pasted 2×2 cells/);
+    await shows(page, [[1, 'c1', '1'], [1, 'c2', '2'], [2, 'c1', '3'], [2, 'c2', '4'], [0, 'c0', '0'], [3, 'c3', '0']]);
+    // What was pasted is selected, and a single value fills the selection.
+    await until(async () => assert.equal(await body(page).locator('.ag-cell.selected').count(), 4));
+    await paste(page, '7');
+    await confirm(page, 'Paste');
+    await message(page, /Filled 2×2 cells/);
+    await shows(page, [[1, 'c1', '7'], [2, 'c2', '7'], [1, 'c3', '0']]);
+    // Nothing is changed if one of them doesn't fit, or the block doesn't.
+    await paste(page, '1\t2\nx\t4');
+    await confirm(page, 'Paste');
+    await message(page, /Row 3, column 2: `x` isn't a valid Int64. No cell was changed/);
+    await paste(page, Array(300).fill('5').join('\n'));
+    await confirm(page, 'Paste');
+    await message(page, /goes past the edge/);
+    await paste(page, '1\t2\n3');
+    await message(page, /same number of cells/);
+    await page.keyboard.press('Delete');
+    await axe(page, 'confirm dialog');
+    await confirm(page, 'Clear');
+    await message(page, /can't be empty/);
+    // Nothing is sent if the user cancels.
+    await paste(page, '0\t0\n0\t0');
+    await page.keyboard.press('Escape');
+    await page.locator('dialog').waitFor({ state: 'detached' });
+    await until(async () => assert.ok((await focus(page)).row));
+    // What changed while the dialog was open is not overwritten.
+    await paste(page, '0\t0\n0\t0');
+    await page.evaluate(() => request('set_cells', { ...activeTab().ref, path: [], range: { r0: 1, r1: 2, cols: [1] }, value: '9', version: activeTab().desc.version }));
+    await confirm(page, 'Paste');
+    await message(page, /changed since/);
+    await shows(page, [[1, 'c1', '9'], [2, 'c2', '7']]);
+    await page.evaluate(() => request('set_cells', { ...activeTab().ref, path: [], range: { r0: 1, r1: 2, cols: [1] }, value: '7', version: activeTab().desc.version }));
+    await shows(page, [[1, 'c1', '7'], [2, 'c2', '7']]);
+    // From the menu, with the keyboard.
+    await page.keyboard.press('Shift+F10');
+    await page.getByRole('menuitem', { name: 'Fill 2×2 cells…' }).press('Enter');
+    await focused(page, { tag: 'INPUT' });
+    await axe(page, 'fill dialog');
+    await page.keyboard.type('8');
+    await page.keyboard.press('Enter');
+    await shows(page, [[1, 'c1', '8'], [2, 'c2', '8']]);
+    await until(async () => assert.ok((await focus(page)).row));
+    // Past the last column of this page of them, and into rows that aren't loaded.
+    await page.evaluate(() => activeTab().gridApi.ensureColumnVisible('c99'));
+    await cellAt(page, 0, 'c99').click();
+    await paste(page, Array(250).fill('5\t6').join('\n'));
+    await confirm(page, 'Paste');
+    await message(page, /Pasted 250×2 cells/);
+    const sum = () => page.evaluate(async () => (await request('slice', { ...activeTab().ref, path: [], r0: 240, r1: 260, c0: 99, c1: 102 })).rows.flat().reduce((a, b) => a + b));
+    await until(async () => assert.equal(await sum(), 110));
+  },
+  'cells are pasted into the rows shown of a sorted table': async (page) => {
+    await open(page, 'pasted_table');
+    await body(page).locator('[role="columnheader"][col-id="col:k"]').click();
+    await shows(page, [[0, 'col:k', '1'], [2, 'col:k', '3']]);
+    await cellAt(page, 1, 'col:word').click();
+    await paste(page, 'two\t\nthree\t33\n');
+    await confirm(page, 'Paste');
+    await message(page, /Pasted 2×2 cells/);
+    await shows(page, [[0, 'col:word', 'a'], [1, 'col:word', 'two'], [1, 'col:gap', 'missing'], [2, 'col:word', 'three'], [2, 'col:gap', '33']]);
+    // Delete clears the focused cell only, as rows may have moved.
+    await cellAt(page, 2, 'col:gap').click();
+    await page.keyboard.press('Delete');
+    await message(page, /Cleared the cell/);
+    await shows(page, [[2, 'col:gap', 'missing'], [0, 'col:gap', '10']]);
+  },
+  'an enum to fill cells with is picked from a list': async (page) => {
+    await open(page, 'filled');
+    await cellAt(page, 0, 'c0').click();
+    await page.keyboard.press('Shift+ArrowDown');
+    await page.keyboard.press('Shift+F10');
+    await page.getByRole('menuitem', { name: 'Fill 2×1 cells…' }).press('Enter');
+    await page.locator('dialog select').selectOption('blue');
+    await page.locator('dialog').getByRole('button', { name: 'Fill' }).click();
+    await shows(page, [[0, 'c0', 'blue'], [1, 'c0', 'blue'], [2, 'c0', 'green']]);
   },
   'an enum is picked from a list': async (page) => {
     const item = (name) => page.locator('.menu').getByRole('menuitem', { name });
@@ -814,7 +908,7 @@ const keyboard = {
   },
   'filters and messages are announced': async (page) => {
     await page.locator('#filter').fill('a_s');
-    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 29'));
+    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 32'));
     await page.locator('#filter').fill('');
     await open(page, 'a_table');
     await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));

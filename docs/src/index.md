@@ -112,7 +112,8 @@ When right clicking on the _actual_ variable it depends on the type:
 - For most collections, right clicking elements will let you see the same options
 - For arrays and tables, you can also open the cell, its row or its column in a new tab, copy just
   that part, change how numbers are displayed, or see a summary with plots of the column
-- If you select several cells first (drag, or Shift+click), you can open just those in a new tab
+- If you select several cells first (drag, or Shift+click), you can open just those in a new tab, or fill or clear
+  all of them
 
 Click **Docs** to see what a variable is: its own docstring if it has one, and below it that of its type, as
 `?` in the REPL would show it. If the type has no docstring, you'll see its fields and supertypes instead.
@@ -133,9 +134,20 @@ To edit, double click a cell (or just start typing on it) and press Enter. Edits
 variable with a single value, like a number or a string, click **Edit** in its tab instead. For a field of a
 mutable struct or a value of a dictionary, right click it and choose **Edit value**, or press F2.
 
+To change many cells at once:
+- **Paste** (Ctrl+V) puts a block of cells, copied from here or from a spreadsheet, into the array or table. It starts at
+  the focused cell, or the first selected one. If you copied a single value, it goes into all the selected cells.
+- **Fill** in the right click menu sets all the selected cells to one value.
+- **Clear** (Delete) sets them to `missing`, or to `nothing` or an empty string if the type only allows those.
+  Empty cells that you paste do the same.
+
+You'll be asked to confirm before you paste or clear more than one cell, as it can't be undone. All the values are
+checked first. If one doesn't fit, or the block goes past the last row or column, you'll get a
+message and nothing is changed. If the table is sorted or filtered, only the rows you see are changed.
+
 A few things to know about editing:
 - Cells are changed in place, so anything else that uses the same array will see the change.
-- What you type is read as a plain value (`2.5`, `missing`, `:name`), it's never run as code.
+- What you type is read as a plain value (`2.5`, `missing`, `:name`), it's never run as code. This also means that values which are copied as code, like the colors of an image (`RGB{Float64}(0.0, 0.0, 0.5)`), can't be pasted.
 - In a column that can hold any value (`Any`), a number keeps its type if the new value fits it. If not, it gets the type of what you typed.
 - The type of the array stays the same, so you can't put `2.5` in a `Vector{Int}`. The same goes for a variable with a declared type, like `x::Int`.
 - Fields are set like `x.field = value` does. If the type defines its own `setproperty!`, that is what runs, so it can refuse a value or change other fields too.

@@ -3167,6 +3167,106 @@ end
     @test m.u[1] === 1
 end
 
+@testset "changing many cells at once" begin
+    cells(texts) = (k, m) -> texts[k][m]
+    A = [1.0 2.0; 3.0 4.0; 5.0 6.0]
+    VE.set_cells!(A, [3, 1], [1, 0], cells([["60", "50"], ["20", "1e1"]]))
+    @test A == [10 20; 3 4; 50 60]
+    @test_throws "row 3, column 1: `x` isn't a valid Float64. No cell was changed." VE.set_cells!(A, 1:3, [0], cells([["0"], ["0"], ["x"]]))
+    @test_throws "row -1, column 9: " VE.set_cells!(OffsetArray([1 2; 3 4], -3, 7), 1:2, [1], cells([["5"], ["x"]]))
+    @test_throws "no cell at row 1, column 3" VE.set_cells!(A, 1:3, [1, 2], Returns("0"))
+    @test_throws "can't be empty" VE.set_cells!(A, 1:3, [0], Returns(nothing))
+    @test_throws "too many cells" VE.set_cells!(zeros(Int8, 1001, 1000), 1:1001, 0:999, Returns("0"))
+    @test_throws "no cells" VE.set_cells!(A, 1:0, [0], Returns("0"))
+    @test A == [10 20; 3 4; 50 60]
+
+    # What an empty cell is depends on the type.
+    t = (m = [1, missing, 3], n = Union{Nothing,Int}[1, 2, 3], s = ["a", "b", "c"], x = Any[1, [2], "c"], both = Union{Missing,String}["a", "b", "c"])
+    VE.set_cells!(t, 1:2, 0:4, Returns(nothing))
+    @test isequal(t, (m = [missing, missing, 3], n = [nothing, nothing, 3], s = ["", "", "c"], x = Any[missing, missing, "c"], both = [missing, missing, "c"]))
+    @test_throws "row 1, column a: a Symbol can't be empty" VE.set_cells!((a = [:a],), 1:1, [0], Returns(nothing))
+
+    # The type of each value is kept where a column can hold any, and that of the array everywhere.
+    x = Any[1f0, 0x01, "a", Date(2024)]
+    VE.set_cells!(x, 1:4, [0], cells([["2"], ["3"], ["b"], ["2025-01-01"]]))
+    @test x == Any[2f0, 0x03, "b", Date(2025)] && x[1] isa Float32 && x[2] isa UInt8 && x[4] isa Date
+    b = [true, false]
+    VE.set_cells!(b, 1:2, [0], cells([["FALSE"], ["TRUE"]]))
+    @test b == [false, true]
+    q = [1.0, 2.0]u"m"
+    VE.set_cells!(q, 1:2, [0], Returns("5"))
+    @test q == [5.0, 5.0]u"m"
+    c = CategoricalArrays.categorical(["lo", "hi", "lo"])
+    VE.set_cells!(c, 1:2, [0], cells([["hi"], ["lo"]]))
+    @test c == ["hi", "lo", "lo"]
+    @test_throws "row 2: `mid` isn't one of the values" VE.set_cells!(c, 1:2, [0], cells([["lo"], ["mid"]]))
+    @test c == ["hi", "lo", "lo"]
+    g = JLArray([1 2; 3 4; 5 6])
+    VE.set_cells!(g, 2:3, 0:1, cells([["30", "40"], ["50", "60"]]))
+    @test Array(g) == [1 2; 30 40; 50 60]
+
+    # Values that are copied as code can't be pasted, as it isn't run.
+    colors = [RGB(0.0, 0.0, 0.5), RGB(1.0, 0.0, 0.0)]
+    @test_throws r"^row 1: `RGB.*` can't be read as a value of type RGB.*never runs code.*REPL instead\. No cell was changed\.$" VE.set_cells!(colors, 1:1, [0], Returns(repr(colors[2])))
+    @test colors[1] == RGB(0.0, 0.0, 0.5)
+    for (a, text) in (([Point(1, 2, [])], "Point(1.0, 2.0, String[])"), (Union{Missing,Point}[missing], "Main.Point(1.0, 2.0, String[])"), (Union{Int,Point}[1], "Point(1.0, 2.0, String[])"),
+                      ([(1, 2)], "(1, 2)"), ([1 => 2], "1 => 2"), ([r"a"], "r\"a\""), ([Date(2024)], "Date(2024, 1, 1)"), ([1.0], "Dual{Nothing}(1.0,2.0)"))
+        @test_throws "never runs code" VE.set_cells!(a, 1:1, [0], Returns(text))
+    end
+    @test_throws "`x` isn't a valid Union{Int64, " VE.set_cells!(Union{Int,Point}[1], 1:1, [0], Returns("x"))
+
+    # An array can refuse a value that has the right type. Those stored before it are taken back.
+    D = LinearAlgebra.Diagonal([1, 2, 3])
+    @test_throws "No cell was changed" VE.set_cells!(D, 1:2, [0], cells([["7"], ["7"]]))
+    @test D == LinearAlgebra.Diagonal([1, 2, 3])
+    frozen = (a = [1, 2], b = 1:2)
+    @test_throws "row 1, column b: can't change it" VE.set_cells!(frozen, 1:2, 0:1, Returns("7"))
+    @test frozen.a == [1, 2]
+    u = Vector{Any}(undef, 1)
+    @test_throws "were changed before that" VE.set_cells!((a = u, b = 1:1), 1:1, 0:1, Returns("7"))
+end
+
+@testset "pasting, filling and clearing in the window" begin
+    m = Module(:BulkEdits)
+    Core.eval(m, :(t = (a = [3, 1, 2, 5], b = ["x", "y", "z", "w"], c = [1, missing, 3, 4]); M = [10i + j for i in 1:4, j in 1:5]; S = zeros(Int, 2, 2, 2); rows = [(a = 1,)]))
+    srv, ask, _ = asker(m)
+    set(name, r0, r1, cols, more...) = ask("set_cells", name, "range" => Dict("r0" => r0, "r1" => r1, "cols" => cols), "version" => VE.version_of(srv.tracker, name), more...)
+    seen(cols, rows...) = "old" => Dict("cols" => cols, "rows" => collect(rows))
+    set("M", 1, 3, [1, 2], "values" => [["1", "2"], ["3", "4"]], seen([1, 2], [0, 2, [22, 23]], [1, 3, [32, 33]]))
+    @test m.M[2:3, 2:3] == [1 2; 3 4]
+    # Only what fits. `cols` are those from the focused one on, which may be more than are pasted.
+    before = copy(m.M)
+    @test_throws "2×2 cells goes past the edge: from here on there is only room for 1×2" set("M", 3, 5, [3, 4], "values" => [["1", "2"], ["3", "4"]])
+    @test_throws "room for 4×1" set("M", 0, 1, [4], "values" => [["1", "2"]])
+    @test_throws "no longer exist" set("M", 3, 5, [0], "value" => "1")
+    @test_throws "no longer exist" set("M", 0, 1, [5], "value" => "1")
+    @test_throws "changed since" set("M", 0, 2, [0], "value" => "1", seen([0], [0, 1, [11]], [1, 2, [99]]))
+    @test_throws ArgumentError set("M", 0, 2, [0, 1], "values" => [["1", "2"], ["3"]])
+    @test m.M == before
+    set("M", 0, 1, [3, 4, 0], "values" => [["7", "8"]])
+    @test m.M[1, :] == [11, 12, 13, 7, 8]
+    set("M", 0, 1, nothing, "value" => "0")                 # all columns, as of a wide matrix
+    @test iszero(m.M[1, :]) && m.M[2:4, :] == before[2:4, :]
+    set("S", 0, 2, [0], "path" => [Dict("s" => [1, 1, 2], "r" => 2, "c" => 1)], "value" => "9")
+    @test m.S[1, :, 2] == [9, 9] && sum(m.S) == 18
+
+    # In a sorted and filtered table, the rows that are shown: 1, 2 and 3, which are the second, third and first.
+    view = ("sort" => [Dict("col" => 0, "desc" => false)], "filter" => [Dict("col" => 0, "model" => Dict("filterType" => "number", "type" => "lessThan", "filter" => 5))])
+    set("t", 1, 3, [1, 2], "values" => [["p", nothing], ["q", "8"]], seen([1, 2], [0, 3, ["z", 3]], [1, 1, ["x", 1]]), view...)
+    @test isequal(m.t, (a = [3, 1, 2, 5], b = ["q", "y", "p", "w"], c = [8, missing, missing, 4]))
+    @test_throws "room for 1×1" set("t", 2, 4, [0], "values" => [["1"], ["2"]], view...)
+    # Another row is in this place by now, with the same value in the column.
+    @test_throws "changed since" set("t", 0, 1, [2], "value" => "1", seen([2], [0, 3, ["missing"]]), view...)
+    # Sorting by the column that is changed doesn't move the rows halfway.
+    set("t", 0, 3, [0], "values" => [["30"], ["20"], ["10"]], view...)
+    @test m.t.a == [10, 30, 20, 5]
+
+    @test_throws "can't be edited here" set("rows", 0, 1, [0], "value" => "1")
+    @test_throws "changed since" ask("set_cells", "M", "range" => Dict("r0" => 0, "r1" => 1), "value" => "1", "version" => -1)
+    srv.readonly = true
+    @test_throws "read-only" set("M", 0, 1, [0], "value" => "1")
+end
+
 @testset "editing fields of mutable structs" begin
     m = Module(:FieldTest)
     Core.eval(m, quote
