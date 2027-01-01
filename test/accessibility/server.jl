@@ -84,6 +84,10 @@ Core.eval(m, quote
     slices = [i + j / k for i in 1:4, j in 1:5, k in 1:3]
     bits = [isodd(i * j) for i in 1:20, j in 1:20]
     a_table = (region = repeat(["n", "s", "e"], 10), revenue = collect(1.0:30.0), n = [i % 5 == 0 ? missing : i for i in 1:30], day = [$(Date(2026)) for _ in 1:30])
+    # Only for the check that pastes into them.
+    pasted_matrix = zeros(Int, 300, 120)
+    pasted_table = (k = [3, 1, 2], word = ["c", "a", "b"], gap = Union{Missing,Int}[30, 10, 20])
+    filled = [green, green, green]
     a_string = "Hello"
     fancy = $(styled"🏖 {bold:bold} {strikethrough,(underline=(red,curly)):both} {(fg=white,bg=blue):badge} {(bg=yellow):marked} {inverse:inverse} {red,inverse:red} {link={https://julialang.org}:link} {link={javascript:alert(1)}:bad} {black:c} {red:c} {green:c} {yellow:c} {blue:c} {magenta:c} {cyan:c} {white:c} {bright_black:c} {bright_red:c} {bright_green:c} {bright_yellow:c} {bright_blue:c} {bright_magenta:c} {bright_cyan:c} {bright_white:c}")
     styled_cells = $([styled"{red:ju}", styled"{blue:lia}"])

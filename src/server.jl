@@ -7,9 +7,9 @@
 # Messages from the window are JSON objects with an `id`, a `type`, a variable `name`
 # and a `path` to a value inside it; each gets a reply with the same `id`. The server
 # also pushes `update` messages when variables change. Replies carry the variable's
-# `version`; `set_cell`, `set_field` and `set_value` messages, which edit a value, carry the version
-# they were made against and are refused if the variable has changed since. The first two also
-# carry the value the window showed, which must still be there. While the REPL runs a
+# `version`; `set_cell`, `set_cells`, `set_field` and `set_value` messages, which edit a value, carry the
+# version they were made against and are refused if the variable has changed since. The first three also
+# carry what the window showed, which must still be there. While the REPL runs a
 # command, requests that read a value are refused with `busy`; the `update` that follows
 # the command tells the window to ask again. A reply says how many `seconds` it took to make, as the
 # window doesn't load a slow tab again after each command. While a command waits for input, as a menu does,
@@ -552,7 +552,7 @@ function _showsitself(srv::ExplorerServer, name)
 end
 
 "The types of messages that change a value."
-const EDITS = ("set_cell", "set_field", "set_value")
+const EDITS = ("set_cell", "set_cells", "set_field", "set_value")
 "Those that read no value, so they are answered at any time."
 const VALUELESS = ("list", "log", "refresh")
 
@@ -956,6 +956,68 @@ function on_set_cell(srv::ExplorerServer, msg)
 end
 
 """
+Change a block of cells. `msg` has the name, path and version, and `sort` and `filter` as in a `slice` message. `range` is as
+for a copy (see `write_range`): the rows `r0:r1-1`, counted from 0 as they are shown, and the columns `cols`, by default all.
+They are all set to the text `value`, or each to its own of `values`, a list of rows. `null` clears a cell.
+
+`old` has what the window saw of them, which may not be all: the columns `cols`, and `rows`, a list of `[k, row, values]` with
+the position in the range from 0, the number of the row in the original order from 1, and a value for each of these columns.
+"""
+function on_set_cells(srv::ExplorerServer, msg)
+    name, path, x = _target(srv, msg)
+    _check_edit(srv, name, msg)
+    _editable(srv, name, path, x) && _viewkind(x) in (:grid, :table) || throw(EditError("`$name` can't be edited here"))
+    rows, cols, text = _edited_cells(msg, _shown_rows(srv, name, path, x, msg), _viewkind(x) === :grid ? size(x, 2) : length(Tables.columnnames(_columns(srv, name, path, x))))
+    set_cells!(x, rows, cols, text; check = _shown_check(get(msg, "old", nothing), rows, cols), ready = () -> _check_idle(srv))
+    return _after_edit(srv, name, nothing, get(msg, "from", nothing))
+end
+
+"The numbers of the rows of the grid or table `x` in the original order, as they are shown."
+function _shown_rows(srv::ExplorerServer, name, path, @nospecialize(x), msg)
+    _viewkind(x) === :grid && return 1:size(x, 1)
+    cols = _columns(srv, name, path, x)
+    names = Tables.columnnames(cols)
+    return @something(_view_rows(srv, name, path, x, cols, msg), 1:(isempty(names) ? 0 : length(Tables.getcolumn(cols, first(names)))))
+end
+
+"The rows and columns that a `set_cells` message is about, and the function that gives the text of each cell, for `set_cells!`."
+function _edited_cells(msg, shown, ncols)
+    r0, r1 = Int(msg["range"]["r0"]), Int(msg["range"]["r1"])
+    picked = get(msg["range"], "cols", nothing)
+    cols = picked === nothing ? collect(0:ncols-1) : Int[j for j in picked]
+    values = get(msg, "values", nothing)
+    if values !== nothing
+        width = length(first(values))
+        all(row -> length(row) == width, values) && length(values) == r1 - r0 || throw(ArgumentError("the rows don't have the same number of cells"))
+        (r1 > length(shown) || width > length(cols)) && throw(EditError(
+            "the copied block of $(length(values))×$width cells goes past the edge: from here on there is only room for $(max(0, length(shown) - r0))×$(length(cols)). No cell was changed."))
+        cols = cols[1:width]
+    end
+    0 <= r0 < r1 <= length(shown) && allunique(cols) && all(in(0:ncols-1), cols) || throw(EditError("some of these cells no longer exist"))
+    values === nothing || return shown[r0+1:r1], cols, (k, m) -> _celltyped(values[k][m])
+    value = _celltyped(msg["value"])
+    return shown[r0+1:r1], cols, Returns(value)
+end
+
+_celltyped(text) = text === nothing ? nothing : String(text)
+
+"The `check` of `set_cells!` that the cells still hold what the window saw, and that the same rows are in their places."
+function _shown_check(old, rows, cols)
+    old === nothing && return Returns(nothing)
+    places = Dict(Int(j) => p for (p, j) in enumerate(old["cols"]))
+    seen = Dict(Int(k) + 1 => (Int(row), values) for (k, row, values) in old["rows"])
+    changed() = throw(EditError("some of these cells changed since this tab loaded them. The tab now shows their new values. No cell was changed."))
+    return function (k, m, a, cell)
+        haskey(seen, k) || return
+        row, values = seen[k]
+        row == rows[k] || changed()
+        p = get(places, cols[m], nothing)
+        p === nothing && return
+        return _holds(a, cell, values[p]) ? nothing : changed()
+    end
+end
+
+"""
 Change a field of a mutable struct, a value of a dictionary, or a cell that is open in its own tab. `msg` has the name,
 its path, the typed value, the version and the text (`old`) that the editor started with, and the changes of a text's
 styling (see faces.jl).
@@ -1014,6 +1076,7 @@ const HANDLERS = Dict{String,Function}(
     "docs" => on_docs,
     "read_rows" => on_read_rows,
     "set_cell" => on_set_cell,
+    "set_cells" => on_set_cells,
     "set_field" => on_set_field,
     "restyle" => on_restyle,
     "set_value" => on_set_value,

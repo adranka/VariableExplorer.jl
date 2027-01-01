@@ -155,6 +155,8 @@ function parse_value(::Type{T}, s::AbstractString) where {T}
         v = _literal(t)
         v isa Symbol && return v
         return Symbol(startswith(t, ':') ? t[nextind(t, 1):end] : t)
+    elseif S === Bool && t in ("TRUE", "FALSE")      # as copied from a spreadsheet
+        return t == "TRUE"
     elseif isconcretetype(S) && S <: Enum
         return _pick(_enumvalues(S), s, T)
     elseif isconcretetype(S) && _hastryparse(S)
@@ -164,7 +166,7 @@ function parse_value(::Type{T}, s::AbstractString) where {T}
             nothing
         end
         v === nothing || return _check_range(S, v, _saysinf(t), t)
-        S <: Union{Number,AbstractChar} || throw(EditError("`$t` isn't a valid $(_typename(S))$(_example(S))"))
+        S <: Union{Number,AbstractChar} || throw(_invalid(S, t))
     end
     v = _literal(t)
     if v === _NOT_LITERAL
@@ -173,9 +175,17 @@ function parse_value(::Type{T}, s::AbstractString) where {T}
         # In a column that can hold any value, text that isn't a literal is a string.
         String <: T && return String(s)
         S <: AbstractArray && throw(EditError("a $(_typename(S)) can't be typed in a cell"))
-        throw(EditError("`$t` isn't a valid $(_typename(S))"))
+        throw(_invalid(S, t; plain = typeintersect(S, SCALAR_TYPES) !== Union{}))
     end
     return _convert(T, v, t)
+end
+
+# `plain` says whether any value of type `S` can be typed. Those of others, such as a struct or a color, are copied as the
+# code that makes them, as are some numbers of other packages.
+function _invalid(S::Type, t; plain::Bool = true)
+    plain && !occursin(r"^[\w.]+(\{.*\})?\(.*\)$"s, t) && return EditError("`$t` isn't a valid $(_typename(S))$(_example(S))")
+    return EditError("`$(_truncate(t, 80))` can't be read as a value of type $(_typename(S)). Only plain values can be typed or pasted, " *
+                     "such as numbers, text and dates, as the window never runs code. Set it from the REPL instead.")
 end
 
 # How to type a date or time, whose format isn't obvious.
@@ -350,13 +360,17 @@ The variable's version can't tell: an in-place edit of a long array doesn't chan
 """
 function check_shown(@nospecialize(x), row::Integer, col::Integer, shown)
     a, idx = _cell_location(x, row, col)
-    cell = readcell(a, idx...)
-    cell === nothing && return isequal(shown, "#undef") ? nothing : throw(EditError(_CELL_CHANGED))
+    _holds(a, readcell(a, idx...), shown) || throw(EditError(_CELL_CHANGED))
+    return
+end
+
+"Whether `cell`, which `readcell` read from the array `a`, is what the window shows as `shown`."
+function _holds(a, cell, shown)
+    cell === nothing && return isequal(shown, "#undef")
     v = something(cell)
     _lossytext(v) && throw(EditError("this text holds bytes that aren't valid UTF-8, so it can't be edited here"))
     # `==` because JavaScript has one number type: 1.0 comes back as 1.
-    shownvalue(a, v) == shown || throw(EditError(_CELL_CHANGED))
-    return
+    return shownvalue(a, v) == shown
 end
 
 const _CELL_CHANGED = "this cell changed since this tab loaded it. The tab now shows its new value."
@@ -391,6 +405,119 @@ function _store!(a, v, idx)
         throw(EditError("can't change it: " * sprint(showerror, err)))
     end
     return
+end
+
+# ---------------------------------------------------------------------------
+# Changing many cells at once, to paste, fill or clear them
+#
+# Everything is read and checked first, and only then stored, so that a value that doesn't fit leaves all cells as they were.
+
+"The cells at the indices `at` of the array `a`, which may be a column of a table: what they hold, as `readcell` gives it, and the new values."
+struct ColumnEdit
+    a::AbstractArray
+    at::Vector{Tuple}
+    old::Vector{Union{Nothing,Some}}
+    new::Vector{Any}
+end
+
+"More cells than this aren't changed at once, as the REPL has to wait for it."
+const MAX_EDIT_CELLS = 1_000_000
+
+"""
+    set_cells!(x, rows, cols, text; check, ready) -> Vector{ColumnEdit}
+
+Set the cells in the rows `rows` (counted from 1, in the original order) and columns `cols` (counted from 0) of a vector,
+matrix or table. `text(k, m)` is what the one in the `k`-th of the rows and `m`-th of the columns is set to, or `nothing`
+to clear it (see `_blank_value`). `check(k, m, a, old)` can throw an error for what the cell holds now. `ready` is
+called once all values are checked, right before the first is stored. If one can't be stored, those before it get their old value back.
+"""
+function set_cells!(@nospecialize(x), rows::AbstractVector{<:Integer}, cols::AbstractVector{<:Integer}, text; check = Returns(nothing), ready = Returns(nothing))
+    (isempty(rows) || isempty(cols)) && throw(EditError("no cells to change"))
+    length(rows) * length(cols) > MAX_EDIT_CELLS && throw(EditError("these are too many cells to change at once ($(length(rows) * length(cols))). The most is $MAX_EDIT_CELLS."))
+    edits = [_plan_column(x, rows, col, k -> text(k, m), (k, a, old) -> check(k, m, a, old)) for (m, col) in enumerate(cols)]
+    ready()
+    _store_cells!(x, rows, cols, edits)
+    return edits
+end
+
+function _plan_column(@nospecialize(x), rows, col, text, check)
+    a, start = _cell_location(x, 1, col)
+    at = Tuple[(start[1] + row - 1, Base.tail(start)...) for row in rows]
+    old = _readcells(a, at)
+    foreach(k -> check(k, a, old[k]), eachindex(at))
+    # In most columns a text stands for the same value in every cell.
+    parsed = _parses_alike(a) ? Dict{Union{Nothing,String},Any}() : nothing
+    new = Vector{Any}(undef, length(at))
+    for k in eachindex(at)
+        t = text(k)
+        parse() = t === nothing ? _blank_value(a, at[k]) : _parse_element(a, at[k], t)
+        new[k] = try
+            parsed === nothing ? parse() : get!(parse, parsed, t)
+        catch err
+            err isa EditError || rethrow()
+            throw(EditError("$(_cellname(x, rows[k], col)): $(chopsuffix(err.msg, ".")). No cell was changed."))
+        end
+    end
+    return ColumnEdit(a, at, old, new)
+end
+
+"What `readcell` gives for each of the cells `at`, which are in one column. Of a remote array, they are read together."
+function _readcells(a::AbstractArray, at::Vector{Tuple})
+    isremote(a) || return Union{Nothing,Some}[readcell(a, idx...) for idx in at]
+    lo, hi = extrema(first, at)
+    block = hostread(a, lo:hi, map(j -> j:j, Base.tail(first(at)))...)
+    return Union{Nothing,Some}[Some(block[first(idx)-lo+1]) for idx in at]
+end
+
+"Whether what `_parse_element` makes of a text doesn't depend on what the cell of `a` holds now."
+function _parses_alike(a::AbstractArray)
+    _choices(a) === nothing || return true
+    T = _plaintype(eltype(a))
+    return T !== Union{} && isconcretetype(T) && !(T <: AbstractArray) && (T === String || !(T <: AbstractString))
+end
+
+"What an empty cell of a spreadsheet stands for, and what clearing a cell stores: `missing`, or else `nothing` or an empty text."
+function _blank_value(a, idx)
+    T = eltype(a)
+    Missing <: T && return missing
+    Nothing <: T && return nothing
+    _plaintype(T) <: AbstractString && return _parse_element(a, idx, "")
+    throw(EditError("a $(_typename(T)) can't be empty, as this type doesn't allow `missing`"))
+end
+
+function _store_cells!(@nospecialize(x), rows, cols, edits)
+    for (m, e) in enumerate(edits), k in eachindex(e.at)
+        try
+            _store!(e.a, e.new[k], e.at[k])
+        catch err
+            restored = _restore_cells!(edits, m, k - 1)
+            err isa EditError || rethrow()
+            throw(EditError("$(_cellname(x, rows[k], cols[m])): $(chopsuffix(err.msg, ".")). " *
+                            (restored ? "No cell was changed." : "Some of the other cells were changed before that.")))
+        end
+    end
+    return
+end
+
+"Store the old values again, from that of the `k`-th cell of the `m`-th of `edits` back to the first. Returns whether all could be."
+function _restore_cells!(edits, m, k)
+    ok = true
+    for i in m:-1:1, j in (i == m ? k : length(edits[i].at)):-1:1
+        e = edits[i]
+        try
+            _store!(e.a, something(e.old[j]), e.at[j])       # `#undef` can't be stored
+        catch
+            ok = false
+        end
+    end
+    return ok
+end
+
+"How the window numbers or names a cell, for a message."
+function _cellname(@nospecialize(x), row, col)
+    _viewkind(x) === :grid || return "row $row, column $(collect(Tables.columnnames(Tables.columns(x)))[col+1])"
+    i = _at(axes(x, 1), row)
+    return ndims(x) == 1 ? "row $i" : "row $i, column $(_at(axes(x, 2), col + 1))"
 end
 
 """

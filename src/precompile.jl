@@ -101,6 +101,9 @@ function _workload(m::Module)
     for (old, new) in ((1.0, "2.5"), (2.5, "1.0"))
         ask("set_cell", "floats", "row" => 1, "col" => 0, "value" => new, "old" => old, "version" => version_of(srv.tracker, "floats"))
     end
+    for values in ([["2.5"]], [["1.0"]])
+        ask("set_cells", "floats", "range" => Dict("r0" => 0, "r1" => 1, "cols" => [0]), "values" => values, "version" => version_of(srv.tracker, "floats"))
+    end
     return replies
 end
 
