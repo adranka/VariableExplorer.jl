@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The selected cells can be filled with one value, from the right click menu or by pasting a single value, and cleared with Delete. Clearing sets them to `missing` if the type allows it, or else to `nothing` or an empty string ([#60]).
 - A column of a `DataFrame` can be renamed from the right click menu of its header. It keeps its sorting, filters and number format. Many other tables can't, e.g. a `NamedTuple`, as the names are part of their type. For your own table type, add methods to `VariableExplorer.canrename` and `VariableExplorer.renamecolumn!` ([#64]).
 - Several variables can be selected in the list, with Ctrl+click, Shift+click or the keyboard, to save just those to a JLD2 file or copy their names from the right click menu ([#53]).
+- A variable can be duplicated under a new name, from its right click menu in the list: as an alias (`y = x`), a shallow copy (`copy`) or a deep copy (`deepcopy`) ([#56]).
 - Pasting or clearing more than one cell asks for confirmation first, as it can't be undone.
 
 ### Fixed
@@ -114,6 +115,7 @@ Initial release.
 [#40]: https://github.com/adranka/VariableExplorer.jl/pull/40
 [#42]: https://github.com/adranka/VariableExplorer.jl/issues/42
 [#53]: https://github.com/adranka/VariableExplorer.jl/issues/53
+[#56]: https://github.com/adranka/VariableExplorer.jl/issues/56
 [#59]: https://github.com/adranka/VariableExplorer.jl/issues/59
 [#60]: https://github.com/adranka/VariableExplorer.jl/issues/60
 [#64]: https://github.com/adranka/VariableExplorer.jl/issues/64

@@ -454,6 +454,43 @@ const keyboard = {
     await page.getByRole('menuitem', { name: 'Save as JLD2…' }).waitFor();
     await selected(['a_matrix']);
   },
+  'a variable is duplicated': async (page) => {
+    const dialog = page.locator('dialog');
+    const start = async (name) => {
+      await row(page, name).focus();
+      await page.keyboard.press('Shift+F10');
+      await page.getByRole('menuitem', { name: 'Duplicate…' }).press('Enter');
+      await focused(page, { tag: 'INPUT', label: 'Name of the new variable' });
+    };
+    await start('vectors');
+    assert.equal(await dialog.getByLabel('Name of the new variable').inputValue(), 'vectors_copy');
+    assert.ok(await dialog.getByRole('radio', { name: /^Shallow copy/ }).isChecked());
+    await axe(page, 'duplicate dialog');
+    // A name that is used is refused, and can be changed.
+    await page.keyboard.type('a_dict');
+    await page.keyboard.press('Enter');
+    await until(async () => assert.equal(await dialog.getByRole('alert').textContent(), 'The name `a_dict` is already used'));
+    await axe(page, 'refused name');
+    await focused(page, { tag: 'INPUT' });
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('vectors2');
+    await dialog.getByText('vectors2 = deepcopy(vectors)').click();
+    await page.keyboard.press('Enter');
+    await message(page, /Duplicated vectors as vectors2/);
+    await dialog.waitFor({ state: 'detached' });
+    await until(async () => assert.deepEqual(await page.evaluate(() => varSelection.rows().map((n) => n.id)), ['vectors2']));
+    await until(async () => assert.equal(await page.evaluate(() => document.activeElement.closest('.ag-row')?.getAttribute('row-id')), 'vectors2'));
+    // No method for `copy`, and a value that needs none.
+    await start('a_struct');
+    assert.ok(await dialog.getByRole('radio', { name: /^Shallow copy/ }).isDisabled());
+    assert.ok(await dialog.getByRole('radio', { name: /^Deep copy/ }).isChecked());
+    await axe(page, 'duplicate dialog without copy');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    await start('a_string');
+    assert.equal(await dialog.getByRole('radio').count(), 0);
+    await page.keyboard.press('Escape');
+  },
   'a value of a dictionary is edited in a tree': async (page) => {
     await open(page, 'small_dict');
     const shows = (text) => until(async () => assert.ok((await body(page).locator('[role="treeitem"] .val').first().textContent()).endsWith(text)));
@@ -1212,8 +1249,9 @@ async function runCheck({ name, colorScheme = 'light', run }) {
 await runCheck({ name: 'the page starts', run: async () => {} });
 if (failed) checks.length = 0;
 
-// A few at a time, but those of slow tabs on their own, as an edit made in another check loads all tabs again.
-const alone = (c) => /slow to load|outdated tab/.test(c.name);
+// A few at a time, but those of slow tabs on their own, as an edit made in another check loads all tabs again. So is the one
+// that adds a variable, as others count them.
+const alone = (c) => /slow to load|outdated tab|is duplicated/.test(c.name);
 const queue = checks.filter((c) => !alone(c));
 await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await runCheck(queue.shift()); }));
 for (const c of checks.filter(alone)) await runCheck(c);

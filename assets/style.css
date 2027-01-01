@@ -466,6 +466,14 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
 .confirm .mono { font-family: var(--mono); }
 .confirm > div, .confirm form > div { display: flex; justify-content: flex-end; gap: 8px; }
 .confirm input, .confirm select { box-sizing: border-box; width: 100%; margin: 0 0 12px; padding: 4px 8px; border: 1px solid var(--control-border); border-radius: 4px; background: var(--bg); color: var(--fg); }
+.confirm fieldset { margin: 0 0 12px; padding: 0; border: none; }
+.confirm legend { margin: 0 0 6px; padding: 0; }
+.confirm .choice { display: flex; align-items: baseline; gap: 8px; padding: 4px 0; overflow-wrap: anywhere; }
+.confirm .choice.off { color: var(--muted); }
+.confirm .choice .muted { display: block; }
+.confirm input[type="radio"] { width: auto; margin: 0; flex: none; }
+.confirm .problem { color: var(--danger); }
+.confirm .problem:empty { display: none; }
 .confirm button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
 
 .offscreen { position: fixed; left: -9999px; top: 0; opacity: 0; }

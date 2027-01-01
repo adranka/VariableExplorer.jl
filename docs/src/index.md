@@ -98,7 +98,17 @@ When you right click on the variable in the list, you can decide to:
 - Copy the variable to clipboard,
 - Copy the variable as valid Julia code,
 - Export to a file (CSV for arrays and tables, an image for plots, text for the rest),
-- Or save the variable to a JLD2 file
+- Save the variable to a JLD2 file,
+- Or duplicate it under a new name
+
+There are three ways to duplicate a variable, e.g. `x` as `y`:
+- **Alias** (`y = x`) is another name for the same object, so a change inside one, such as `y[1] = 0`, shows in both.
+- **Shallow copy** (`y = copy(x)`) copies the outer object. What is inside it is still shared, such as the inner arrays of a
+  vector of vectors. Some types, e.g. most structs, have no method for `copy`.
+- **Deep copy** (`y = deepcopy(x)`) copies everything inside too. Values with an open file, a timer or a task inside can't be
+  copied this way.
+
+Numbers, strings and other values in which nothing can change don't need a copy, so you are only asked for the name.
 
 To select several variables, Ctrl+click each one (Cmd+click on macOS), or Shift+click to select all from the last one you
 clicked. This doesn't open them. Then right click one of them to copy their names or save them to one JLD2 file. Variables that

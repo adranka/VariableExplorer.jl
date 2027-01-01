@@ -388,6 +388,8 @@ function initVariableList() {
         { label: 'Copy as Julia code', hint: 'Ctrl+Shift+C', action: () => copyValue(t, 'julia') },
         { label: exportLabel(e.data.tabular), action: () => exportValue(t) },
         { label: 'Save as JLD2…', action: () => saveVariables([t.ref.name], t.ref.scope) },
+        // A debugger's locals can't be added to.
+        ...(READONLY || shownScope ? [] : [{ label: 'Duplicate…', action: () => duplicateVariable(t.ref) }]),
       ]);
     },
     preventDefaultOnContextMenu: true,
@@ -404,6 +406,82 @@ function initVariableList() {
     varApi.setGridOption('quickFilterText', e.target.value);
     updateCount();
   });
+}
+
+// Ask for the name of a duplicate, and how to make it. The dialog stays open if Julia refuses the name.
+async function duplicateVariable(ref) {
+  let kinds;
+  try {
+    kinds = await request('duplicate_kinds', ref);
+  } catch (err) {
+    toast(errorText(err.message), true);
+    return;
+  }
+  const { vars } = scopes[''];
+  let start = `${ref.name}_copy`;
+  for (let i = 2; vars.has(start); i++) start = `${ref.name}_copy${i}`;
+  const ids = { title: newId(), error: newId() };
+  const input = el('input', { class: 'mono', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Name of the new variable', 'aria-describedby': ids.error });
+  input.value = start;
+  const error = el('p', { id: ids.error, class: 'problem', role: 'alert' });
+  const picked = ['copy', 'deepcopy', 'alias'].find((kind) => kinds.includes(kind));
+  const codes = [];
+  const choice = ({ kind, label, code, text }) => {
+    const can = kinds.includes(kind);
+    const radio = el('input', { type: 'radio', name: ids.title, value: kind });
+    radio.checked = kind === picked;
+    radio.disabled = !can;
+    const shown = el('span', { class: 'mono' });
+    codes.push(() => { shown.textContent = `${input.value.trim() || '…'} = ${code}`; });
+    return el('label', { class: can ? 'choice' : 'choice off' }, radio, el('span', {}, `${label}: `, shown, el('span', { class: 'muted' }, can ? text : 'This type has no method for copy.')));
+  };
+  // Of a value in which nothing can change, all are the same.
+  const choices = kinds.length === 1 ? null : el('fieldset', {}, el('legend', {}, 'How to duplicate it'), ...[
+    { kind: 'alias', label: 'Alias', code: ref.name, text: 'Another name for the same object. A change inside one shows in both.' },
+    { kind: 'copy', label: 'Shallow copy', code: `copy(${ref.name})`, text: 'Copies the outer object. What is inside it, such as arrays in an array, is still shared.' },
+    { kind: 'deepcopy', label: 'Deep copy', code: `deepcopy(${ref.name})`, text: 'Copies everything inside too, so nothing is shared.' },
+  ].map(choice));
+  const drawCodes = () => codes.forEach((draw) => draw());
+  drawCodes();
+  input.addEventListener('input', () => { drawCodes(); error.textContent = ''; });
+  const button = el('button', { class: 'primary' }, 'Duplicate');
+  const close = () => { box.close(); box.remove(); };
+  const submit = async (e) => {
+    e.preventDefault();
+    if (button.disabled) return;
+    button.disabled = true;
+    error.textContent = '';
+    const kind = choices ? choices.querySelector('input:checked').value : 'alias';
+    const done = working(`Duplicating ${ref.name}…`);
+    try {
+      const name = await request('duplicate', { ...ref, value: input.value, kind });
+      close();
+      toast(`Duplicated ${ref.name} as ${name}`);
+      showVariable(name);
+    } catch (err) {
+      // It may have been closed meanwhile.
+      if (box.isConnected) { error.textContent = errorText(err.message); input.focus(); } else toast(errorText(err.message), true);
+    } finally {
+      done();
+      button.disabled = false;
+    }
+  };
+  const box = el('dialog', { class: 'confirm', 'aria-labelledby': ids.title, oncancel: close },
+    el('form', { onsubmit: submit }, el('p', { id: ids.title }, `Duplicate ${ref.name} as`), input, error, choices,
+      el('div', {}, el('button', { type: 'button', onclick: close }, 'Cancel'), button)));
+  document.body.append(box);
+  box.showModal();
+  input.focus();
+  input.select();
+}
+
+// Select a variable of the module in the list and go to it, if it is shown.
+function showVariable(name) {
+  const node = shownScope ? null : varApi.getRowNode(name);
+  if (!node?.displayed) return;
+  varSelection.only(node);
+  varApi.ensureIndexVisible(node.rowIndex);
+  varApi.setFocusedCell(node.rowIndex, 'name');
 }
 
 function setVariables(scope, title, list, refreshed) {
