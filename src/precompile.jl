@@ -49,7 +49,7 @@ end
 
 "Ask for what the window shows of each variable in `m`, and return the replies."
 function _workload(m::Module)
-    srv = ExplorerServer(nothing, 0, "", Tracker(m; isidle = () -> true), Client[], ReentrantLock(), Dict{String,Any}(), false, Edit[])
+    srv = ExplorerServer(nothing, 0, "", Tracker(m; isidle = () -> true), Client[], ReentrantLock(), Dict{String,Any}(), false)
     replies = Dict{String,Any}[]
     function ask(type, name, more...)
         reply = handle_message(srv, JSON.json(Dict{String,Any}("type" => type, "name" => name, more...)))
@@ -97,9 +97,10 @@ function _workload(m::Module)
         read_jld2(file)
     end
 
-    version = version_of(srv.tracker, "floats")
-    ask("set_cell", "floats", "row" => 1, "col" => 0, "value" => "2.5", "old" => 1.0, "version" => version)
-    ask("undo", "floats")
+    # The value is put back, as the tests run this again.
+    for (old, new) in ((1.0, "2.5"), (2.5, "1.0"))
+        ask("set_cell", "floats", "row" => 1, "col" => 0, "value" => new, "old" => old, "version" => version_of(srv.tracker, "floats"))
+    end
     return replies
 end
 

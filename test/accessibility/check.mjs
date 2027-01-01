@@ -340,11 +340,6 @@ const keyboard = {
     await button(page, 'Array').click();
     await until(async () => assert.match(await cell.textContent(), /^7\.5/));
     assert.equal(await page.locator('.toast.bad:visible').count(), 0);
-    // Undone just before switching.
-    await button(page, 'Undo').click();
-    await button(page, 'Doubled').click();
-    await until(async () => assert.match(await cell.textContent(), /^2/));
-    await until(async () => assert.match(await page.locator('.toast').textContent(), /Undid the (last )?edit of with_parts/));
   },
   'typing in a cell that holds an array says to open it': async (page) => {
     await open(page, 'vectors');
@@ -376,9 +371,6 @@ const keyboard = {
     await body(page).locator('.fieldeditor').fill('0.25');
     await page.keyboard.press('Enter');
     await shows(' 0.25');
-    await button(page, 'Undo').click();
-    await shows(' 0.5');
-    await until(async () => assert.match(await page.locator('.toast').textContent(), /Undid the edit of "rate"/));
   },
   'a cell is edited in its own tab': async (page) => {
     await open(page, 'styled_cells');
@@ -392,9 +384,6 @@ const keyboard = {
     await body(page).getByLabel('Preview').locator('span[style*="italic"]').waitFor();
     await button(page, 'Save').click();
     await shown.locator('span[style*="italic"]').waitFor();
-    await button(page, 'Undo').click();
-    await until(async () => assert.equal(await shown.locator('span[style*="italic"]').count(), 0));
-    await until(async () => assert.match(await page.locator('.toast').textContent(), /Undid the edit of styled_cells\[2\]/));
   },
   'the elements of an iterator are read when asked for': async (page) => {
     await open(page, 'a_generator');
@@ -454,8 +443,6 @@ const keyboard = {
     await page.keyboard.press('Enter');
     await changed(/blue/);
     await focused(page, { role: 'treeitem', label: 'color' });
-    await page.keyboard.press('Control+z');
-    await changed(/green/);
     // A variable.
     await row(page, 'an_enum').dblclick();
     await button(page, 'Edit').click();
@@ -473,8 +460,6 @@ const keyboard = {
     await cell.locator('.ag-cell-editor').click();
     await page.locator('.ag-select-list .ag-list-item').filter({ hasText: 'blue' }).click();
     await until(async () => assert.match(await cell.textContent(), /blue/));
-    await button(page, 'Undo').click();
-    await until(async () => assert.match(await cell.textContent(), /red/));
   },
   'a field is edited in a tree': async (page) => {
     await openSettings(page);
@@ -493,16 +478,12 @@ const keyboard = {
     await page.keyboard.press('Enter');
     await shows(' 0.25');
     await focused(page, { role: 'treeitem', label: 'rate' });
-    await page.keyboard.press('Control+z');
-    await shows(' 0.5');
     // Leaving the editor saves, as in a grid.
     await edit('0.75');
     await page.locator('#filter').focus();
     await shows(' 0.75');
-    await button(page, 'Undo').click();
-    await shows(' 0.5');
     // The `const` field has neither the key nor the menu item.
-    await until(async () => {                    // the tree may still be drawn again after the undo
+    await until(async () => {                    // the tree may still be drawn again after the edit
       await body(page).locator('[role="treeitem"] [role="treeitem"]').nth(2).focus();
       await page.keyboard.press('F2');
       await page.keyboard.press('Shift+F10');
@@ -517,8 +498,6 @@ const keyboard = {
     await body(page).locator('textarea.editor').fill('second');
     await button(page, 'Save').click();
     await until(async () => assert.match(await body(page).locator('.text').textContent(), /second/));
-    await button(page, 'Undo').click();
-    await until(async () => assert.match(await body(page).locator('.text').textContent(), /first/));
   },
   'a tree has one tab stop, and a menu': async (page) => {
     await open(page, 'a_struct');

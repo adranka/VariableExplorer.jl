@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Removed
+
+- Edits can no longer be undone: the **Undo** button and Ctrl+Z are gone, as undo had too many pitfalls. To take back an edit, type the old value again. Ctrl+Z still undoes typing in a text field.
+
 ## [1.2.0] - 2026-12-31
 
 ### Added

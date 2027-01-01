@@ -67,7 +67,6 @@ mutable struct ExplorerServer
     lock::ReentrantLock
     tablecache::Dict{String,Any}
     readonly::Bool
-    undo::Vector{Edit}           # oldest first
     synclock::ReentrantLock      # guards the fields below
     locals::Union{Nothing,ExplorerServer}       # for the variables where a debugger has stopped
     localsversion::Int           # the next version number for those variables
@@ -80,14 +79,14 @@ end
 
 const LOOPBACK = Sockets.IPv4("127.0.0.1")
 
-ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo) =
-    ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, undo, ReentrantLock(), nothing, 1, nothing, nothing, StandIns[], ReadRows[], LOOPBACK)
+ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly) =
+    ExplorerServer(http, port, token, tracker, clients, lock, tablecache, readonly, ReentrantLock(), nothing, 1, nothing, nothing, StandIns[], ReadRows[], LOOPBACK)
 
 const PROTOCOL_VERSION = 1
 
 function start_server(tracker::Tracker; port::Integer = 0, readonly::Bool = false, host::Sockets.IPAddr = LOOPBACK)
     token = Random.randstring(Random.RandomDevice(), 32)
-    srv = ExplorerServer(nothing, 0, token, tracker, Client[], ReentrantLock(), Dict{String,Any}(), readonly, Edit[])
+    srv = ExplorerServer(nothing, 0, token, tracker, Client[], ReentrantLock(), Dict{String,Any}(), readonly)
     srv.host = host
     srv.http = HTTP.listen!(string(host), port) do stream
         handle_stream(srv, stream)
@@ -184,8 +183,7 @@ end
 
 """
 Let go of the values kept for the windows if none is open, so that the user can free their memory.
-Called when a window closes, and after each request, which may have kept some after that. The list of
-edits to undo stays, for a page that is loaded again.
+Called when a window closes, and after each request, which may have kept some after that.
 """
 function release_unwatched!(srv::ExplorerServer)
     @lock srv.lock begin
@@ -346,8 +344,6 @@ function on_tracker_change(srv::ExplorerServer, added, changed, removed, command
         @lock srv.lock empty!(srv.tablecache)
     end
     (command || !isempty(changed) || !isempty(removed)) && _prune_readrows!(srv)
-    # The old values kept for undo must not outlive their variable.
-    isempty(removed) || @lock srv.lock filter!(e -> !(e.name in removed), srv.undo)
     broadcast_message(srv, Dict{String,Any}(
         "type" => "update",
         "added" => added,
@@ -510,8 +506,9 @@ function _edited_cell(srv::ExplorerServer, name, path)
     length(at) > 2 && (grid = Any[grid; Dict{String,Any}("s" => at, "r" => 1, "c" => 2)])
     row, col = at[1], length(at) == 1 ? 0 : at[2] - 1
     x = _resolve(srv, something(lookup(srv.tracker, name)), grid)
-    _viewkind(x) in (:grid, :table) && _editable(srv, name, grid, x) && editable_cell(x, row, col) || return nothing
-    return CellPlace(x, row, col, grid)
+    _viewkind(x) in (:grid, :table) && _editable(srv, name, grid, x) || return nothing
+    a, idx = _cell_location(x, row, col)
+    return editable_cell(a, idx) ? CellPlace(a, idx) : nothing
 end
 
 "Say in `d`, which has a page of the entries of `x`, which of them can be edited."
@@ -555,7 +552,7 @@ function _showsitself(srv::ExplorerServer, name)
 end
 
 "The types of messages that change a value."
-const EDITS = ("set_cell", "set_field", "set_value", "undo")
+const EDITS = ("set_cell", "set_field", "set_value")
 "Those that read no value, so they are answered at any time."
 const VALUELESS = ("list", "log", "refresh")
 
@@ -798,56 +795,6 @@ function _rescan(srv::ExplorerServer)
     return
 end
 
-function _record_edit(srv::ExplorerServer, e::Edit)
-    @lock srv.lock begin
-        push!(srv.undo, e)
-        length(srv.undo) > MAX_UNDO && popfirst!(srv.undo)
-    end
-    return
-end
-
-_undo_count(srv::ExplorerServer, name, tab) =
-    @lock srv.lock count(e -> e.name == name && e.tab == tab, srv.undo)
-
-"Undo the last edit made in a tab. An edit that can't be undone is dropped."
-function _undo!(srv::ExplorerServer, name::String, tab::String, from = nothing)
-    _check_writable(srv)
-    _check_idle(srv)
-    e = @lock srv.lock begin
-        i = findlast(e -> e.name == name && e.tab == tab, srv.undo)
-        i === nothing ? nothing : popat!(srv.undo, i)
-    end
-    e === nothing && throw(EditError("nothing to undo in this tab"))
-    found = lookup(srv.tracker, name)
-    found === nothing && throw(VariableGone(name))
-    root = something(found)
-    objectid(root) == e.root || throw(EditError("can't undo: `$name` was replaced after the edit"))
-    if e isa FieldEdit
-        x = _resolve(srv, root, e.path[1:end-1])
-        i = Int(last(e.path)["f"])::Int
-        v = undo_field!(x, i, e)
-        reply = _after_edit(srv, name, cellvalue(v), from)
-        return merge!(reply, Dict{String,Any}("path" => e.path, "field" => string(fieldname(typeof(x), i)), "undo" => _undo_count(srv, name, tab)))
-    end
-    if e isa EntryEdit
-        d = _resolve(srv, root, e.path[1:end-1])
-        key, _ = try
-            _find_entry(d, last(e.path)["k"])
-        catch
-            throw(EditError("can't undo: the entry is gone"))
-        end
-        v = undo_entry!(d, key, e)
-        reply = _after_edit(srv, name, cellvalue(v), from)
-        return merge!(reply, Dict{String,Any}("path" => e.path, "field" => _truncate(cellvalue_string(key), MAX_PREVIEW_CHARS), "undo" => _undo_count(srv, name, tab)))
-    end
-    x = _resolve(srv, root, e.path)
-    v = undo_cell!(x, e)
-    reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, e.row, e.col)), v), from)
-    # Where the edit was, so that the window can show it.
-    merge!(reply, Dict{String,Any}("path" => e.path, "row" => e.row, "col" => e.col, "undo" => _undo_count(srv, name, tab)))
-    return reply
-end
-
 # ---------------------------------------------------------------------------
 # Requests of the window, a function for each type of message
 #
@@ -891,7 +838,6 @@ function on_describe(srv::ExplorerServer, msg)
     isempty(note) || _add_note!(d, note)
     d["version"] = version_of(srv.tracker, name)
     d["declared"] = isempty(path) ? declaration(srv.tracker.mod, Symbol(name)) : ""
-    d["undo"] = _undo_count(srv, name, JSON.json(path))
     # Not if it is shown in another way than it should be.
     place = _edited_place(srv, name, path)
     d["editable"] = d["kind"] == string(_viewkind(x)) && (_editable(srv, name, path, x) || place !== nothing)
@@ -996,7 +942,7 @@ end
 
 """
 Change a cell. `msg` has the name, path, row (counted from 1 in the original order), col (from 0), the typed value, the
-version and cell value (`old`) that the window saw, and the path of the tab.
+version and cell value (`old`) that the window saw.
 """
 function on_set_cell(srv::ExplorerServer, msg)
     name, path, x = _target(srv, msg)
@@ -1004,21 +950,15 @@ function on_set_cell(srv::ExplorerServer, msg)
     _editable(srv, name, path, x) || throw(EditError("`$name` can't be edited here"))
     row, col = Int(msg["row"]), Int(msg["col"])
     check_shown(x, row, col, get(msg, "old", nothing))
-    root = objectid(something(lookup(srv.tracker, name)))
-    old = cell_content(x, row, col)
     _check_idle(srv)
     v = set_cell!(x, row, col, string(msg["value"]))
-    tab = JSON.json(get(msg, "tab", path))
-    _record_edit(srv, CellEdit(name, tab, root, path, row, col, old, v))
-    reply = _after_edit(srv, name, shownvalue(first(_cell_location(x, row, col)), v), get(msg, "from", nothing))
-    reply["undo"] = _undo_count(srv, name, tab)
-    return reply
+    return _after_edit(srv, name, shownvalue(first(_cell_location(x, row, col)), v), get(msg, "from", nothing))
 end
 
 """
 Change a field of a mutable struct, a value of a dictionary, or a cell that is open in its own tab. `msg` has the name,
-its path, the typed value, the version and the text (`old`) that the editor started with, the path of the tab, and the
-changes of a text's styling (see faces.jl).
+its path, the typed value, the version and the text (`old`) that the editor started with, and the changes of a text's
+styling (see faces.jl).
 """
 function on_set_field(srv::ExplorerServer, msg)
     name, path, _ = _target(srv, msg)
@@ -1027,14 +967,9 @@ function on_set_field(srv::ExplorerServer, msg)
     old = place_value(place)
     edit_text(old) == get(msg, "old", nothing) ||
         throw(EditError("this $(placename(place)) changed since this tab loaded it. The tab now shows its new value."))
-    root = objectid(something(lookup(srv.tracker, name)))
     _check_idle(srv)
     v = set_place!(place, string(msg["value"]), restyle(old, _steps(msg)))
-    tab = JSON.json(get(msg, "tab", path))
-    _record_edit(srv, place_edit(place, name, tab, root, path, old, v))
-    reply = _after_edit(srv, name, cellvalue(v), get(msg, "from", nothing))
-    reply["undo"] = _undo_count(srv, name, tab)
-    return reply
+    return _after_edit(srv, name, cellvalue(v), get(msg, "from", nothing))
 end
 
 """
@@ -1049,11 +984,6 @@ function on_restyle(srv::ExplorerServer, msg)
     reply = style_info(s)
     reply["face"] = face_info(s, Int(msg["from"]), Int(msg["to"]))
     return reply
-end
-
-"Undo the last edit of a cell, field or entry that was made in the tab with this name and path."
-function on_undo(srv::ExplorerServer, msg)
-    return _undo!(srv, string(msg["name"]), JSON.json(something(get(msg, "path", nothing), Any[])), get(msg, "from", nothing))
 end
 
 """
@@ -1086,7 +1016,6 @@ const HANDLERS = Dict{String,Function}(
     "set_cell" => on_set_cell,
     "set_field" => on_set_field,
     "restyle" => on_restyle,
-    "undo" => on_undo,
     "set_value" => on_set_value,
 )
 

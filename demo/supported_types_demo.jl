@@ -72,7 +72,7 @@ a_string = "Hello, world!"
 a_long_text = join(("Line $i: the quick brown fox jumps over the lazy dog." for i in 1:200), '\n')
 
 # ---------------------------------------------------------------------------
-# Vectors and matrices. Double-click a cell to edit it, and Ctrl+Z to undo. Summary shows
+# Vectors and matrices. Double-click a cell to edit it. Summary shows
 # statistics and plots. Right-click a header to format numbers.
 
 vector_floats = randn(10_000)
