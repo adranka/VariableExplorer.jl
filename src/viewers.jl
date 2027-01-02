@@ -648,6 +648,23 @@ _matrix(@nospecialize(x)) = x isa AbstractMatrix ? x : throw(EntryGone())
 
 _notread(@nospecialize(x)) = throw(ArgumentError("What was read is no longer kept. To read what is left, open the variable again."))
 
+"The value of a path step `{\"a\": …}` or `{\"t\": …}`: what a cell of an array or table holds."
+function cell_step(@nospecialize(x), step)
+    if haskey(step, "a")
+        p = Int.(step["a"])
+        length(p) == ndims(x) ||
+            throw(ArgumentError("a $(ndims(x))-dimensional array has no element $(Tuple(p))"))
+        return _element_at(x, map(_at, axes(x), Tuple(p))...)
+    end
+    i, j = Int.(step["t"])
+    # A vector of rows: index the row, without building the columns.
+    x isa AbstractVector && return Tables.getcolumn(_element_at(x, firstindex(x) + i - 1), j)
+    _check_readable(x)
+    cols = Tables.columns(x)
+    col = Tables.getcolumn(cols, collect(Tables.columnnames(cols))[j])
+    return _element_at(col, firstindex(col) + i - 1)
+end
+
 """
 Follow `path` from `x` to the value it names. `pivot` makes pivot tables, `section` the
 sections of a value and `block` blocks of cells, or they find them in a cache. `rows` finds the rows
@@ -664,24 +681,10 @@ function resolve_path(@nospecialize(x), path; pivot = pivot_step, section = (x, 
             x = _entry(x, step["k"])
         elseif haskey(step, "e")
             x = _element(x, step["e"])
-        elseif haskey(step, "a")
-            p = Int.(step["a"])
-            length(p) == ndims(x) ||
-                throw(ArgumentError("a $(ndims(x))-dimensional array has no element $(Tuple(p))"))
-            x = _element_at(x, map(_at, axes(x), Tuple(p))...)
+        elseif haskey(step, "a") || haskey(step, "t")
+            x = cell_step(x, step)
         elseif haskey(step, "s")
             x = array_slice(x, step["s"], Int(step["r"]), Int(step["c"]))
-        elseif haskey(step, "t")
-            i, j = Int.(step["t"])
-            if x isa AbstractVector
-                # A vector of rows: index the row, without building the columns.
-                x = Tables.getcolumn(_element_at(x, firstindex(x) + i - 1), j)
-            else
-                _check_readable(x)
-                cols = Tables.columns(x)
-                col = Tables.getcolumn(cols, collect(Tables.columnnames(cols))[j])
-                x = _element_at(col, firstindex(col) + i - 1)
-            end
         elseif haskey(step, "rows")
             x = block(x, step)
         elseif haskey(step, "read")

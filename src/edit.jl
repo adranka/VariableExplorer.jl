@@ -632,6 +632,10 @@ function duplicate_variable!(mod::Module, name::AbstractString, @nospecialize(x)
     kind in duplicate_kinds(x) || throw(EditError("`$name` can't be duplicated as `$kind`"))
     v = kind == "alias" ? x : _duplicate(name, x, kind == "copy" ? copy : deepcopy)
     ready()
+    return _new_variable!(mod, sym, v)
+end
+
+function _new_variable!(mod::Module, sym::Symbol, @nospecialize(v))
     result = assign_variables!(mod, [sym => v])
     isempty(result.skipped) || throw(EditError("can't set `$sym`: $(only(result.skipped)["reason"])"))
     return String(sym)

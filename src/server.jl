@@ -559,7 +559,7 @@ function _showsitself(srv::ExplorerServer, name)
 end
 
 "The types of messages that change a value."
-const EDITS = ("set_cell", "set_cells", "set_field", "set_value", "rename_column", "duplicate")
+const EDITS = ("set_cell", "set_cells", "set_field", "set_value", "rename_column", "duplicate", "extract")
 "Those that read no value, so they are answered at any time."
 const VALUELESS = ("list", "log", "refresh")
 
@@ -1102,6 +1102,84 @@ function on_duplicate(srv::ExplorerServer, msg)
     return new
 end
 
+"""
+What a new variable from a part of a tab can be (see `extract_choices`). `msg` has the name, path and version, and `part`:
+- `"cell"`, the one that the path leads to,
+- `"cells"`, those of `range`, which with `sort` and `filter` is as in a `set_cells` message, but may go past the last row
+  and have names of columns,
+- or `"mask"`, whether each row matches `filter`.
+"""
+function on_extract_info(srv::ExplorerServer, msg)
+    _check_extract(srv, msg)
+    msg["part"] == "mask" && return [Dict{String,Any}("shape" => nothing, "kind" => "copy", "type" => typestring(falses(0)))]
+    if msg["part"] == "cell"
+        v = _extracted_cell(srv, msg)
+        return [Dict{String,Any}("shape" => nothing, "kind" => kind, "type" => _attempt(typestring, v, "?")) for kind in duplicate_kinds(v)]
+    end
+    return extract_choices(_extracted_cells(srv, msg)...)
+end
+
+"Set a new variable, with the typed name `value`, to a part of a tab. `msg` is as for `on_extract_info`, with one of its choices."
+function on_extract(srv::ExplorerServer, msg)
+    _check_extract(srv, msg)
+    mod, name, part = srv.tracker.mod, string(msg["name"]), msg["part"]
+    sym = _newname(mod, string(msg["value"]))
+    kind = string(msg["kind"])
+    if part == "mask"
+        _, x, cols = _extracted_table(srv, msg)
+        v = row_mask(_shown_rows(srv, name, msg["path"], x, msg), _rowcount(cols))
+    elseif part == "cell"
+        v = _extracted_cell(srv, msg)
+        kind in duplicate_kinds(v) || throw(EditError("this cell can't be used as `$kind`"))
+        kind == "alias" || (v = _duplicate(name, v, kind == "copy" ? copy : deepcopy))
+    else
+        cells = _extracted_cells(srv, msg)
+        kind in ("alias", "view", "copy", "deepcopy") || throw(ArgumentError("unknown kind `$kind`"))
+        share = kind in ("alias", "view")
+        v = _duplicate(name, nothing, _ -> extract_cells(cells...; share, matrix = get(msg, "shape", nothing) == "matrix"))
+        v === nothing && throw(EditError("these cells can't share memory with `$name`"))
+        kind == "deepcopy" && (v = _duplicate(name, v, deepcopy))
+    end
+    _check_idle(srv)
+    new = _new_variable!(mod, sym, v)
+    _rescan(srv)
+    return new
+end
+
+function _check_extract(srv::ExplorerServer, msg)
+    srv.session === nothing || throw(EditError("the variables of a stopped program can't be added to"))
+    return _check_edit(srv, string(msg["name"]), msg)
+end
+
+"What a cell holds itself, not what it is shown as."
+function _extracted_cell(srv::ExplorerServer, msg)
+    path = msg["path"]
+    _, _, x = _target(srv, merge(msg, Dict{String,Any}("path" => path[1:end-1])))
+    return cell_step(x, last(path))
+end
+
+function _extracted_table(srv::ExplorerServer, msg)
+    name, path, x = _target(srv, msg)
+    kind = _viewkind(x)
+    kind in (:grid, :table) || throw(EditError("`$name` is not shown as a grid"))
+    return name, x, kind === :table ? _columns(srv, name, path, x) : nothing
+end
+
+"The first arguments of `extract_cells` for a message."
+function _extracted_cells(srv::ExplorerServer, msg)
+    name, x, cols = _extracted_table(srv, msg)
+    shown = _shown_rows(srv, name, msg["path"], x, msg)
+    ncols = cols === nothing ? size(x, 2) : length(Tables.columnnames(cols))
+    range = msg["range"]
+    picked = get(range, "cols", nothing)
+    # A tab of a column knows it by name.
+    place(j) = j isa AbstractString ? something(cols === nothing ? nothing : findfirst(==(Symbol(j)), collect(Symbol, Tables.columnnames(cols))), 0) - 1 : Int(j)
+    js = picked === nothing ? collect(0:ncols-1) : Int[place(j) for j in picked]
+    r0, r1 = Int(range["r0"]), min(Int(range["r1"]), length(shown))
+    0 <= r0 <= r1 && !isempty(js) && allunique(js) && all(in(0:ncols-1), js) || throw(EditError("some of these cells no longer exist"))
+    return x, cols, shown[r0+1:r1], js
+end
+
 "The function that answers each type of message."
 const HANDLERS = Dict{String,Function}(
     "list" => on_list,
@@ -1123,6 +1201,8 @@ const HANDLERS = Dict{String,Function}(
     "rename_column" => on_rename_column,
     "duplicate_kinds" => on_duplicate_kinds,
     "duplicate" => on_duplicate,
+    "extract_info" => on_extract_info,
+    "extract" => on_extract,
 )
 
 "The data to reply to a message of this `type`."

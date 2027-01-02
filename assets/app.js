@@ -408,7 +408,7 @@ function initVariableList() {
   });
 }
 
-// Ask for the name of a duplicate, and how to make it. The dialog stays open if Julia refuses the name.
+// Ask for the name of a duplicate, and how to make it.
 async function duplicateVariable(ref) {
   let kinds;
   try {
@@ -417,47 +417,125 @@ async function duplicateVariable(ref) {
     toast(errorText(err.message), true);
     return;
   }
+  const option = (value, label, code, text) => {
+    const off = !kinds.includes(value);
+    return { value, label, code: (name) => `${name} = ${code}`, text: off ? 'This type has no method for copy.' : text, off };
+  };
+  await newVariableDialog({
+    question: `Duplicate ${ref.name} as`,
+    start: freeName(`${ref.name}_copy`),
+    button: 'Duplicate',
+    // Of a value in which nothing can change, all are the same.
+    groups: () => (kinds.length === 1 ? [] : [{
+      id: 'kind',
+      legend: 'How to duplicate it',
+      picked: ['copy', 'deepcopy', 'alias'].find((kind) => kinds.includes(kind)),
+      options: [
+        option('alias', 'Alias', ref.name, 'Another name for the same object. A change inside one shows in both.'),
+        option('copy', 'Shallow copy', `copy(${ref.name})`, 'Copies the outer object. What is inside it, such as arrays in an array, is still shared.'),
+        option('deepcopy', 'Deep copy', `deepcopy(${ref.name})`, 'Copies everything inside too, so nothing is shared.'),
+      ],
+    }]),
+    busy: `Duplicating ${ref.name}…`,
+    create: (value, { kind = 'alias' }) => request('duplicate', { ...ref, value, kind }),
+    done: (name) => `Duplicated ${ref.name} as ${name}`,
+  });
+}
+
+// Ask for the name of a variable made from a part of a tab, and how to make it. `part` is what Julia is told of it (see
+// `on_extract_info`), `what` what it is called here, `start` a name for it, and `show` goes to it.
+async function extractVariable(part, what, start, show = showVariable) {
+  let choices;
+  try {
+    choices = await request('extract_info', part);
+  } catch (err) {
+    toast(errorText(err.message), true);
+    return;
+  }
+  const { name: from } = part;
+  const shapes = [...new Set(choices.map((c) => c.shape))];
+  const KINDS = {
+    alias: ['Alias', `The same object, not a copy. A change inside one shows in both.${part.part === 'cell' ? '' : ` Adding or removing elements can break ${from}.`}`],
+    view: ['View', `Shares memory with ${from}. A change inside one shows in both.`],
+    copy: ['Shallow copy', 'A change of its elements doesn\'t show in the other. What is inside them, such as arrays in an array, is still shared.'],
+    deepcopy: ['Deep copy', 'Copies everything inside too, so nothing is shared.'],
+  };
+  await newVariableDialog({
+    question: `New variable from ${what}`,
+    start: freeName(start),
+    button: 'Create',
+    groups: ({ shape = shapes[0] }) => {
+      const kinds = choices.filter((c) => c.shape === shape);
+      return [
+        ...(shapes.length > 1 ? [{ id: 'shape', legend: 'Shape', picked: shape, options: shapes.map((value) => ({ value, label: value === 'vector' ? 'Vector' : 'Matrix' })) }] : []),
+        // With only one way there is nothing to choose, but its type is shown.
+        { id: 'kind', legend: 'How to make it', picked: kinds[0].kind, note: kinds.length === 1 ? kinds[0].type : null,
+          options: kinds.map(({ kind, type }) => ({ value: kind, label: KINDS[kind][0], code: () => type, text: KINDS[kind][1] })) },
+      ];
+    },
+    busy: `Creating a variable from ${from}…`,
+    create: (value, { shape = shapes[0], kind }) => request('extract', { ...part, value, shape, kind }),
+    done: (name) => `Created ${name}`,
+    show,
+  });
+}
+
+// `name`, or if a variable has it already, with a number behind it.
+function freeName(name) {
   const { vars } = scopes[''];
-  let start = `${ref.name}_copy`;
-  for (let i = 2; vars.has(start); i++) start = `${ref.name}_copy${i}`;
+  let free = name;
+  for (let i = 2; vars.has(free); i++) free = `${name}${i}`;
+  return free;
+}
+
+// Ask for the name of a new variable, and once it exists go to it with `show`, by default in the list. `groups` gives the choices to make: of each its
+// `id`, `legend`, `options` and the value of the one that is `picked` at first, or a `note` in place of the options. It is called
+// again with what was picked when that changes. `create` gets the name and what was picked. The dialog stays open if Julia
+// refuses the name.
+async function newVariableDialog({ question, start, button: action, groups, busy, create, done: message, show = showVariable }) {
   const ids = { title: newId(), error: newId() };
   const input = el('input', { class: 'mono', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Name of the new variable', 'aria-describedby': ids.error });
   input.value = start;
   const error = el('p', { id: ids.error, class: 'problem', role: 'alert' });
-  const picked = ['copy', 'deepcopy', 'alias'].find((kind) => kinds.includes(kind));
-  const codes = [];
-  const choice = ({ kind, label, code, text }) => {
-    const can = kinds.includes(kind);
-    const radio = el('input', { type: 'radio', name: ids.title, value: kind });
-    radio.checked = kind === picked;
-    radio.disabled = !can;
-    const shown = el('span', { class: 'mono' });
-    codes.push(() => { shown.textContent = `${input.value.trim() || '…'} = ${code}`; });
-    return el('label', { class: can ? 'choice' : 'choice off' }, radio, el('span', {}, `${label}: `, shown, el('span', { class: 'muted' }, can ? text : 'This type has no method for copy.')));
-  };
-  // Of a value in which nothing can change, all are the same.
-  const choices = kinds.length === 1 ? null : el('fieldset', {}, el('legend', {}, 'How to duplicate it'), ...[
-    { kind: 'alias', label: 'Alias', code: ref.name, text: 'Another name for the same object. A change inside one shows in both.' },
-    { kind: 'copy', label: 'Shallow copy', code: `copy(${ref.name})`, text: 'Copies the outer object. What is inside it, such as arrays in an array, is still shared.' },
-    { kind: 'deepcopy', label: 'Deep copy', code: `deepcopy(${ref.name})`, text: 'Copies everything inside too, so nothing is shared.' },
-  ].map(choice));
+  const picks = {};
+  const host = el('div', { class: 'choices' });
+  let codes = [];
   const drawCodes = () => codes.forEach((draw) => draw());
-  drawCodes();
+  const draw = () => {
+    codes = [];
+    const focused = host.contains(document.activeElement) ? document.activeElement : null;
+    const at = focused && [focused.dataset.group, focused.value];
+    host.replaceChildren(...groups(picks).map(({ id, legend, options, picked, note }) => {
+      if (!options.some((o) => o.value === picks[id] && !o.off)) picks[id] = picked;
+      if (note) return el('p', { class: 'muted' }, 'Type: ', el('span', { class: 'mono' }, note));
+      return el('fieldset', {}, el('legend', {}, legend), ...options.map(({ value, label, code, text, off }) => {
+        const radio = el('input', { type: 'radio', name: `${ids.title}-${id}`, value, 'data-group': id });
+        radio.checked = value === picks[id];
+        radio.disabled = !!off;
+        radio.addEventListener('change', () => { picks[id] = value; draw(); });
+        const shown = el('span', { class: 'mono' });
+        if (code) codes.push(() => { shown.textContent = code(input.value.trim() || '…'); });
+        return el('label', { class: off ? 'choice off' : 'choice' }, radio, el('span', {}, code ? `${label}: ` : label, shown, text ? el('span', { class: 'muted' }, text) : null));
+      }));
+    }));
+    drawCodes();
+    if (at) [...host.querySelectorAll('input')].find((r) => r.dataset.group === at[0] && r.value === at[1])?.focus();
+  };
+  draw();
   input.addEventListener('input', () => { drawCodes(); error.textContent = ''; });
-  const button = el('button', { class: 'primary' }, 'Duplicate');
+  const button = el('button', { class: 'primary' }, action);
   const close = () => { box.close(); box.remove(); };
   const submit = async (e) => {
     e.preventDefault();
     if (button.disabled) return;
     button.disabled = true;
     error.textContent = '';
-    const kind = choices ? choices.querySelector('input:checked').value : 'alias';
-    const done = working(`Duplicating ${ref.name}…`);
+    const done = working(busy);
     try {
-      const name = await request('duplicate', { ...ref, value: input.value, kind });
+      const name = await create(input.value, picks);
       close();
-      toast(`Duplicated ${ref.name} as ${name}`);
-      showVariable(name);
+      toast(message(name));
+      show(name);
     } catch (err) {
       // It may have been closed meanwhile.
       if (box.isConnected) { error.textContent = errorText(err.message); input.focus(); } else toast(errorText(err.message), true);
@@ -467,7 +545,7 @@ async function duplicateVariable(ref) {
     }
   };
   const box = el('dialog', { class: 'confirm', 'aria-labelledby': ids.title, oncancel: close },
-    el('form', { onsubmit: submit }, el('p', { id: ids.title }, `Duplicate ${ref.name} as`), input, error, choices,
+    el('form', { onsubmit: submit }, el('p', { id: ids.title }, question), input, error, host,
       el('div', {}, el('button', { type: 'button', onclick: close }, 'Cancel'), button)));
   document.body.append(box);
   box.showModal();
@@ -475,13 +553,58 @@ async function duplicateVariable(ref) {
   input.select();
 }
 
+// Make what a tab shows a variable of its own, if it is a part of an array or table: a block of cells, a row, a column, a cell,
+// or the rows behind a cell of a pivot table. The tab then shows that variable. Returns the items for the tab's menu.
+function tabVariableItem(tab) {
+  const path = tab.rootPath, step = path[path.length - 1];
+  if (READONLY || tab.ref.scope || tab.pivot || !tab.desc || !step) return [];
+  const all = { r0: 0, r1: Number.MAX_SAFE_INTEGER };
+  const columnName = (col) => (typeof col === 'number' ? `col${col}` : col);
+  const inside = path.slice(0, -1);
+  let part, end;
+  if (step.rows || step.d) {
+    part = { path, part: 'cells', range: all };
+    end = step.d ? 'rows' : step.cols?.length === 1 ? columnName(step.cols[0]) : 'part';
+  } else if (step.row) {
+    part = { path: inside, part: 'cells', range: { r0: step.row - 1, r1: step.row } };
+    end = 'row';
+  } else if (step.col) {
+    // Columns of a matrix are counted from 1 in a path, and from 0 in a range.
+    part = { path: inside, part: 'cells', range: { ...all, cols: [typeof step.col === 'number' ? step.col - 1 : step.col] } };
+    end = columnName(step.col);
+  } else if (step.a || step.t) {
+    part = { path, part: 'cell' };
+    end = 'cell';
+  } else return [];
+  const show = (name) => { if (tabs.has(tab.key)) retargetTab(tab, name); else showVariable(name); };
+  return [{ label: 'New variable from this tab…', action: () => extractVariable({ ...tab.ref, ...part, version: tab.desc.version }, tab.rootTitle, partName(tab.ref, end), show) }];
+}
+
+// Put a tab of the variable `name`, which holds what `old` shows, in its place.
+function retargetTab(old, name) {
+  const ref = { name, scope: '' }, key = tabKey(ref, []);
+  focusPane(old.pane);
+  const tab = new Tab(key, ref, [], name);
+  tabs.set(key, tab);
+  moveTab(tab, old.button);
+  // It has the same columns, unless a single one became a vector.
+  if (old.desc.kind === 'table' && old.desc.ncols > 1) Object.assign(tab, { view: old.view, gridState: old.gridState, formats: old.formats });
+  activateTab(key);
+  closeTab(old.key);
+  showVariable(name, false);
+  tab.tabEl.focus({ preventScroll: true });
+}
+
+// A name for a variable made from a part of `ref`.
+function partName(ref, end) { return `${ref.name}_${end}`.normalize('NFC').replace(/[^\p{L}\p{N}_]+/gu, '_').replace(/_+$/, ''); }
+
 // Select a variable of the module in the list and go to it, if it is shown.
-function showVariable(name) {
+function showVariable(name, focus = true) {
   const node = shownScope ? null : varApi.getRowNode(name);
   if (!node?.displayed) return;
   varSelection.only(node);
   varApi.ensureIndexVisible(node.rowIndex);
-  varApi.setFocusedCell(node.rowIndex, 'name');
+  if (focus) varApi.setFocusedCell(node.rowIndex, 'name');
 }
 
 function setVariables(scope, title, list, refreshed) {
@@ -866,6 +989,7 @@ function showTabMenu(tab, ev) {
   const move = (next) => () => { moveTab(tab, next); tab.button.scrollIntoView({ block: 'nearest', inline: 'nearest' }); };
   showMenu(ev, [
     ...(tab.temporary ? [{ label: 'Keep open', action: () => tab.setTemporary(false) }] : []),
+    ...tabVariableItem(tab),
     ...(left.length ? [{ label: 'Move left', hint: 'Ctrl+Shift+PgUp', action: move(tab.button.previousElementSibling) }] : []),
     ...(right.length ? [{ label: 'Move right', hint: 'Ctrl+Shift+PgDn', action: move(tab.button.nextElementSibling?.nextElementSibling ?? null) }] : []),
     ...(canSplit() ? [
@@ -2208,6 +2332,30 @@ class Tab {
         { label: `Clear ${count}`, hint: 'Delete', action: () => fillCells(null, box) },
       ];
     };
+    // The parts that can become a variable of their own: what is selected, or else the cell, and its row and column, in `at`. The rows
+    // are those shown, with this sorting and these filters, and the version tells Julia if they are others by then.
+    const newVariableItem = (ev, at) => {
+      // A debugger's locals can't be added to.
+      if (READONLY || pivot || this.ref.scope) return [];
+      const { sort = [], filter = [] } = this.view || {};
+      const base = { ...this.ref, path: this.gridPath(), version: this.desc.version };
+      const item = (label, what, name, part) => ({ label, action: () => extractVariable({ ...base, ...part }, what, partName(this.ref, name)) });
+      const cells = (label, what, name, r0, r1, cols) => item(label, what, name, { part: 'cells', range: { r0, r1, ...(cols && { cols }) }, sort, filter });
+      const columnName = (j) => (isTable ? d.columns[j].name : `col${d.colfirst + j}`);
+      const j = at.colId == null ? undefined : colIndex.get(at.colId);
+      const items = [];
+      if (at.cells && selection.isBlock()) {
+        const { r0, r1 } = selection.box, cols = selectedColumns();
+        const size = selectionSize();
+        items.push(cells(`Selected ${size} cells`, `${size} cells of ${this.title}`, hasLines && cols?.length === 1 ? columnName(cols[0]) : 'part', r0, r1 + 1, cols));
+      } else if (at.cell) items.push(item('Cell', at.cell.title, 'cell', { path: at.cell.path, part: 'cell' }));
+      const END = Number.MAX_SAFE_INTEGER;
+      if (hasLines && at.row != null) items.push(cells('Row', `a row of ${this.title}`, 'row', at.row, at.row + 1));
+      if (hasLines && j !== undefined) items.push(cells(this.view ? 'Column, of the rows shown' : 'Column', `column ${isTable ? columnName(j) : d.colfirst + j} of ${this.title}`, columnName(j), 0, END, [j]));
+      if (this.view) items.push(cells('All rows shown', `the rows shown of ${this.title}`, filter.length ? 'filtered' : 'sorted', 0, END));
+      if (filter.length) items.push(item('Mask of the filter', `the rows of ${this.title} that match the filter`, 'mask', { part: 'mask', filter }));
+      return items.length ? [{ label: 'New variable from…', action: () => showMenu(ev, items) }] : [];
+    };
     const openItem = (label, to) => (to ? [{ label, action: () => openTab(this.ref, to.path, to.title) }] : []);
     // A vector has no rows or columns to tell from its cells and the whole.
     const hasLines = isTable || d.ndims > 1;
@@ -2222,6 +2370,7 @@ class Tab {
       const items = pivot ? [] : [{ label: 'Summary and plots', action: () => this.openSummary(colIndex.get(colId)) }];
       items.unshift(...openItem('Open column in new tab', this.linePath('col', { column: { getColId: () => colId } }, colIndex, rowfirst, isTable)));
       if (hasLines) items.push({ label: 'Copy column', action: () => copyColumn(colId) });
+      items.push(...newVariableItem(ev, { colId }));
       if (d.canrename) items.push({ label: 'Rename column…', action: () => this.renameColumn(d.columns[colIndex.get(colId)].name) });
       items.push(columnLayoutItem(ev, this.gridApi, colId, !pivot));
       if (canFormat(colId)) formatMenu(ev, colId, items);
@@ -2282,6 +2431,7 @@ class Tab {
             ? { label: `Copy ${selectionSize()} cells`, hint: 'Ctrl+C', action: copySelection }
             : { label: 'Copy cell', hint: 'Ctrl+C', action: () => copyText(cellText(e), 'Copied the cell') },
           ...changeItems(e),
+          ...newVariableItem(e.event, { cells: true, cell: open, row: e.data ? e.rowIndex : null, colId: e.column.getColId() }),
           ...(hasLines && e.data ? [{ label: 'Copy row', action: () => copyValue({ ...t, range: { r0: e.rowIndex, r1: e.rowIndex + 1 }, what: 'the row' }) }] : []),
           ...(hasLines && colIndex.has(e.column.getColId()) ? [{ label: 'Copy column', action: () => copyColumn(e.column.getColId()) }] : []),
           { label: t.view ? 'Copy all rows shown' : 'Copy all', action: () => copyValue(t) },

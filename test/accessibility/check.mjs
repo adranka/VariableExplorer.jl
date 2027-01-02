@@ -491,6 +491,128 @@ const keyboard = {
     assert.equal(await dialog.getByRole('radio').count(), 0);
     await page.keyboard.press('Escape');
   },
+  'a new variable is made from a part of a tab': async (page) => {
+    const dialog = page.locator('dialog');
+    const input = dialog.getByLabel('Name of the new variable');
+    const item = (name) => page.getByRole('menuitem', { name });
+    const create = async (name) => {
+      await input.fill(name);
+      await page.keyboard.press('Enter');
+      await message(page, new RegExp(`Created ${name}`));
+      await dialog.waitFor({ state: 'detached' });
+      await until(async () => assert.deepEqual(await page.evaluate(() => varSelection.rows().map((n) => n.id)), [name]));
+    };
+    // The new variable may have scrolled the list, and the tab that was open before is shown until the new one is.
+    const go = async (name) => { await page.evaluate((n) => varApi.ensureNodeVisible(varApi.getRowNode(n)), name); await open(page, name); await until(async () => assert.equal(await page.evaluate(() => activeTab().ref.name), name)); await body(page).locator('.ag-row .ag-cell').first().waitFor(); };
+    const type = (name) => page.evaluate((n) => scopes[''].vars.get(n).type, name);
+    // A whole column, from its header.
+    await go('a_table');
+    const header = body(page).locator('.ag-header-cell[role="columnheader"][col-id="col:revenue"]');
+    await header.focus();
+    await page.keyboard.press('Shift+F10');
+    await item('New variable from…').press('Enter');
+    await item('Column').press('Enter');
+    await focused(page, { tag: 'INPUT', label: 'Name of the new variable' });
+    assert.equal(await input.inputValue(), 'a_table_revenue');
+    assert.ok(await dialog.getByRole('radio', { name: /^Alias: Vector\{Float64\}/ }).isChecked());
+    assert.equal(await dialog.getByRole('radio').count(), 2);      // a deep copy of numbers is no different
+    await axe(page, 'new variable dialog');
+    await create('x_column');
+    assert.equal(await type('x_column'), 'Vector{Float64}');
+    // What a filter leaves, and its mask.
+    await go('a_table');
+    await page.evaluate(() => activeTab().gridApi.setFilterModel({ 'col:region': { filterType: 'text', type: 'equals', filter: 'n' } }));
+    await until(async () => assert.match(await body(page).textContent(), /10 of 30 rows shown/));
+    for (const [label, name] of [['All rows shown', 'x_filtered'], ['Mask of the filter', 'x_mask']]) {
+      await header.focus();
+      await page.keyboard.press('Shift+F10');
+      await item('New variable from…').press('Enter');
+      await item(label).press('Enter');
+      await input.waitFor();
+      if (name === 'x_mask') {
+        assert.equal(await dialog.getByRole('radio').count(), 0);
+        assert.match(await dialog.textContent(), /Type: BitVector/);
+        await axe(page, 'dialog without choices');
+      }
+      await create(name);
+    }
+    await until(async () => assert.match(await page.evaluate(() => scopes[''].vars.get('x_filtered').size), /^10×4/));
+    // A part of a column of a matrix, as a vector or a matrix.
+    await go('a_matrix');
+    await body(page).locator('.ag-row[row-index="1"] .ag-cell').nth(1).click();
+    await page.keyboard.press('Shift+ArrowDown');
+    await page.keyboard.press('Shift+F10');
+    await item('New variable from…').press('Enter');
+    await item('Selected 2×1 cells').press('Enter');
+    assert.ok(await dialog.getByRole('radio', { name: 'Vector', exact: true }).isChecked());
+    assert.ok(await dialog.getByRole('radio', { name: /^View: SubArray/ }).isChecked());
+    await dialog.getByRole('radio', { name: /^Shallow copy: Vector/ }).check();
+    await dialog.getByRole('radio', { name: 'Vector', exact: true }).focus();
+    await page.keyboard.press('ArrowDown');
+    await until(async () => assert.equal(await page.evaluate(() => document.activeElement.value), 'matrix'));
+    assert.ok(await dialog.getByRole('radio', { name: /^Shallow copy: Matrix/ }).isChecked());
+    const [shape, kind] = await dialog.locator('fieldset').evaluateAll((l) => l.map((n) => n.getBoundingClientRect()));
+    assert.ok(kind.top >= shape.bottom);      // below each other
+    await axe(page, 'dialog with shapes');
+    await create('x_part');
+    assert.equal(await type('x_part'), 'Matrix{Float64}');
+    // A cell. Closing the dialog gives the focus back.
+    await go('a_matrix');
+    await body(page).locator('.ag-row[row-index="1"] .ag-cell').nth(1).click();
+    await page.keyboard.press('Shift+F10');
+    await item('New variable from…').press('Enter');
+    await item('Cell').press('Enter');
+    await input.waitFor();
+    assert.match(await dialog.textContent(), /a_matrix\[2, 1\].*Type: Float64/);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    await until(async () => assert.ok((await focus(page)).row));
+  },
+  'a new variable takes the place of a tab': async (page) => {
+    const dialog = page.locator('dialog');
+    const input = dialog.getByLabel('Name of the new variable');
+    const titles = () => page.evaluate(() => [...document.querySelectorAll('[role="tab"]')].map((t) => t.title));
+    const shows = (name) => until(async () => assert.equal(await page.evaluate(() => activeTab().desc && activeTab().ref.name + JSON.stringify(activeTab().path)), `${name}[]`));
+    const convert = async (name) => {
+      await page.locator('[role="tab"][aria-selected="true"]').focus();
+      await page.keyboard.press('Shift+F10');
+      await page.getByRole('menuitem', { name: 'New variable from this tab…' }).press('Enter');
+      await input.waitFor();
+      const start = await input.inputValue();
+      await input.fill(name);
+      await page.keyboard.press('Enter');
+      await dialog.waitFor({ state: 'detached' });
+      await shows(name);
+      return start;
+    };
+    // A block of a table, between two other tabs, keeps its place and its sorting.
+    await open(page, 'a_table');
+    await body(page).locator('.ag-row[row-index="0"] .ag-cell[col-id="col:region"]').click();
+    for (const key of ['Shift+ArrowDown', 'Shift+ArrowDown', 'Shift+ArrowRight', 'Shift+F10']) await page.keyboard.press(key);
+    await page.getByRole('menuitem', { name: 'Open 3×2 selection in new tab' }).press('Enter');
+    await until(async () => assert.equal(await page.evaluate(() => activeTab().path.length && activeTab().desc?.nrows), 3));
+    await page.evaluate(() => { const t = activeTab().key; openTab({ name: 'a_matrix', scope: '' }, [], 'a_matrix'); activateTab(t); });
+    await page.evaluate(() => activeTab().gridApi.applyColumnState({ state: [{ colId: 'col:revenue', sort: 'desc' }] }));
+    await until(async () => assert.equal(await page.evaluate(() => activeTab().view?.sort.length), 1));
+    assert.equal(await convert('y_block'), 'a_table_part');
+    assert.deepEqual(await titles(), ['a_table', 'y_block', 'a_matrix']);
+    await focused(page, { role: 'tab', label: 'y_block' });
+    await until(async () => assert.equal(await body(page).locator('.ag-row[row-index="0"] .ag-cell[col-id="col:revenue"]').textContent(), '3.0'));
+    assert.deepEqual(await page.evaluate(() => varSelection.rows().map((n) => n.id)), ['y_block']);
+    await axe(page, 'tab of a new variable');
+    // A tab of a whole variable has no such item.
+    await page.keyboard.press('Shift+F10');
+    await page.getByRole('menuitem', { name: /Ctrl\+W/ }).waitFor();
+    assert.equal(await page.getByRole('menuitem', { name: 'New variable from this tab…' }).count(), 0);
+    await page.keyboard.press('Escape');
+    // A column, a row and a cell.
+    for (const [path, name, start] of [[[{ col: 'n' }], 'y_column', 'a_table_n'], [[{ row: 2 }], 'y_row', 'a_table_row'], [[{ t: [2, 1] }], 'y_cell', 'a_table_cell']]) {
+      await page.evaluate((p) => openTab({ name: 'a_table', scope: '' }, p, 'a part'), path);
+      await until(async () => assert.ok(await page.evaluate(() => activeTab().title === 'a part' && !!activeTab().desc)));
+      assert.equal(await convert(name), start);
+    }
+    await until(async () => assert.deepEqual(await page.evaluate(() => ['y_column', 'y_row'].map((n) => scopes[''].vars.get(n).size)), ['30', '1×4']));
+  },
   'a value of a dictionary is edited in a tree': async (page) => {
     await open(page, 'small_dict');
     const shows = (text) => until(async () => assert.ok((await body(page).locator('[role="treeitem"] .val').first().textContent()).endsWith(text)));
@@ -1249,9 +1371,9 @@ async function runCheck({ name, colorScheme = 'light', run }) {
 await runCheck({ name: 'the page starts', run: async () => {} });
 if (failed) checks.length = 0;
 
-// A few at a time, but those of slow tabs on their own, as an edit made in another check loads all tabs again. So is the one
-// that adds a variable, as others count them.
-const alone = (c) => /slow to load|outdated tab|is duplicated/.test(c.name);
+// A few at a time, but those of slow tabs on their own, as an edit made in another check loads all tabs again. So are those
+// that add a variable, as others count them.
+const alone = (c) => /slow to load|outdated tab|is duplicated|a new variable/.test(c.name);
 const queue = checks.filter((c) => !alone(c));
 await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await runCheck(queue.shift()); }));
 for (const c of checks.filter(alone)) await runCheck(c);

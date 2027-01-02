@@ -116,6 +116,8 @@ the filter hides are left out. The same can be done [with the keyboard](@ref Key
 
 When right clicking the variable tabs, you'll be able to:
 - keep it open, if it's temporary,
+- make a new variable from it, if it shows a part of an array or table, such as a selection that you opened in a new tab. The tab
+  then shows that variable,
 - close it,
 - close all,
 - close all to the left (or right)
@@ -128,6 +130,17 @@ When right clicking on the _actual_ variable it depends on the type:
   that part, change how numbers are displayed, or see a summary with plots of the column
 - If you select several cells first (drag, or Shift+click), you can open just those in a new tab, or fill or clear
   all of them
+- **New variable from…** makes a variable from the selected cells, a cell, a row, a column, all rows that the sorting and filters
+  of a table leave, or a `BitVector` that says which rows match the filters, to use as `df[mask, :]`
+
+A new variable has the type that indexing in Julia gives: a column of a `DataFrame` is the vector it is stored as, several
+columns are a `DataFrame`, and a part of a `Matrix` is a `Matrix`, or a `Vector` if you prefer that for a single row or column. A
+table of a type that can't be made from columns gives a `NamedTuple` of vectors. Once made, it is a variable like any other.
+You can choose how it is made, as far as that makes a difference:
+- **Alias** (`y = df.a`), for a whole column or the value of a cell, is the same object.
+- **View** (`y = view(df.a, 1:3)`) shares memory with the original, so a change inside one shows in both. Its type is another one,
+  such as a `SubArray` or `SubDataFrame`.
+- **Shallow copy** (`y = df.a[1:3]`) and **deep copy** are as above.
 
 Click **Docs** to see what a variable is: its own docstring if it has one, and below it that of its type, as
 `?` in the REPL would show it. If the type has no docstring, you'll see its fields and supertypes instead.
