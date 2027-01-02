@@ -189,6 +189,7 @@ function gridTheme() {
 
 function updateGridThemes() {
   for (const api of grids) if (!api.isDestroyed()) api.setGridOption('theme', gridTheme());
+  drawHeatmaps();
 }
 
 systemDark.addEventListener('change', updateGridThemes);
@@ -1253,6 +1254,7 @@ class Tab {
     this.colStart = 0;
     this.slice = null;           // what an array with over 2 dimensions shows: { pos, r, c }
     this.formats = new Map();    // number formats the user picked, by column
+    this.heat = null;            // what the colors of the heatmap compare: 'all', 'row', 'col' or 'array', or `null` for no heatmap
     this.renamed = null;         // the last column renamed since the grid was drawn: { old, now }
     this.gridLayout = null;      // the order and widths of the columns, and the scroll position, for the grid drawn after that
     this.summary = null;         // the column summarized beside the grid: { col, name }
@@ -1290,6 +1292,7 @@ class Tab {
     this.viewEl = el('span', { class: 'muted', role: 'status' });
     this.exportBtn = el('button', { title: 'Save to a file', onclick: () => exportValue(this.target()) }, 'Export…');
     this.summaryBtn = el('button', { title: 'Statistics and plots of a column', 'aria-expanded': 'false', hidden: '', onclick: () => this.toggleSummary() }, 'Summary');
+    this.heatBtn = el('button', { title: 'Color the numbers by their value', 'aria-haspopup': 'menu', 'aria-pressed': 'false', hidden: '', onclick: (e) => this.heatMenu(e) }, 'Heatmap');
     this.pivotBtn = el('button', { title: 'Summarize this table in a pivot table', hidden: '', onclick: () => openPivot(this.ref, this.path, this.title) }, 'Pivot');
     this.editBtn = el('button', { title: 'Change the value', hidden: '', onclick: () => this.startEdit() }, 'Edit');
     this.sizeBtn = el('button', { title: 'Show the picture at its own size, instead of fitting it to the tab', hidden: '', onclick: () => this.toggleSize() }, 'Actual size');
@@ -1304,7 +1307,7 @@ class Tab {
     const juliaBtn = el('button', { title: 'Copy Julia code that rebuilds it, to paste into the REPL', onclick: () => copyValue(this.target(), 'julia') }, 'Copy as Julia');
     this.body = el('div', { class: 'tabbody', id: bodyId, role: 'tabpanel', 'aria-labelledby': tabId },
       el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl, this.viewEl,
-        el('span', { class: 'actions' }, this.sectionSwitch, this.viewSwitch, this.sizeBtn, this.summaryBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn, this.docsBtn)),
+        el('span', { class: 'actions' }, this.sectionSwitch, this.viewSwitch, this.sizeBtn, this.summaryBtn, this.heatBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn, this.docsBtn)),
       this.banner, this.outdatedBar, this.row = el('div', { class: 'tabrow' }, this.content, source ? this.pivot.el : null));
     this.pane.bodies.append(this.body);
     this.load();
@@ -1322,15 +1325,16 @@ class Tab {
   // Each keeps its own place: the slice of one, the sorting and filters of the other.
   showAsTable(on) {
     if (on === this.asTable) return;
-    const { slice, view, gridState, colStart } = this;
+    const { slice, view, gridState, colStart, heat } = this;
     const other = this.otherView;
-    this.otherView = { slice, view, gridState, colStart };
+    this.otherView = { slice, view, gridState, colStart, heat };
     this.asTable = on;
     this.path = on ? [...this.arrayPath, { v: 'table' }] : this.arrayPath;
     this.slice = other.slice || null;
     this.view = other.view || null;
     this.gridState = other.gridState;
     this.colStart = other.colStart || 0;
+    this.heat = other.heat || null;
     this.viewEl.textContent = '';
     this.closeSummary();
     if (this.editor) { this.desc = null; this.clear(); }
@@ -1341,10 +1345,10 @@ class Tab {
   // Show a section of the value, or with `null` the value itself. Each keeps its own state.
   showSection(name) {
     if (name === this.section) return;
-    const { asTable, pickedView, otherView, slice, view, gridState, colStart, formats } = this;
-    this.sectionViews.set(this.section, { asTable, pickedView, otherView, slice, view, gridState, colStart, formats });
+    const { asTable, pickedView, otherView, slice, view, gridState, colStart, formats, heat } = this;
+    this.sectionViews.set(this.section, { asTable, pickedView, otherView, slice, view, gridState, colStart, formats, heat });
     this.closeSummary();
-    Object.assign(this, { asTable: false, pickedView: false, otherView: {}, slice: null, view: null, gridState: undefined, colStart: 0, formats: new Map() },
+    Object.assign(this, { asTable: false, pickedView: false, otherView: {}, slice: null, view: null, gridState: undefined, colStart: 0, formats: new Map(), heat: null },
       this.sectionViews.get(name));
     this.section = name;
     if (this.sectionInfo) this.drawSections(this.sectionInfo);
@@ -1641,6 +1645,11 @@ class Tab {
     this.viewBtns.forEach((b, k) => b.setAttribute('aria-pressed', String(this.asTable === (k === 1))));
     // The totals among its rows would count twice in a summary of a pivot table.
     this.summaryBtn.hidden = !isGridKind(d.kind) || !d.ncols || !!this.pivot;
+    // Nor may they be in the scale of its colors.
+    this.heatBtn.hidden = !isGridKind(d.kind) || !d.ncols || !!this.pivot || !(d.kind === 'table' ? d.columns : [d]).some((c) => c.heat);
+    // The variable may be something else now.
+    if (this.heat && !this.heatScales(d).some(([scale]) => scale === this.heat)) this.heat = this.heatBtn.hidden ? null : 'all';
+    this.drawHeatButton();
     this.pivotBtn.hidden = d.kind !== 'table' || !d.ncols || !!this.pivot;
   }
 
@@ -2198,12 +2207,17 @@ class Tab {
         const view = isTable ? this.setView(params.sortModel, params.filterModel, colIndex) : null;
         // The rows that come now are up to date, so the others must be too.
         if (this.outdated) this.load();
-        this.ask('slice', { ...this.ref, path: this.gridPath(), r0: params.startRow, r1: params.endRow, c0, c1, ...(view || {}) })
+        const { heat } = this;
+        const done = heat ? working('Calculating the heatmap…') : () => {};
+        this.ask('slice', { ...this.ref, path: this.gridPath(), r0: params.startRow, r1: params.endRow, c0, c1, ...(view || {}), ...(heat ? { heat } : {}) })
+          .finally(done)
           .then((res) => {
+            if (res.heaterror) this.heatFailed(res.heaterror);
             const rows = res.rows.map((r, k) => {
               const o = { _r: res.index ? res.index[k] : rowfirst + params.startRow + k };
               if (res.ids) o._ids = res.ids[k];
               if (res.rowkeys) o._key = res.rowkeys[k];
+              if (res.heat) o._heat = heatRow(res.heat, heat, k);
               for (let m = 0; m < r.length; m++) o['c' + (c0 + m)] = r[m];
               return o;
             });
@@ -2216,10 +2230,16 @@ class Tab {
             const total = res.total ?? (this.desc ? this.desc.nrows : d.nrows);
             setText(this.viewEl, res.total != null && res.total !== d.nrows ? `${res.total} of ${d.nrows} rows shown` : '');
             params.successCallback(rows, total);
+            // A cell that has the same value can have another color.
+            if (res.heat) this.drawHeat();
           })
           .catch((err) => {
             if (err.busy) { this.stale = true; toast('Julia is running a command. These rows load when it finishes.'); }
-            else if (!err.gone && err.message !== 'not connected' && err.message !== 'disconnected') toast(errorText(err.message), true);
+            else if (!err.gone && err.message !== 'not connected' && err.message !== 'disconnected') {
+              // It may have taken too long, so the rows load without it.
+              if (heat) { this.heatFailed(err.message); this.markStale(); }
+              else toast(errorText(err.message), true);
+            }
             params.failCallback();
           });
       },
@@ -2236,7 +2256,14 @@ class Tab {
 
     const host = el('div', { class: 'grid' });
     const selection = this.selection = new CellSelection(host, { copy: () => copySelection(), paste: (text) => pasteCells(text), clear: () => fillCells(null) });
-    for (const def of columnDefs) def.cellClassRules = { selected: (p) => selection.isBlock() && selection.has(p.rowIndex, def.colId) };
+    const heatColor = (p) => (this.heat && p.data && p.data._heat ? heatColorOf(p.data._heat, colIndex.get(p.column.getColId()) - c0) : null);
+    for (const def of columnDefs) {
+      def.cellClassRules = { selected: (p) => selection.isBlock() && selection.has(p.rowIndex, def.colId) };
+      if (!colIndex.has(def.colId) || pivot) continue;
+      def.cellClassRules.heat = (p) => heatColor(p) !== null;
+      // Empty, as AG Grid leaves the styles that aren't mentioned.
+      def.cellStyle = (p) => { const color = heatColor(p); return { backgroundColor: color ?? '', color: color ? inkOn(color) : '' }; };
+    }
     // The columns of the selected block as they are ordered here, or `null` for all: whole rows of a
     // wide matrix have more columns than this page of them.
     const selectedColumns = () => (!selection.range.whole || ncols <= pageSize ? [...selection.box.cols].map((id) => colIndex.get(id)) : null);
@@ -2459,6 +2486,61 @@ class Tab {
       this.loadSummary();
     }
     return this.view;
+  }
+
+  // -- Heatmap: numbers colored by their value (see heatmap.js for the colors)
+
+  // What the colors can compare, each with its label.
+  heatScales(d) {
+    if (d.kind === 'table') return [['col', 'Each column'], ['row', 'Each row'], ['all', 'Whole table']];
+    if (d.ndims === 1) return [['all', 'Whole vector']];
+    if (!this.slice) return [['all', 'Whole matrix'], ['row', 'Each row'], ['col', 'Each column']];
+    return [['all', 'Whole slice'], ['array', 'Whole array, all slices'], ['row', 'Each row'], ['col', 'Each column']];
+  }
+
+  heatMenu(e) {
+    const mark = (on) => (on ? '✓ ' : '');
+    showMenu(below(e.currentTarget), [
+      { label: `${mark(!this.heat)}Off`, action: () => this.setHeat(null) },
+      ...this.heatScales(this.desc).map(([scale, label]) => ({ label: `${mark(scale === this.heat)}${label}`, focus: scale === this.heat, action: () => this.setHeat(scale) })),
+      { label: 'Colors…', action: pickHeatColors },
+    ]);
+  }
+
+  async setHeat(scale) {
+    if (scale === this.heat) return;
+    const d = this.desc;
+    const cells = scale === 'array' ? d.dims.reduce((a, b) => a * b, 1) : d.nrows * d.ncols;
+    // Of a sparse matrix, Julia reads only the values that are stored.
+    if (scale && cells > HEAT_WARNING && d.tableview !== 'Stored values') {
+      const yes = await confirmDialog(`Color ${formatCount(cells)} cells by their value?`,
+        'Julia has to read all of them to find the lowest and highest, which may take a long time. The REPL has to wait for it, and it can\'t be stopped.', 'Show heatmap', false);
+      // The tab may show something else by now.
+      if (!yes || this.desc !== d || this.closed) return;
+    }
+    this.heat = scale;
+    this.drawHeatButton();
+    if (!this.gridApi || this.gridApi.isDestroyed()) return;
+    if (scale) this.gridApi.refreshInfiniteCache();
+    else this.drawHeat();
+  }
+
+  drawHeatButton() {
+    this.heatBtn.setAttribute('aria-pressed', String(!!this.heat));
+    const scale = this.heat && this.desc && this.heatScales(this.desc).find(([s]) => s === this.heat);
+    this.heatBtn.title = scale ? `Numbers are colored by their value. Scale: ${scale[1].toLowerCase()}` : 'Color the numbers by their value';
+  }
+
+  drawHeat() {
+    if (this.gridApi && !this.gridApi.isDestroyed()) this.gridApi.refreshCells({ force: true, suppressFlash: true });
+  }
+
+  heatFailed(message) {
+    if (!this.heat) return;   // said already, for other rows
+    this.heat = null;
+    this.drawHeatButton();
+    this.drawHeat();
+    toast(`The heatmap can't be shown: ${message}`, true);
   }
 
   // -- Column summary: statistics and quick plots beside the grid

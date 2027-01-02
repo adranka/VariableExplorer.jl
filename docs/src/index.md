@@ -199,6 +199,29 @@ Tables can also be sorted by clicking on a column header (Shift+click to sort by
 filtered using the row below the headers. Dates can be filtered by day: on, before, after or between
 the days you pick. This only changes what you see, not the variable itself.
 
+#### Heatmaps
+
+Click **Heatmap** in the tab of an array or table to color its numbers by their value, and choose what each number is
+compared with:
+- **Whole matrix** (or table, or vector),
+- **Each row** or **Each column**. For a table, each column is usually best, as they tend to hold different things,
+- For an array with more than 2 dimensions, **Whole slice** is just the slice you see, and **Whole array, all slices** gives a
+  number the same color in every slice.
+
+If a table is filtered, only the rows that you see count. `missing`, `nothing` and `NaN` have no color. Infinite values have that
+of the highest or lowest number, and don't change the scale.
+
+With **Colors…** in the same menu you can choose between one hue, two hues, or up to three colors of your own. By
+default, it's two hues if there are both negative and positive numbers, and one otherwise. For one hue and for two you can also pick
+a [colormap of Colors.jl](https://juliagraphics.github.io/Colors.jl/stable/colormapsandcolorscales/#Predefined-sequential-and-diverging-colormaps),
+such as `Greens` or `RdBu`, and **Invert** it. Two hues
+meet at zero, so that equally strong colors are equally far from it. Untick **The middle is zero** to spread them from the lowest to the
+highest number instead. The colors are the same for all
+tabs, and the window remembers them. The text is black or white, whichever is easier to read on the color.
+
+A heatmap is off until you turn it on for a tab. Julia has to read all the numbers for it, so above 10 million cells
+you'll be asked first. Pivot tables don't have one yet.
+
 #### Pivot Tables
 
 If you've used pivot tables in Excel, these work much the same way. Open a table and click
@@ -308,5 +331,5 @@ One should be able to run the variable explorer when debugging - either through 
 - Changing `poll_interval` while the explorer is running does nothing. Call `close_variable_explorer()` first.
 - A `BigInt` or `BigFloat` with more than 100,000 digits is shown as its length, such as `<BigInt, about 9.5 million digits>` (10,000 in the list, in cells and inside other values). Copying it still gives all of them.
 - For very large data, summaries of more than 10 million rows are estimated, and more than 5 million cells can't be copied (export them instead).
-- For arrays stored on disk, anything that needs to read more than 256 MiB at once (e.g. sorting) is refused.
+- For arrays stored on disk, anything that needs to read more than 256 MiB at once (e.g. sorting or a heatmap) is refused.
 - `VariableExplorer.explorer_url()` has an access token in it, so only share it with someone who may see your variables.

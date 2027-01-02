@@ -65,6 +65,7 @@ function _workload(m::Module)
 
     for name in ("floats", "ints", "words", "matrix")
         slice(name)
+        slice(name, "heat" => "all")
         ask("summary", name, "col" => 0)
     end
     slice("cube", "path" => [Dict("s" => [1, 1, 1], "r" => 1, "c" => 2)])
@@ -74,6 +75,7 @@ function _workload(m::Module)
 
     for name in ("table", "gappy")
         slice(name)
+        slice(name, "heat" => "col")
         slice(name, "sort" => [Dict("col" => 0, "desc" => false), Dict("col" => 2, "desc" => true)],
             "filter" => [Dict("col" => 0, "model" => Dict("filterType" => "text", "type" => "contains", "filter" => "b")),
                 Dict("col" => 3, "model" => Dict("filterType" => "number", "type" => "greaterThan", "filter" => 0))])

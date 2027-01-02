@@ -15,7 +15,7 @@ import DataFrames
 import DataStructures
 import Dictionaries
 using Base64: base64decode
-using Colors: Gray, HSV, N0f8, RGB, RGBA
+using Colors: Colors, Gray, HSV, N0f8, RGB, RGBA
 import DiskArrays
 import HDF5
 import GR

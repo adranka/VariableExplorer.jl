@@ -56,7 +56,7 @@ the explorer.
 ## Features
 
 - [View and edit](https://adranka.github.io/VariableExplorer.jl/dev/#Viewing-and-Editing-Variables) variables, each in its own tab or side by side in a split view
-- Sort and filter tables, summarize them in [pivot tables](https://adranka.github.io/VariableExplorer.jl/dev/#Pivot-Tables), and see statistics and plots of a column
+- Sort and filter tables, summarize them in [pivot tables](https://adranka.github.io/VariableExplorer.jl/dev/#Pivot-Tables), see statistics and plots of a column, and color numbers as a heatmap
 - Read the docstrings of a variable and its type
 - Copy variables, also as Julia code, or export them to a file
 - [Save and load](https://adranka.github.io/VariableExplorer.jl/dev/#Saving-and-Loading) variables as JLD2 files
