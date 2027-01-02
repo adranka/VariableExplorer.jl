@@ -92,6 +92,15 @@ async function heat(page, scale) {
   await page.getByRole('menuitem', { name: scale }).click();
   await body(page).locator('.ag-cell.heat').first().waitFor();
 }
+// A pivot table of the revenue by region, with a total.
+async function pivotOfSums(page) {
+  await open(page, 'a_table');
+  await button(page, 'Pivot').click();
+  await until(() => page.evaluate(() => { if (!activeTab().pivot.fields.length) throw new Error('no fields yet'); }));
+  assert.ok(await button(page, 'Heatmap').isHidden());       // nothing to color yet
+  await page.evaluate(() => { activeTab().pivot.place({ col: 'region' }, 'rows'); activeTab().pivot.place({ col: 'revenue' }, 'values'); });
+  await until(async () => assert.equal(await body(page).locator('.ag-row.pivot-total').count() > 0, true));
+}
 // The background and text color of a cell.
 const colors = (page, r, col) => until(async () => {
   const found = await cellAt(page, r, col).evaluate((n) => { const s = getComputedStyle(n); return [s.backgroundColor, s.color]; });
@@ -153,6 +162,7 @@ const views = {
     await page.locator('.menu button').first().click();
     await page.locator('.pivotpane .items li').first().waitFor();
   },
+  'heatmap of a pivot table': async (page) => { await pivotOfSums(page); await heat(page, 'Whole table'); },
   docs: async (page) => {
     await open(page, 'a_struct');
     await button(page, 'Docs').click();
@@ -1408,6 +1418,17 @@ const keyboard = {
     await page.getByRole('radio', { name: /^One hue/ }).check();
     await confirm(page, 'Cancel');
     await has(own);
+  },
+  'a heatmap of a pivot table leaves out the totals': async (page) => {
+    await pivotOfSums(page);
+    await heat(page, 'Whole table');
+    await until(async () => assert.equal(await body(page).locator('.ag-cell.heat').count(), 3));
+    assert.equal(await body(page).locator('.pivot-total .ag-cell.heat').count(), 0);
+    // Another value isn't compared with this one.
+    await page.evaluate(() => activeTab().pivot.place({ col: 'n' }, 'values'));
+    await until(async () => assert.equal(await body(page).locator('.ag-cell.heat').count(), 6));
+    await button(page, 'Heatmap').click();
+    await page.getByRole('menuitem', { name: '✓ Each value' }).waitFor();
   },
   'the colormap of a heatmap can be picked and inverted': async (page) => {
     await open(page, 'slices');                       // all positive, so it has one hue

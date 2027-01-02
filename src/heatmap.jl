@@ -9,15 +9,19 @@
 The lowest and highest finite number of each line: of each row, of each column, or of everything, which is a single
 line. A line without any has `Inf` and `-Inf`. `signed` says for each line whether colors around zero suit it. Lines
 that are compared with each other, such as the rows of a matrix, have the same.
+
+In a pivot table, `groups` says which of its values each column shows, such as a sum or a count, and 0 for a column without color.
+These are never compared, so each row has a line for each value, and "everything" is a line for each. Elsewhere it is empty.
 """
 struct HeatLimits
     by::Symbol                   # :all, :row or :col
     lo::Vector{Float64}
     hi::Vector{Float64}
     signed::Vector{Bool}
+    groups::Vector{Int}
 end
 
-HeatLimits(by::Symbol, lines::Integer) = HeatLimits(by, fill(Inf, lines), fill(-Inf, lines), fill(false, lines))
+HeatLimits(by::Symbol, lines::Integer, groups = Int[]) = HeatLimits(by, fill(Inf, lines), fill(-Inf, lines), fill(false, lines), groups)
 
 "Whether an array with elements of type `T` can have numbers to color."
 _hasheat(T::Type) = typeintersect(T, Real) !== Union{}
@@ -47,7 +51,11 @@ function _set_signed!(h::HeatLimits; each::Bool = false)
     return h
 end
 
-_line(by::Symbol, i::Int, j::Int) = by === :row ? i : by === :col ? j : 1
+function _line(h::HeatLimits, i::Int, j::Int)
+    h.by === :col && return j
+    isempty(h.groups) && return h.by === :row ? i : 1
+    return h.by === :row ? (i - 1) * maximum(h.groups) + h.groups[j] : h.groups[j]
+end
 
 "The [`HeatLimits`](@ref) of the array `x`. Only a vector or matrix has those of its rows or columns."
 function heat_limits(x::AbstractArray, by::Symbol)
@@ -89,7 +97,7 @@ function _scan_lines!(h::HeatLimits, x::AbstractVecOrMat{T}) where {T}
     for (j, cj) in enumerate(axes(x, 2)), (i, ci) in enumerate(axes(x, 1))
         idx = x isa AbstractVector ? (ci,) : (ci, cj)
         isbitstype(T) || isassigned(x, idx...) || continue
-        _widen!(h, _line(h.by, i, j), _heatnumber(x[idx...]))
+        _widen!(h, _line(h, i, j), _heatnumber(x[idx...]))
     end
     return
 end
@@ -124,12 +132,41 @@ function heat_limits(cols, rows::Union{Nothing,AbstractVector{Int}}, by::Symbol)
     return _set_signed!(h; each = by === :col)
 end
 
-function _scan_column!(h::HeatLimits, col::AbstractVector, rows, j::Int)
+# `skip` has the rows to leave out, if any.
+function _scan_column!(h::HeatLimits, col::AbstractVector, rows, j::Int, skip::AbstractVector{Bool} = Bool[])
+    line, step = _line(h, 1, j), _line(h, 2, j) - _line(h, 1, j)
     for (k, i) in enumerate(rows)
-        _widen!(h, _line(h.by, k, j), _heatnumber(_getrow(col, i)))
+        isempty(skip) || !skip[i] || continue
+        _widen!(h, line + (k - 1) * step, _heatnumber(_getrow(col, i)))
     end
     return
 end
+
+"""
+The limits for a pivot table. Its totals have no color and don't count, as they would be far from the other numbers. Without
+fields in Rows or Columns there is only a total in that direction, which does.
+"""
+function heat_limits(p::PivotTable, rows::Union{Nothing,AbstractVector{Int}}, by::Symbol)
+    split = any(c -> !isempty(get(c, "ids", ())), p.info)
+    titles = unique(c["value"] for c in p.info if haskey(c, "value"))
+    groups = [!haskey(c, "value") || (split && isempty(c["ids"])) ? 0 : findfirst(==(c["value"]), titles)::Int for c in p.info]
+    rows = something(rows, 1:length(p.shown))
+    n = length(titles)
+    h = HeatLimits(by, by === :row ? length(rows) * n : by === :col ? length(groups) : n, groups)
+    skip = _totalrows(p)
+    for (j, g) in enumerate(groups)
+        g > 0 && _scan_column!(h, p.table.columns[j], rows, j, skip)
+    end
+    # Cells of the same value have the same kind of colors.
+    for g in 1:n
+        lines = by === :col ? findall(==(g), groups) : g:n:length(h.lo)
+        h.signed[lines] .= minimum(h.lo[lines]; init = Inf) < 0 < maximum(h.hi[lines]; init = -Inf)
+    end
+    return h
+end
+
+"Whether each row of a pivot table is a subtotal or the grand total."
+_totalrows(p::PivotTable) = [p.levels[node] < length(p.ids) for node in p.shown]
 
 """
 Where `v` is from the lowest (0) to the highest (1) number of its line, or `nothing` for no color. Infinite values are
@@ -148,11 +185,15 @@ end
 
 "The level of each cell of a block, whose value is `number(k, m)`, and the limits of its lines."
 function _heatblock(number, h::HeatLimits, r0::Int, r1::Int, c0::Int, c1::Int)
-    levels = [Any[_heatlevel(h, _line(h.by, i, j), number(k, m)) for (m, j) in enumerate(c0+1:c1)] for (k, i) in enumerate(r0+1:r1)]
-    lines = h.by === :row ? (r0+1:r1) : h.by === :col ? (c0+1:c1) : (1:1)
+    colored(j) = isempty(h.groups) || h.groups[j] > 0
+    levels = [Any[colored(j) ? _heatlevel(h, _line(h, i, j), number(k, m)) : nothing for (m, j) in enumerate(c0+1:c1)] for (k, i) in enumerate(r0+1:r1)]
+    n = maximum(h.groups; init = 1)      # lines for each row, or for everything
+    lines = h.by === :row ? (r0*n+1:r1*n) : h.by === :col ? (c0+1:c1) : (1:n)
     # JSON has no infinite numbers.
     finite(v) = isfinite(v) ? v : 0.0
-    return Dict{String,Any}("levels" => levels, "lo" => finite.(h.lo[lines]), "hi" => finite.(h.hi[lines]), "signed" => h.signed[lines])
+    d = Dict{String,Any}("levels" => levels, "lo" => finite.(h.lo[lines]), "hi" => finite.(h.hi[lines]), "signed" => h.signed[lines])
+    isempty(h.groups) || merge!(d, Dict("groups" => h.groups[c0+1:c1], "ngroups" => n))
+    return d
 end
 
 "The heatmap of the cells that [`grid_slice`](@ref) gives for the same block."
@@ -185,4 +226,15 @@ function heat_slice(cols, h::HeatLimits, r0::Integer, r1::Integer, c0::Integer, 
         return [_heatnumber(_getrow(col, i)) for i in shown]
     end
     return _heatblock((k, m) -> numbers[m][k], h, r0, r1, c0, c1)
+end
+
+function heat_slice(p::PivotTable, h::HeatLimits, r0::Integer, r1::Integer, c0::Integer, c1::Integer; rows = nothing)
+    rows = something(rows, 1:length(p.shown))
+    r0, r1 = clamp(Int(r0), 0, length(rows)), clamp(Int(r1), 0, length(rows))
+    c0, c1 = clamp(Int(c0), 0, length(p.info)), clamp(Int(c1), 0, length(p.info))
+    skip = _totalrows(p)
+    return _heatblock(h, r0, r1, c0, c1) do k, m
+        i = rows[r0+k]
+        skip[i] ? NaN : _heatnumber(p.table.columns[c0+m][i])
+    end
 end

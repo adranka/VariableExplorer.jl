@@ -220,7 +220,10 @@ highest number instead. The colors are the same for all
 tabs, and the window remembers them. The text is black or white, whichever is easier to read on the color.
 
 A heatmap is off until you turn it on for a tab. Julia has to read all the numbers for it, so above 10 million cells
-you'll be asked first. Pivot tables don't have one yet.
+you'll be asked first.
+
+Pivot tables can have a heatmap too. Totals and subtotals have no color and don't count, as they would be far from the other numbers.
+If there are several values, such as a sum and a count, each has a scale of its own.
 
 #### Pivot Tables
 

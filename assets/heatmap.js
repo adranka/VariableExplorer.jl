@@ -77,9 +77,10 @@ function heatStops({ palette, colors, zero, ...maps }, signed) {
   return { stops: invert ? [...stops].reverse() : stops, zero: two && maps.two.zero };
 }
 
-// What row `k` of a block needs of the reply of Julia. The limits are those of the row, of each column, or the same for all.
-function heatRow({ levels, lo, hi, signed }, scale, k) {
-  const line = (m) => (scale === 'row' ? k : scale === 'col' ? m : 0);
+// What row `k` of a block needs of the reply of Julia. The limits are those of the row, of each column, or the same for all. In a
+// pivot table, a row has limits for each of its values, and so does all of it: `groups` says which value a column shows, from 1.
+function heatRow({ levels, lo, hi, signed, groups, ngroups = 1 }, scale, k) {
+  const line = (m) => (scale === 'col' ? m : (scale === 'row' ? k * ngroups : 0) + (groups ? groups[m] - 1 : 0));
   return levels[k].map((level, m) => (level === null ? null : { level, lo: lo[line(m)], hi: hi[line(m)], signed: signed[line(m)] }));
 }
 

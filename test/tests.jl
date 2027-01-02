@@ -3021,6 +3021,30 @@ end
     @test share("column") == [["x", 0.2, 1.0, 0.5], ["y", 0.8, nothing, 0.5], ["Grand Total", 1.0, 1.0, 1.0]]
     @test share("total") == [["x", 1 / 8, 3 / 8, 0.5], ["y", 0.5, nothing, 0.5], ["Grand Total", 5 / 8, 3 / 8, 1.0]]
 
+    # A heatmap leaves out the totals, and doesn't compare different values.
+    heat(p, by; rows = nothing) = VE.heat_slice(p, VE.heat_limits(p, rows, by), 0, 99, 0, 99; rows)
+    u = (a = ["x", "x", "y", "y"], b = ["p", "q", "p", "q"], v = [1, 3, 5, -3])
+    byboth = (rows = [field("a")], columns = [field("b")])
+    p = pivot(u; byboth..., values = [field("v"; agg = "sum")])            # x: 1 3 (4), y: 5 -3 (2), totals: 6 0 (6)
+    blank = fill(nothing, 4)
+    @test heat(p, :all)["levels"] == [[nothing, 0.5, 0.75, nothing], [nothing, 1, 0, nothing], blank] && heat(p, :all)["signed"] == [true]
+    @test heat(p, :row)["levels"] == [[nothing, 0, 1, nothing], [nothing, 1, 0, nothing], blank]
+    @test heat(p, :col)["levels"] == [[nothing, 0, 1, nothing], [nothing, 1, 0, nothing], blank] && heat(p, :col)["signed"][2:3] == [true, true]
+    sorted = VE.table_rows(p, [Dict("col" => 1, "desc" => true)], [])
+    @test heat(p, :all; rows = sorted)["levels"][1] == [nothing, 1, 0, nothing]
+    p = pivot(u; byboth..., values = [field("v"; agg = "sum"), field("v"; agg = "count")])
+    h = heat(p, :all)
+    @test h["lo"] == [-3, 1] && h["hi"] == [5, 1] && h["signed"] == [true, false] && h["groups"] == [0, 1, 2, 1, 2, 0, 0] && h["ngroups"] == 2
+    @test h["levels"][1] == [nothing, 0.5, 0.5, 0.75, 0.5, nothing, nothing]
+    h = VE.heat_slice(p, VE.heat_limits(p, nothing, :row), 1, 2, 0, 9)
+    @test h["lo"] == [-3, 1] && h["hi"] == [5, 1] && h["levels"] == [[nothing, 1, 0.5, 0, 0.5, nothing, nothing]]
+    # With fields in one direction only, the other one has nothing but a total.
+    @test heat(pivot(u; rows = [field("a")], values = [field("v"; agg = "sum")]), :all)["levels"] == [[nothing, 1], [nothing, 0], [nothing, nothing]]
+    @test heat(pivot(u; columns = [field("b")], values = [field("v"; agg = "sum")]), :all)["levels"] == [[1, 0, nothing]]
+    subtotals = pivot(u; rows = [field("a"), field("b")], values = [field("v"; agg = "sum")])
+    @test [l[3] for l in heat(subtotals, :all)["levels"]] == [0.5, 0.75, nothing, 1, 0, nothing, nothing]
+    @test heat(pivot(u; rows = [field("a")], filters = [field("a"; only = [])]), :all)["levels"] == [blank[1:2]]
+
     # Groups of dates and numbers.
     labels(x, group; kw...) = [r[1] for r in cells(pivot((x = x,); rows = [field("x"; group, kw...)], totals = false))]
     dates = [DateTime(2024, 12, 2, 13), DateTime(2024, 1, 7, 9), missing]
@@ -3062,6 +3086,7 @@ end
         @test !ask("describe"; path)["editable"]
         r = ask("slice"; path, r0 = 0, r1 = 2, c0 = 0, c1 = 9, sort = [Dict("col" => 1, "desc" => true)])
         @test r["rows"] == [["S", 6.0], ["missing", 6.0]] && r["ids"] == [["S"], [nothing]] && r["total"] == 4
+        @test ask("slice"; path, r0 = 0, r1 = 9, c0 = 0, c1 = 9, heat = "all")["heat"]["levels"] == [[nothing, 0], [nothing, 1], [nothing, 1], [nothing, nothing]]
         # Shown again after a change in place, once the cache is emptied.
         Core.eval(m, :(t.sales[2] = 100))
         VE.on_tracker_change(srv, [], [], [], true)

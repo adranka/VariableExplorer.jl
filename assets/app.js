@@ -1645,8 +1645,7 @@ class Tab {
     this.viewBtns.forEach((b, k) => b.setAttribute('aria-pressed', String(this.asTable === (k === 1))));
     // The totals among its rows would count twice in a summary of a pivot table.
     this.summaryBtn.hidden = !isGridKind(d.kind) || !d.ncols || !!this.pivot;
-    // Nor may they be in the scale of its colors.
-    this.heatBtn.hidden = !isGridKind(d.kind) || !d.ncols || !!this.pivot || !(d.kind === 'table' ? d.columns : [d]).some((c) => c.heat);
+    this.heatBtn.hidden = !isGridKind(d.kind) || !d.ncols || (!!this.pivot && this.pivot.isEmpty()) || !(d.kind === 'table' ? d.columns : [d]).some((c) => c.heat && !c.label);
     // The variable may be something else now.
     if (this.heat && !this.heatScales(d).some(([scale]) => scale === this.heat)) this.heat = this.heatBtn.hidden ? null : 'all';
     this.drawHeatButton();
@@ -2259,7 +2258,7 @@ class Tab {
     const heatColor = (p) => (this.heat && p.data && p.data._heat ? heatColorOf(p.data._heat, colIndex.get(p.column.getColId()) - c0) : null);
     for (const def of columnDefs) {
       def.cellClassRules = { selected: (p) => selection.isBlock() && selection.has(p.rowIndex, def.colId) };
-      if (!colIndex.has(def.colId) || pivot) continue;
+      if (!colIndex.has(def.colId)) continue;
       def.cellClassRules.heat = (p) => heatColor(p) !== null;
       // Empty, as AG Grid leaves the styles that aren't mentioned.
       def.cellStyle = (p) => { const color = heatColor(p); return { backgroundColor: color ?? '', color: color ? inkOn(color) : '' }; };
@@ -2492,6 +2491,8 @@ class Tab {
 
   // What the colors can compare, each with its label.
   heatScales(d) {
+    // Different values of a pivot table, such as a sum and a count, aren't compared.
+    if (this.pivot) return [['all', new Set(d.columns.map((c) => c.value).filter(Boolean)).size > 1 ? 'Each value' : 'Whole table'], ['row', 'Each row'], ['col', 'Each column']];
     if (d.kind === 'table') return [['col', 'Each column'], ['row', 'Each row'], ['all', 'Whole table']];
     if (d.ndims === 1) return [['all', 'Whole vector']];
     if (!this.slice) return [['all', 'Whole matrix'], ['row', 'Each row'], ['col', 'Each column']];
