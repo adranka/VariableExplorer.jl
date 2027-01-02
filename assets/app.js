@@ -1181,6 +1181,10 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     closeTab(activeTab().key);
   }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'g' && activeTab() && !activeTab().goBtn.hidden) {
+    e.preventDefault();   // a browser finds the next match with it
+    activeTab().askGoTo();
+  }
   if (e.key === 'Escape') hideChartTip();
   if (e.target === document.body) activeTab()?.selection?.keydown(e);
 });
@@ -1362,6 +1366,7 @@ class Tab {
     this.exportBtn = el('button', { title: 'Save to a file', onclick: () => exportValue(this.target()) }, 'Export…');
     this.summaryBtn = el('button', { title: 'Statistics and plots of a column', 'aria-expanded': 'false', hidden: '', onclick: () => this.toggleSummary() }, 'Summary');
     this.heatBtn = el('button', { title: 'Color the numbers by their value', 'aria-haspopup': 'menu', 'aria-pressed': 'false', hidden: '', onclick: (e) => this.heatMenu(e) }, 'Heatmap');
+    this.goBtn = el('button', { title: 'Go to a row and column (Ctrl+G)', 'aria-haspopup': 'dialog', 'aria-keyshortcuts': 'Control+G', hidden: '', onclick: () => this.askGoTo() }, 'Go to…');
     this.pivotBtn = el('button', { title: 'Summarize this table in a pivot table', hidden: '', onclick: () => openPivot(this.ref, this.path, this.title) }, 'Pivot');
     this.editBtn = el('button', { title: 'Change the value', hidden: '', onclick: () => this.startEdit() }, 'Edit');
     this.sizeBtn = el('button', { title: 'Show the picture at its own size, instead of fitting it to the tab', hidden: '', onclick: () => this.toggleSize() }, 'Actual size');
@@ -1376,7 +1381,7 @@ class Tab {
     const juliaBtn = el('button', { title: 'Copy Julia code that rebuilds it, to paste into the REPL', onclick: () => copyValue(this.target(), 'julia') }, 'Copy as Julia');
     this.body = el('div', { class: 'tabbody', id: bodyId, role: 'tabpanel', 'aria-labelledby': tabId },
       el('div', { class: 'info' }, this.nameEl, this.typeEl, this.sizeEl, this.viewEl,
-        el('span', { class: 'actions' }, this.sectionSwitch, this.viewSwitch, this.sizeBtn, this.summaryBtn, this.heatBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn, this.docsBtn)),
+        el('span', { class: 'actions' }, this.sectionSwitch, this.viewSwitch, this.sizeBtn, this.goBtn, this.summaryBtn, this.heatBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn, this.docsBtn)),
       this.banner, this.outdatedBar, this.row = el('div', { class: 'tabrow' }, this.content, source ? this.pivot.el : null));
     this.pane.bodies.append(this.body);
     this.drawTitle();
@@ -1743,6 +1748,8 @@ class Tab {
       }
     }
     this.viewBtns.forEach((b, k) => b.setAttribute('aria-pressed', String(this.asTable === (k === 1))));
+    // The rows of a pivot table have labels instead of numbers.
+    this.goBtn.hidden = !isGridKind(d.kind) || !d.ncols || !d.nrows || !!this.pivot;
     // The totals among its rows would count twice in a summary of a pivot table.
     this.summaryBtn.hidden = !isGridKind(d.kind) || !d.ncols || !!this.pivot;
     this.heatBtn.hidden = !isGridKind(d.kind) || !d.ncols || (!!this.pivot && this.pivot.isEmpty()) || !(d.kind === 'table' ? d.columns : [d]).some((c) => c.heat && !c.label);
@@ -2329,6 +2336,7 @@ class Tab {
             const total = res.total ?? (this.desc ? this.desc.nrows : d.nrows);
             setText(this.viewEl, res.total != null && res.total !== d.nrows ? `${res.total} of ${d.nrows} rows shown` : '');
             params.successCallback(rows, total);
+            if (this.onRows) this.onRows();
             // A cell that has the same value can have another color.
             if (res.heat) this.drawHeat();
           })
@@ -2520,7 +2528,8 @@ class Tab {
       suppressFieldDotNotation: true,
       tooltipShowDelay: 400,
       overlayNoRowsTemplate: '<span class="muted">Empty</span>',
-      initialState: isTable && !pivot && (this.gridState || gridLayout) ? { ...this.gridState, ...gridLayout } : undefined,
+      // Without the pinning, the row numbers would scroll away with the columns.
+      initialState: isTable && !pivot && (this.gridState || gridLayout) ? { ...this.gridState, ...gridLayout, columnPinning: { leftColIds: ['_r'], rightColIds: [] } } : undefined,
       // Edits go to Julia, which changes the value; the grid's rows only mirror it.
       readOnlyEdit: true,
       // What the user saw when they started typing. Julia refuses the edit if the cell
@@ -2642,6 +2651,95 @@ class Tab {
     this.drawHeatButton();
     this.drawHeat();
     toast(`The heatmap can't be shown: ${message}`, true);
+  }
+
+  // -- Going to a row and column
+
+  // Ask for a row and column. Julia finds them, as only it has all the keys and knows where the rows of a sorted table are.
+  askGoTo() {
+    const d = this.desc;
+    if (this.goBtn.hidden || !this.gridApi || document.querySelector('dialog[open]')) return;
+    const isTable = d.kind === 'table';
+    const { r, c } = this.slice || { r: 0, c: 1 };
+    const ids = { title: newId(), error: newId(), list: newId() };
+    const field = (text, k, first, n, more = {}) => {
+      const name = !isTable && d.dimnames && d.dimnames[k];
+      const range = `${first}–${first + n - 1}`;
+      const hint = isTable && k === c ? `name or ${range}` : !isTable && d.haskeys && d.haskeys[k] ? 'key' : range;
+      const input = el('input', { class: 'mono', spellcheck: 'false', autocomplete: 'off', 'aria-describedby': ids.error, ...more });
+      input.addEventListener('input', () => { error.textContent = ''; });
+      return [input, el('label', {}, name ? `${text} (${name}) ` : `${text} `, el('span', { class: 'muted' }, hint), input)];
+    };
+    const error = el('p', { id: ids.error, class: 'problem', role: 'alert' });
+    // Names to pick from, unless there are too many of them.
+    const names = isTable && d.ncols <= 1000 ? el('datalist', { id: ids.list }, ...d.columns.map((col) => el('option', { value: col.name }))) : null;
+    const [row, rowLabel] = field('Row', r, isTable ? 1 : d.rowfirst, d.nrows);
+    // A vector has only one.
+    const [col, colLabel] = isTable || d.ndims > 1 ? field('Column', c, isTable ? 1 : d.colfirst, d.ncols, names ? { list: ids.list } : {}) : [null, null];
+    const button = el('button', { class: 'primary' }, 'Go');
+    const close = () => { box.close(); box.remove(); };
+    const submit = async (e) => {
+      e.preventDefault();
+      if (button.disabled) return;
+      const typed = { row: row.value.trim(), col: col ? col.value.trim() : '' };
+      if (!typed.row && !typed.col) { error.textContent = col ? 'Type a row, a column or both.' : 'Type a row.'; row.focus(); return; }
+      button.disabled = true;
+      error.textContent = '';
+      try {
+        const at = await this.findCell(typed);
+        if (!box.isConnected) return;   // cancelled meanwhile
+        close();
+        await this.goTo(at, typed);
+      } catch (err) {
+        if (box.isConnected) { error.textContent = errorText(err.message); (typed.row && !(col && /\bcolumn\b/.test(err.message)) ? row : col).focus(); } else toast(errorText(err.message), true);
+      } finally {
+        button.disabled = false;
+      }
+    };
+    const box = el('dialog', { class: 'confirm', 'aria-labelledby': ids.title, oncancel: close },
+      el('form', { onsubmit: submit }, el('p', { id: ids.title }, `Go to a cell of ${this.title}`), rowLabel, colLabel, names, error,
+        el('div', {}, el('button', { type: 'button', onclick: close }, 'Cancel'), button)));
+    document.body.append(box);
+    box.showModal();
+    row.focus();
+  }
+
+  findCell(typed) { return request('find_cell', { ...this.ref, path: this.gridPath(), ...typed, ...(this.view || {}) }); }
+
+  // Show the cell at `at`, as Julia found it, and give it the focus. If only its row or column is given, the other stays as it is.
+  async goTo(at, typed) {
+    const isOpen = () => !this.closed && this.gridApi && !this.gridApi.isDestroyed();
+    if (!isOpen()) return;
+    const cell = this.gridApi.getFocusedCell();
+    let row = at.row ?? (cell ? cell.rowIndex : Math.max(0, this.gridApi.getFirstDisplayedRowIndex()));
+    const turned = at.col !== null && (at.col < this.colStart || at.col >= this.colStart + COLUMN_PAGE);
+    if (turned) {
+      const view = JSON.stringify(this.view);
+      this.colStart = Math.floor(at.col / COLUMN_PAGE) * COLUMN_PAGE;
+      this.clear();
+      this.renderGrid(this.desc);
+      await this.rowsLoaded();
+      // Another page doesn't keep the sorting and filters by columns that aren't on it, so the row is elsewhere.
+      if (at.row !== null && JSON.stringify(this.view) !== view) row = (await this.findCell(typed)).row;
+    } else if (this.gridApi.getDisplayedRowCount() <= row) await this.rowsLoaded();   // the grid doesn't know yet how many there are
+    if (!isOpen()) return;
+    const api = this.gridApi;
+    row = Math.min(row, api.getDisplayedRowCount() - 1);
+    if (row < 0) return;
+    const ids = this.selection.columns();
+    const field = `c${at.col}`;
+    const id = at.col !== null ? ids.find((i) => api.getColumnDef(i).field === field)
+      : cell && ids.includes(cell.column.getColId()) ? cell.column.getColId() : ids[0];
+    if (!id) return;   // the variable is something else by now
+    this.selection.clear();
+    api.ensureIndexVisible(row, at.row === null ? null : 'middle');
+    if (at.col !== null) api.ensureColumnVisible(id);
+    api.setFocusedCell(row, id);
+  }
+
+  // Wait until the grid has loaded some rows.
+  rowsLoaded() {
+    return new Promise((resolve) => { this.onRows = () => { this.onRows = null; resolve(); }; });
   }
 
   // -- Column summary: statistics and quick plots beside the grid

@@ -928,6 +928,32 @@ function on_slice(srv::ExplorerServer, msg)
     return reply
 end
 
+"""
+Where the row and column that the user typed are in a grid or table, as it is sorted and filtered, both counted from 0.
+Each can be left out, which gives `nothing`.
+"""
+function on_find_cell(srv::ExplorerServer, msg)
+    name, path, x = _target(srv, msg)
+    row, col = (strip(string(something(get(msg, k, nothing), ""))) for k in ("row", "col"))
+    kind = _viewkind(x)
+    if kind === :table
+        cols = _columns(srv, name, path, x)
+        names = collect(Symbol, Tables.columnnames(cols))
+        j = isempty(col) ? nothing : find_line("column", col, String.(names), 1, length(names))
+        isempty(row) && return Dict{String,Any}("row" => nothing, "col" => j)
+        nr = isempty(names) ? 0 : length(Tables.getcolumn(cols, first(names)))
+        i = _shownplace(_view_rows(srv, name, path, x, cols, msg), find_line("row", row, nothing, 1, nr))
+        i === nothing && throw(EditError("row $row is hidden by the filters"))
+        return Dict{String,Any}("row" => i, "col" => j)
+    elseif kind === :grid && ndims(x) <= 2
+        l = _axislabels(x)
+        place(d, what, text) = isempty(text) ? nothing :
+            find_line(what, text, l === nothing || d > ndims(x) ? nothing : l.keys[d], isempty(axes(x, d)) ? 1 : first(axes(x, d)), size(x, d))
+        return Dict{String,Any}("row" => place(1, "row", row), "col" => place(2, "column", col))
+    end
+    throw(ArgumentError("`$name` is not shown as a grid"))
+end
+
 "Statistics and plots of column `col` (from 0), of the rows that pass the filters."
 function on_summary(srv::ExplorerServer, msg)
     name, path, x = _target(srv, msg)
@@ -1274,6 +1300,7 @@ const HANDLERS = Dict{String,Function}(
     "refresh" => on_refresh,
     "describe" => on_describe,
     "slice" => on_slice,
+    "find_cell" => on_find_cell,
     "summary" => on_summary,
     "pivot_items" => on_pivot_items,
     "export_info" => on_export_info,

@@ -67,6 +67,7 @@ function _workload(m::Module)
         slice(name)
         slice(name, "heat" => "all")
         ask("summary", name, "col" => 0)
+        ask("find_cell", name, "row" => "2", "col" => "1")
     end
     slice("cube", "path" => [Dict("s" => [1, 1, 1], "r" => 1, "c" => 2)])
     ask("children", "dict")
@@ -80,6 +81,7 @@ function _workload(m::Module)
             "filter" => [Dict("col" => 0, "model" => Dict("filterType" => "text", "type" => "contains", "filter" => "b")),
                 Dict("col" => 3, "model" => Dict("filterType" => "number", "type" => "greaterThan", "filter" => 0))])
         foreach(col -> ask("summary", name, "col" => col), 0:3)
+        ask("find_cell", name, "row" => "2", "col" => "x")
         _workload_pivots(ask, slice, name)
     end
 

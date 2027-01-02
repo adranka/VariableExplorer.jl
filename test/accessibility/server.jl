@@ -108,6 +108,8 @@ Core.eval(m, quote
     typed_shape = Shape(20)
     with_parts = Parts([1.0, 2.0])
     a_generator = (i^2 for i in 1:3)
+    # Too wide for one page, with names, and not in order. Low in the list, as the others have to fit in the window.
+    x_wide = (; (Symbol(:col, j) => [(i * 7) % 300 + j for i in 1:300] for j in 1:150)...)
     # Only for the check that deletes them.
     z_first = 1
     const z_second = 2
