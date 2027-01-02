@@ -218,6 +218,18 @@ end
         @test VE.table_rows(maybe, [asc(j)], []) == [2, 1, 4, 3]
         @test VE.table_rows(maybe, [desc(j)], []) == [4, 1, 2, 3]
     end
+    # Complex numbers by their real part, then their imaginary part, also among real ones and blanks.
+    z = [10 + 1im, 9 + 2im, -1 + 0im, 9 - 3im]
+    for col in (z, ComplexF64.(z), big.(z), Any[10 + 1im, 9 + 2im, -1, 9.0 - 3im])
+        @test VE.table_rows((; z = col), [asc(0)], []) == [3, 4, 2, 1]
+        @test VE.table_rows((; z = col), [desc(0)], []) == [1, 2, 4, 3]
+        for blank in (missing, nothing)
+            @test VE.table_rows((; z = [blank; col]), [asc(0)], []) == [4, 5, 3, 2, 1]
+            @test VE.table_rows((; z = [blank; col]), [desc(0)], []) == [2, 3, 5, 4, 1]
+        end
+    end
+    @test VE.table_rows((z = [complex(0.0, 1.0), complex(-0.0, 2.0)],), [asc(0)], []) == [1, 2]
+    @test VE.table_rows((z = Any[2im, "a", 1],), [asc(0)], []) == [1, 3, 2]   # as text
     @test VE.isnumericcolumn(Union{Nothing,Int}) && VE.isfloatcolumn(Union{Nothing,Missing,Float64})
     @test !VE.isnumericcolumn(Missing) && !VE.isnumericcolumn(Any) && !VE.isnumericcolumn(Union{})
 
