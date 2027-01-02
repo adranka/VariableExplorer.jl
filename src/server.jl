@@ -25,6 +25,7 @@ const STATIC_FILES = Dict(
     "/app.js" => ("app.js", "text/javascript; charset=utf-8"),
     "/pivot.js" => ("pivot.js", "text/javascript; charset=utf-8"),
     "/select.js" => ("select.js", "text/javascript; charset=utf-8"),
+    "/heatmap.js" => ("heatmap.js", "text/javascript; charset=utf-8"),
     "/faces.js" => ("faces.js", "text/javascript; charset=utf-8"),
     "/theme.js" => ("theme.js", "text/javascript; charset=utf-8"),
     "/style.css" => ("style.css", "text/css; charset=utf-8"),
@@ -861,6 +862,28 @@ function on_describe(srv::ExplorerServer, msg)
     return d
 end
 
+"""
+Add the heatmap of the rows in `reply` to it, if the window asks for one in `heat` (see heatmap.jl). `slice` makes it from the
+limits, which `limits` finds. If that fails, the rows are still shown.
+"""
+function _add_heat!(limits, slice, reply, srv::ExplorerServer, name, path, msg)
+    by = get(msg, "heat", nothing)
+    by === nothing && return
+    try
+        by in ("all", "row", "col", "array") || throw(ArgumentError("unknown heatmap `$by`"))
+        # All slices of an array share its limits. The value at a path is made anew for each request, so this goes by the variable.
+        by == "array" && (path = path[1:end-1])
+        root = something(lookup(srv.tracker, name))
+        key = string("heat|", name, "|", JSON.json((path, by, get(msg, "sort", nothing), get(msg, "filter", nothing))), "|", objectid(root))
+        reply["heat"] = slice(_cached(() -> limits(by == "array" ? :all : Symbol(by)), srv, key, root))
+    catch err
+        err isa Union{Busy,InterruptException} && rethrow()
+        _log_error("The heatmap failed", err; name)
+        reply["heaterror"] = _errortext(err)
+    end
+    return
+end
+
 "The rows from `r0` up to `r1` and columns from `c0` up to `c1` of a grid or table, sorted and filtered."
 function on_slice(srv::ExplorerServer, msg)
     name, path, x = _target(srv, msg)
@@ -877,6 +900,9 @@ function on_slice(srv::ExplorerServer, msg)
             whole = _resolve(srv, something(lookup(srv.tracker, name)), path[1:end-1])
             reply["at"] = position_labels(whole, step["s"])
         end
+        _add_heat!(h -> heat_slice(x, h, r0, r1, c0, c1), reply, srv, name, path, msg) do by
+            heat_limits(get(msg, "heat", nothing) == "array" ? _resolve(srv, something(lookup(srv.tracker, name)), path[1:end-1]) : x, by)
+        end
     elseif kind === :table
         cols = _columns(srv, name, path, x)
         rows = _view_rows(srv, name, path, x, cols, msg)
@@ -885,6 +911,9 @@ function on_slice(srv::ExplorerServer, msg)
             # The row numbers of the original table, and how many rows pass the filters.
             reply["index"] = rows[clamp(r0 + 1, 1, length(rows) + 1):clamp(r1, 0, length(rows))]
             reply["total"] = length(rows)
+        end
+        _add_heat!(h -> heat_slice(cols, h, r0, r1, c0, c1; rows), reply, srv, name, path, msg) do by
+            heat_limits(cols, rows, by)
         end
         x isa PivotTable && (reply["ids"] = pivot_row_ids(x, r0, r1; rows))
     else

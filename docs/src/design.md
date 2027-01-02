@@ -118,6 +118,10 @@ The window never gets a whole array or table. It asks for a block of rows at a t
 100 columns at most. Sorting, filtering, summaries and pivot tables are all done in Julia, and the
 window only displays the result.
 
+A heatmap works the same way. Julia finds the lowest and highest number of the matrix, or of each row or column, and keeps them until
+something changes. With each block of rows it sends where the numbers are between those, and the window turns that into a
+color (see `src/heatmap.jl` and `assets/heatmap.js`). For sparse arrays only the stored values are read.
+
 GPU, distributed and disk arrays are very slow to read one element at a time. These are read through
 `hostread` (in `src/remote.jl`), which copies a whole block into a regular `Array`.
 

@@ -220,6 +220,7 @@ cover the page.
 | The `contextmenu` listener of a tab's grid in `assets/app.js` | The classes `ag-header-cell` and `ag-floating-filter`, and the attribute `col-id` | Column headers have no menu |
 | `createGrid` in `assets/app.js` | `tabToNextCell` and `tabToNextHeader` leave the cells or headers when they return `false` | Tab goes through every cell of a grid |
 | `assets/app.js`, `assets/style.css` | The classes `ag-right-aligned-cell` and `ag-cell` | Numbers aren't aligned, and selected cells aren't highlighted |
+| `assets/style.css` | The classes `ag-cell-focus` and `ag-cell-inline-editing` | In a heatmap, the focused cell is hard to see, and the editor of a cell may have the color of the cell |
 | `assets/style.css` | The class `ag-header-cell-text` | The header above the row numbers says "Row" |
 
 ## The tests themselves

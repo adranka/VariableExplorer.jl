@@ -2899,6 +2899,72 @@ end
     end
 end
 
+@testset "heatmaps" begin
+    limits(x...) = (h = VE.heat_limits(x...); (h.lo, h.hi))
+    levels(x, by) = VE.heat_slice(x, VE.heat_limits(x, by), 0, 100, 0, 100)["levels"]
+    A = [1.0 2.0; 3.0 5.0]
+    @test levels(A, :all) == [[0, 0.25], [0.5, 1]] && levels(A, :row) == [[0, 1], [0, 1]] && levels(A, :col) == [[0, 0], [1, 1]]
+    @test VE.heat_slice(A, VE.heat_limits(A, :row), 1, 2, 1, 2) == Dict("levels" => [[1]], "lo" => [3], "hi" => [5], "signed" => [false])
+    @test VE.heat_slice(A, VE.heat_limits(A, :col), 1, 2, 1, 2)["hi"] == [5]
+    # What isn't finite isn't in the scale. Infinite values are at its ends, and the others have no color.
+    @test levels([0, missing, NaN, Inf, -Inf, 4, nothing, 1], :all) == [[0], [nothing], [nothing], [1], [0], [1], [nothing], [0.25]]
+    @test levels([NaN, Inf, -Inf], :all) == [[nothing], [1], [0]] && levels([2, 2], :all) == [[0.5], [0.5]]
+    @test JSON.json(VE.heat_slice([NaN], VE.heat_limits([NaN], :all), 0, 1, 0, 1)) isa String
+    @test levels(Any[1, "x", 3.0, 2//1, big(1)], :all) == [[0], [nothing], [1], [0.5], [0]] && levels([true false], :all) == [[1, 0]]
+    @test levels(Vector{Any}(undef, 2), :all) == [[nothing], [nothing]] && levels(["a"], :all) == [[nothing]]
+    @test levels([-1.7e308, 0.0, 1.7e308], :all) == [[0], [0.5], [1]] && levels([0.0, 5.0e-324], :all) == [[0], [1]]
+    @test levels([typemin(Int), typemax(Int)], :all) == [[0], [1]] && levels(zeros(0, 3), :col) == []
+    # Lines that are compared with each other have the same kind of colors.
+    @test VE.heat_limits([-1 1; 2 3], :row).signed == [true, true] && VE.heat_limits([0 1; 2 3], :row).signed == [false, false]
+    # A long range and the zeros of a sparse array aren't gone through.
+    @test limits(1:10^15, :all) == ([1], [1e15]) && limits(10:-1:1, :col) == ([1], [10])
+    S = sparse([1, 3, 3, 2], [2, 2, 4, 1], [1.5, -2.5, 0.0, 4.0], 3, 4)
+    full = sparse([1, 1], [1, 2], [3, 4], 2, 2)
+    for x in (S, S', full, sparsevec([2], [-1.0], 3)), by in (:all, :row, :col)
+        @test limits(x, by) == limits(collect(x), by)
+    end
+    @test limits(spzeros(10^9, 10^9), :all) == ([0], [0])
+    # Every kind of array gives what an ordinary one does.
+    for x in (JLArray(A), OffsetArray(A, 5, -5), A', view(A, [2, 1], :), DiskArrays.TestTypes.AccessCountDiskArray(A)), by in (:all, :row, :col)
+        @test levels(x, by) == levels(collect(x), by)
+    end
+    @test levels([1.0u"m", 3.0u"m"], :all) == [[0], [1]]
+
+    # Each column of a table is colored as what it holds needs, and only the rows that pass the filters count.
+    t = (a = [1, 2, 3, 100], b = ["x", "x", "y", "z"], c = [-1.0, 1.0, missing, 0.0])
+    @test limits(t, nothing, :col) == ([1, Inf, -1], [100, -Inf, 1]) && VE.heat_limits(t, nothing, :col).signed == [false, false, true]
+    @test limits(t, nothing, :all) == ([-1], [100]) && limits(t, [3, 1], :row) == ([3, -1], [3, 1])
+    h = VE.heat_slice(t, VE.heat_limits(t, [3, 1], :col), 0, 9, 0, 9; rows = [3, 1])
+    @test h["levels"] == [[1, nothing, nothing], [0, nothing, 0.5]]
+
+    # The window has a copy of the colormaps of Colors.jl.
+    page = read(joinpath(pkgdir(VE), "assets", "heatmap.js"), String)
+    maps = [m[1] => split(m[2]) for m in eachmatch(r"^  (\w+): '([0-9a-f ]+)',$"m, page)]
+    @test length(maps) == 12 && all(((name, colors),) -> lowercase.(Colors.hex.(Colors.colormap(String(name), 101)[1:5:101])) == colors, maps)
+
+    huge = DiskArrays.TestTypes.UnchunkedDiskArray(VE.KeyColumn([1.0, 2.0], 1, 10^9))
+    m = Module(:HeatTest)
+    Core.eval(m, :(A = $(copy(A)); t = $t; cube = reshape(collect(1:24), 2, 3, 4); words = ["a"]; anything = Any[1]; huge = $huge))
+    srv, ask, edit = asker(m)
+    @test !haskey(ask("slice", "A"), "heat") && ask("slice", "A", "heat" => "all")["heat"]["levels"] == [[0, 0.25], [0.5, 1]]
+    @test ask("describe", "A")["heat"] && ask("describe", "anything")["heat"] && !ask("describe", "words")["heat"]
+    @test [c["heat"] for c in ask("describe", "t")["columns"]] == [true, false, true]
+    only_x = [Dict("col" => 1, "model" => Dict("type" => "equals", "filter" => "x"))]
+    @test ask("slice", "t", "heat" => "col", "filter" => only_x)["heat"]["hi"] == [2, 0, 1]
+    @test ask("slice", "t", "heat" => "col", "sort" => [Dict("col" => 0, "desc" => true)])["heat"]["levels"][1][1] == 1
+    # A slice is colored on its own, or as a part of the whole array.
+    at(k) = "path" => [Dict("s" => [1, 1, k], "r" => 1, "c" => 2)]
+    @test [ask("slice", "cube", at(k), "heat" => "all")["heat"]["hi"] for k in 1:2] == [[6], [12]]
+    @test all(k -> ask("slice", "cube", at(k), "heat" => "array")["heat"]["hi"] == [24], 1:2)
+    # After an edit the limits are found again.
+    edit("A", 1, 0, 1, "9")
+    @test ask("slice", "A", "heat" => "all")["heat"]["hi"] == [9]
+    # The rows are shown even if the heatmap can't be.
+    r = ask("slice", "huge", "r1" => 2, "heat" => "all")
+    @test r["rows"] == [[1.0], [2.0]] && occursin("too big to read", r["heaterror"]) && !haskey(r, "heat")
+    @test occursin("unknown heatmap", ask("slice", "A", "heat" => "diagonal")["heaterror"])
+end
+
 @testset "pivot tables" begin
     t = (region = ["N", "S", "N", "S", "N", missing], date = Date.([2023, 2023, 2024, 2024, 2024, 2024], [1, 2, 3, 4, 3, 1]),
         sales = [1.5, 2, 3, 4, missing, 6], n = [1, 20, 35, 4, 5, 6])
@@ -2955,6 +3021,30 @@ end
     @test share("column") == [["x", 0.2, 1.0, 0.5], ["y", 0.8, nothing, 0.5], ["Grand Total", 1.0, 1.0, 1.0]]
     @test share("total") == [["x", 1 / 8, 3 / 8, 0.5], ["y", 0.5, nothing, 0.5], ["Grand Total", 5 / 8, 3 / 8, 1.0]]
 
+    # A heatmap leaves out the totals, and doesn't compare different values.
+    heat(p, by; rows = nothing) = VE.heat_slice(p, VE.heat_limits(p, rows, by), 0, 99, 0, 99; rows)
+    u = (a = ["x", "x", "y", "y"], b = ["p", "q", "p", "q"], v = [1, 3, 5, -3])
+    byboth = (rows = [field("a")], columns = [field("b")])
+    p = pivot(u; byboth..., values = [field("v"; agg = "sum")])            # x: 1 3 (4), y: 5 -3 (2), totals: 6 0 (6)
+    blank = fill(nothing, 4)
+    @test heat(p, :all)["levels"] == [[nothing, 0.5, 0.75, nothing], [nothing, 1, 0, nothing], blank] && heat(p, :all)["signed"] == [true]
+    @test heat(p, :row)["levels"] == [[nothing, 0, 1, nothing], [nothing, 1, 0, nothing], blank]
+    @test heat(p, :col)["levels"] == [[nothing, 0, 1, nothing], [nothing, 1, 0, nothing], blank] && heat(p, :col)["signed"][2:3] == [true, true]
+    sorted = VE.table_rows(p, [Dict("col" => 1, "desc" => true)], [])
+    @test heat(p, :all; rows = sorted)["levels"][1] == [nothing, 1, 0, nothing]
+    p = pivot(u; byboth..., values = [field("v"; agg = "sum"), field("v"; agg = "count")])
+    h = heat(p, :all)
+    @test h["lo"] == [-3, 1] && h["hi"] == [5, 1] && h["signed"] == [true, false] && h["groups"] == [0, 1, 2, 1, 2, 0, 0] && h["ngroups"] == 2
+    @test h["levels"][1] == [nothing, 0.5, 0.5, 0.75, 0.5, nothing, nothing]
+    h = VE.heat_slice(p, VE.heat_limits(p, nothing, :row), 1, 2, 0, 9)
+    @test h["lo"] == [-3, 1] && h["hi"] == [5, 1] && h["levels"] == [[nothing, 1, 0.5, 0, 0.5, nothing, nothing]]
+    # With fields in one direction only, the other one has nothing but a total.
+    @test heat(pivot(u; rows = [field("a")], values = [field("v"; agg = "sum")]), :all)["levels"] == [[nothing, 1], [nothing, 0], [nothing, nothing]]
+    @test heat(pivot(u; columns = [field("b")], values = [field("v"; agg = "sum")]), :all)["levels"] == [[1, 0, nothing]]
+    subtotals = pivot(u; rows = [field("a"), field("b")], values = [field("v"; agg = "sum")])
+    @test [l[3] for l in heat(subtotals, :all)["levels"]] == [0.5, 0.75, nothing, 1, 0, nothing, nothing]
+    @test heat(pivot(u; rows = [field("a")], filters = [field("a"; only = [])]), :all)["levels"] == [blank[1:2]]
+
     # Groups of dates and numbers.
     labels(x, group; kw...) = [r[1] for r in cells(pivot((x = x,); rows = [field("x"; group, kw...)], totals = false))]
     dates = [DateTime(2024, 12, 2, 13), DateTime(2024, 1, 7, 9), missing]
@@ -2996,6 +3086,7 @@ end
         @test !ask("describe"; path)["editable"]
         r = ask("slice"; path, r0 = 0, r1 = 2, c0 = 0, c1 = 9, sort = [Dict("col" => 1, "desc" => true)])
         @test r["rows"] == [["S", 6.0], ["missing", 6.0]] && r["ids"] == [["S"], [nothing]] && r["total"] == 4
+        @test ask("slice"; path, r0 = 0, r1 = 9, c0 = 0, c1 = 9, heat = "all")["heat"]["levels"] == [[nothing, 0], [nothing, 1], [nothing, 1], [nothing, nothing]]
         # Shown again after a change in place, once the cache is emptied.
         Core.eval(m, :(t.sales[2] = 100))
         VE.on_tracker_change(srv, [], [], [], true)

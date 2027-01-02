@@ -97,6 +97,7 @@ function element_info(a::AbstractArray)
         "eltype" => sprint(show, T; context = :compact => true) * (u === nothing ? "" : " in $(u.label)"),
         "numeric" => isnumericcolumn(T),
         "float" => isfloatcolumn(T),
+        "heat" => _hasheat(T),
     )
     u === nothing || (d["unit"] = u.label)
     texts = _choicetexts(_choices(a), eltype(a))

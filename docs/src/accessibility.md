@@ -47,6 +47,7 @@ use the **+** of an area and the menu of each field.
 
 - It hasn't been tested with a screen reader yet. AG Grid only has the rows in view in the page, which
   may be awkward to read.
+- The colors of a heatmap are only for the eye. The numbers themselves, sorting and **Summary** tell the same.
 - The × of a tab is hidden from screen readers, as a list of tabs may hold nothing but tabs. Close them with
   Delete or from their menu.
 - Your own plots and images only have a generic description, as there is no way to know what they show.

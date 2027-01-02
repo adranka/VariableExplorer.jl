@@ -86,6 +86,28 @@ const shows = (page, want) => until(async () => { for (const [r, col, text] of w
 const confirm = (page, name) => page.locator('dialog').getByRole('button', { name, exact: true }).click();
 const message = (page, want) => until(async () => assert.match(await page.locator('#toast').textContent(), want));
 
+// Turn a heatmap on, or to another scale, and wait for its colors.
+async function heat(page, scale) {
+  await button(page, 'Heatmap').click();
+  await page.getByRole('menuitem', { name: scale }).click();
+  await body(page).locator('.ag-cell.heat').first().waitFor();
+}
+// A pivot table of the revenue by region, with a total.
+async function pivotOfSums(page) {
+  await open(page, 'a_table');
+  await button(page, 'Pivot').click();
+  await until(() => page.evaluate(() => { if (!activeTab().pivot.fields.length) throw new Error('no fields yet'); }));
+  assert.ok(await button(page, 'Heatmap').isHidden());       // nothing to color yet
+  await page.evaluate(() => { activeTab().pivot.place({ col: 'region' }, 'rows'); activeTab().pivot.place({ col: 'revenue' }, 'values'); });
+  await until(async () => assert.equal(await body(page).locator('.ag-row.pivot-total').count() > 0, true));
+}
+// The background and text color of a cell.
+const colors = (page, r, col) => until(async () => {
+  const found = await cellAt(page, r, col).evaluate((n) => { const s = getComputedStyle(n); return [s.backgroundColor, s.color]; });
+  assert.ok(found[0], 'the grid has just drawn this cell again');
+  return found;
+});
+
 const views = {
   start: async () => {},
   tree: async (page) => {
@@ -120,6 +142,15 @@ const views = {
     await body(page).locator('.summary svg').first().waitFor();
     for (const s of await body(page).locator('.summary summary').all()) await s.click();
   },
+  heatmap: async (page) => { await open(page, 'a_matrix'); await heat(page, 'Whole matrix'); },
+  'heatmap of a table': async (page) => { await open(page, 'a_table'); await heat(page, 'Each column'); await cellAt(page, 2, 'col:n').click(); await cellAt(page, 4, 'col:revenue').click({ modifiers: ['Shift'] }); },
+  'colors of a heatmap': async (page) => {
+    await open(page, 'a_matrix');
+    await button(page, 'Heatmap').click();
+    await page.getByRole('menuitem', { name: 'Colors…' }).click();
+    await page.getByRole('radio', { name: 'Your own' }).check();
+    await page.getByRole('combobox', { name: 'Number of colors' }).selectOption('3');
+  },
   menu: async (page) => { await open(page, 'a_table'); await body(page).locator('.ag-cell').nth(2).click({ button: 'right' }); await page.locator('.menu').waitFor(); },
   pivot: async (page) => {
     await open(page, 'a_table');
@@ -131,6 +162,7 @@ const views = {
     await page.locator('.menu button').first().click();
     await page.locator('.pivotpane .items li').first().waitFor();
   },
+  'heatmap of a pivot table': async (page) => { await pivotOfSums(page); await heat(page, 'Whole table'); },
   docs: async (page) => {
     await open(page, 'a_struct');
     await button(page, 'Docs').click();
@@ -1325,6 +1357,128 @@ const keyboard = {
     await axe(page, 'dark on a light system');
     await pick('System theme');
     await until(async () => assert.deepEqual(await look(), light));
+  },
+  'a heatmap colors the numbers, and can be changed with the keyboard': async (page) => {
+    await open(page, 'slices');
+    const plain = await colors(page, 0, 'c0');
+    const pressed = () => button(page, 'Heatmap').getAttribute('aria-pressed');
+    assert.equal(await pressed(), 'false');
+    await button(page, 'Heatmap').press('Enter');
+    await page.getByRole('menuitem', { name: 'Whole slice' }).press('Enter');
+    await until(async () => assert.equal(await body(page).locator('.ag-cell.heat').count(), 20));
+    assert.equal(await pressed(), 'true');
+    await focused(page, { label: 'Heatmap' });
+    const low = await colors(page, 0, 'c0'), high = await colors(page, 3, 'c4');
+    assert.ok(low[0] !== high[0] && low[0] !== plain[0]);
+    // Against all slices, the lowest one of this slice isn't the lowest.
+    await heat(page, 'Whole array');
+    await until(async () => assert.notDeepEqual(await colors(page, 0, 'c0'), low));
+    // In the other theme, and back.
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await until(async () => assert.notDeepEqual(await colors(page, 3, 'c4'), high));
+    await page.emulateMedia({ colorScheme: 'light' });
+    await until(async () => assert.deepEqual(await colors(page, 3, 'c4'), high));
+    await button(page, 'Heatmap').press('Enter');
+    await page.getByRole('menuitem', { name: 'Off' }).press('Enter');
+    await until(async () => assert.deepEqual(await colors(page, 3, 'c4'), plain));
+    assert.equal(await body(page).locator('.ag-cell.heat').count(), 0);
+  },
+  'missing values have no color, and a filter changes the scale': async (page) => {
+    await open(page, 'a_table');
+    await heat(page, 'Each column');
+    assert.equal(await cellAt(page, 4, 'col:n').evaluate((n) => n.classList.contains('heat')), false);
+    assert.equal(await cellAt(page, 0, 'col:region').evaluate((n) => n.classList.contains('heat')), false);
+    const before = await colors(page, 1, 'col:revenue');
+    await page.evaluate(() => activeTab().gridApi.setFilterModel({ 'col:revenue': { filterType: 'number', type: 'lessThan', filter: 3 } }));
+    await until(async () => assert.equal(await body(page).locator('.ag-cell[col-id="col:revenue"]').count(), 2));
+    await until(async () => assert.notDeepEqual(await colors(page, 1, 'col:revenue'), before));   // the highest one now
+  },
+  'the colors of heatmaps can be chosen, and are remembered': async (page) => {
+    await open(page, 'a_matrix');
+    await heat(page, 'Each column');
+    const dialog = async () => { await button(page, 'Heatmap').click(); await page.getByRole('menuitem', { name: 'Colors…' }).click(); };
+    await dialog();
+    await page.getByRole('radio', { name: 'Your own' }).check();
+    await page.getByRole('combobox', { name: 'Number of colors' }).selectOption('2');
+    assert.ok(await page.getByLabel('Middle', { exact: true }).isHidden());
+    await page.getByLabel('Lowest', { exact: true }).fill('#000000');
+    await page.getByLabel('Highest', { exact: true }).fill('#ffff00');
+    await confirm(page, 'Use these colors');
+    const all = () => body(page).locator('.ag-cell.heat').evaluateAll((l) => l.map((n) => [getComputedStyle(n).backgroundColor, getComputedStyle(n).color].join(' ')));
+    const has = (want) => until(async () => { const seen = await all(); for (const w of want) assert.ok(seen.includes(w), w); });
+    const own = ['rgb(0, 0, 0) rgb(255, 255, 255)', 'rgb(255, 255, 0) rgb(0, 0, 0)'];
+    await has(own);
+    await page.reload();
+    await row(page, 'a_matrix').waitFor();
+    await open(page, 'a_matrix');
+    assert.equal(await body(page).locator('.ag-cell.heat').count(), 0);   // off by default
+    await heat(page, 'Each column');
+    await has(own);
+    await dialog();
+    await page.getByRole('radio', { name: /^One hue/ }).check();
+    await confirm(page, 'Cancel');
+    await has(own);
+  },
+  'a heatmap of a pivot table leaves out the totals': async (page) => {
+    await pivotOfSums(page);
+    await heat(page, 'Whole table');
+    await until(async () => assert.equal(await body(page).locator('.ag-cell.heat').count(), 3));
+    assert.equal(await body(page).locator('.pivot-total .ag-cell.heat').count(), 0);
+    // Another value isn't compared with this one.
+    await page.evaluate(() => activeTab().pivot.place({ col: 'n' }, 'values'));
+    await until(async () => assert.equal(await body(page).locator('.ag-cell.heat').count(), 6));
+    await button(page, 'Heatmap').click();
+    await page.getByRole('menuitem', { name: '✓ Each value' }).waitFor();
+  },
+  'the colormap of a heatmap can be picked and inverted': async (page) => {
+    await open(page, 'slices');                       // all positive, so it has one hue
+    await heat(page, 'Whole slice');
+    const ends = async () => [(await colors(page, 0, 'c0'))[0], (await colors(page, 3, 'c4'))[0]];
+    const pick = async (act) => {
+      await button(page, 'Heatmap').click();
+      await page.getByRole('menuitem', { name: 'Colors…' }).click();
+      await act();
+      await confirm(page, 'Use these colors');
+    };
+    const greens = ['rgb(250, 255, 248)', 'rgb(0, 57, 26)'];
+    await pick(() => page.getByRole('combobox', { name: 'Colormap: One hue' }).selectOption('Greens'));
+    await until(async () => assert.deepEqual(await ends(), greens));
+    const invert = page.getByRole('button', { name: 'Invert: One hue' });
+    await pick(async () => { await invert.press('Enter'); assert.equal(await invert.getAttribute('aria-pressed'), 'true'); });
+    await until(async () => assert.deepEqual(await ends(), [...greens].reverse()));
+    // Remembered, and the two kinds are picked apart from each other.
+    await page.reload();
+    await row(page, 'slices').waitFor();
+    await open(page, 'slices');
+    await heat(page, 'Whole slice');
+    await until(async () => assert.deepEqual(await ends(), [...greens].reverse()));
+    await pick(async () => {
+      await page.getByRole('combobox', { name: 'Colormap: Two hues' }).selectOption('RdBu');
+      await page.getByRole('radio', { name: /^Two hues/ }).check();
+    });
+    await until(async () => assert.equal((await ends())[1], 'rgb(8, 44, 89)'));
+    // Around zero, the lowest positive number isn't at the other end. Without that, it is.
+    assert.notEqual((await ends())[0], 'rgb(97, 1, 2)');
+    const zero = page.getByRole('group', { name: 'Two hues' }).getByRole('checkbox', { name: 'The middle is zero' });
+    await pick(() => zero.uncheck());
+    await until(async () => assert.deepEqual(await ends(), ['rgb(97, 1, 2)', 'rgb(8, 44, 89)']));
+    await page.reload();
+    await row(page, 'slices').waitFor();
+    await open(page, 'slices');
+    await heat(page, 'Whole slice');
+    await until(async () => assert.deepEqual(await ends(), ['rgb(97, 1, 2)', 'rgb(8, 44, 89)']));
+  },
+  'a heatmap of very many cells asks first': async (page) => {
+    await open(page, 'a_vector');
+    await page.evaluate(() => { activeTab().desc.nrows = 20_000_000; });   // as if it were that long
+    const whole = async () => { await button(page, 'Heatmap').click(); await page.getByRole('menuitem', { name: 'Whole vector' }).click(); };
+    await whole();
+    assert.match(await page.locator('dialog').textContent(), /20,000,000 cells.*long time/);
+    await confirm(page, 'Cancel');
+    assert.equal(await body(page).locator('.ag-cell.heat').count(), 0);
+    await whole();
+    await confirm(page, 'Show heatmap');
+    await body(page).locator('.ag-cell.heat').first().waitFor();
   },
   'splitters say where they are, and move without a drag': async (page) => {
     const splitter = page.locator('#splitter');
