@@ -231,7 +231,8 @@ of the highest or lowest number, and don't change the scale.
 With **Colors…** in the same menu you can choose between one hue, two hues, or up to three colors of your own. By
 default, it's two hues if there are both negative and positive numbers, and one otherwise. For one hue and for two you can also pick
 a [colormap of Colors.jl](https://juliagraphics.github.io/Colors.jl/stable/colormapsandcolorscales/#Predefined-sequential-and-diverging-colormaps),
-such as `Greens` or `RdBu`, and **Invert** it. Two hues
+such as `Greens` or `RdBu`, or `RdGn` from red to green, and **Invert** it. Red and green are hard to tell apart for people who are
+color-blind, so `RdBu` is a better choice for what you share. Two hues
 meet at zero, so that equally strong colors are equally far from it. Untick **The middle is zero** to spread them from the lowest to the
 highest number instead. The colors are the same for all
 tabs, and the window remembers them. The text is black or white, whichever is easier to read on the color.

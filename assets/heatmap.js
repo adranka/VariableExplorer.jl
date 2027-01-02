@@ -12,6 +12,7 @@ const ONE_HUE = { light: ['#f1f6ff', '#1f5fcc'], dark: ['#1d2535', '#7fb0ff'] };
 const TWO_HUES = { light: ['#2166ac', '#f7f7f7', '#b2182b'], dark: ['#5b9bf0', '#23262d', '#f0705f'] };
 
 // The sequential and diverging colormaps of Colors.jl, at equal distances: `colormap(name, 101)[1:5:101]`. They are the same in both themes.
+// Colors.jl has no `RdGn`: it is `RdBu` with another second hue, `colormap("RdBu", 101; h2 = 130)`.
 const COLORMAPS = {
   Blues: 'f5fdff e9f9fc dcf4fa cfeff8 c1eaf6 b3e3f4 a4ddf2 94d5f0 85cded 75c3ea 65b9e7 55aee2 47a2dc 3a95d5 2f87cb 2878bf 2269b0 1d599d 184989 123871 0a2858',
   Grays: 'ffffff f9f9f9 f2f2f2 ebebeb e4e4e4 dcdcdc d3d3d3 c9c9c9 bfbfbf b4b4b4 a9a9a9 9c9c9c 8f8f8f 818181 727272 626262 515151 3f3f3f 2d2d2d 1b1b1b 000000',
@@ -23,6 +24,7 @@ const COLORMAPS = {
   PiYG: '8d1352 b03174 ca4f91 dd6ba9 eb85bd f59ecd fab4da fdc8e5 fedbed fcebf4 fbf9fc e8f5cd d5edaf c2e295 add57e 97c668 80b554 67a140 4e8b2e 34711d 19550c',
   PRGn: '45044c 6a257b 854999 9c67b1 b182c5 c49bd5 d3b1e1 e0c5ea ead7f1 f1e7f5 f7f6f7 ddf0d5 c7e6be b1d8a8 9ac993 81b77c 66a264 498a4a 2c6e2f 0e4f12 002d00',
   RdBu: '610102 951612 c03229 e05143 f5705f ff8d7b ffa797 ffbfb0 ffd4c9 ffe6df f9f8f9 ddf0fc c5e5f9 acd7f5 91c7f0 76b4e8 5b9edc 4285c9 2d69ad 1a4b87 082c59',
+  RdGn: '610102 951612 c03229 e05143 f5705f ff8d7b ffa797 ffbfb0 ffd4c9 ffe6df f4fbec c9fac2 abf2a5 8ee68b 74d673 5bc45e 45ad4b 31943a 1f7729 0e5719 033509',
   RdYlGn: '991c2f b83841 d0554b e27050 ee8955 f5a15d f9b66b fbc97c fcda90 fde8a5 f6f7b4 d8f494 c0ec81 a8e272 8ed666 74c85c 58b754 3ba54c 168f44 00783b 005d2f',
   Spectral: '94143d b93055 d54e61 e96d63 f58a62 fca464 febc6e fed07f fde294 fcf1a9 fdfdbe e8f7ad cbf09f a5e895 6edf93 00d39b 00c4a8 00afb7 0093c1 006bba 503d92',
 };
@@ -33,7 +35,7 @@ const HEAT_MAPS = {
   one: { default: 'Default (fits the theme)', Blues: 'Blues', Grays: 'Grays', Greens: 'Greens', Oranges: 'Oranges', Purples: 'Purples', Reds: 'Reds' },
   two: {
     default: 'Default (fits the theme)', BrBG: 'BrBG (brown to blue-green)', PiYG: 'PiYG (pink to yellow-green)', PRGn: 'PRGn (purple to green)',
-    RdBu: 'RdBu (red to blue)', RdYlGn: 'RdYlGn (red to green via yellow)', Spectral: 'Spectral',
+    RdBu: 'RdBu (red to blue)', RdGn: 'RdGn (red to green)', RdYlGn: 'RdYlGn (red to green via yellow)', Spectral: 'Spectral',
   },
 };
 

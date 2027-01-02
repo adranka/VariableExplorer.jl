@@ -1587,6 +1587,8 @@ const keyboard = {
     await open(page, 'slices');
     await heat(page, 'Whole slice');
     await until(async () => assert.deepEqual(await ends(), ['rgb(97, 1, 2)', 'rgb(8, 44, 89)']));
+    await pick(() => page.getByRole('combobox', { name: 'Colormap: Two hues' }).selectOption('RdGn'));
+    await until(async () => assert.deepEqual(await ends(), ['rgb(97, 1, 2)', 'rgb(3, 53, 9)']));
   },
   'a heatmap of very many cells asks first': async (page) => {
     await open(page, 'a_vector');
