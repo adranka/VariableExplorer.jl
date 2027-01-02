@@ -3543,6 +3543,50 @@ end
     end
 end
 
+@testset "renaming variables" begin
+    m = Module(:Renamed)
+    Core.eval(m, :(v = [1, 2]; w = view(v, 1:1); const c = [3]; d::Union{Int,Nothing} = 1; used = 1; f() = v; gen = (i for i in 1:2)))
+    srv, ask, _ = asker(m)
+    srv.tracker.onchange = (a, c, r, cmd) -> VE.on_tracker_change(srv, a, c, r, cmd)
+    rename(name, new) = ask("rename", name, "value" => new)
+    get_(name) = Base.invokelatest(getglobal, m, name)
+    defined(name) = Base.invokelatest(isdefinedglobal, m, name)
+    v, c = m.v, m.c
+    @test rename("v", " new ") == "new"
+    @test get_(:new) === v && !defined(:v) && parent(m.w) === v
+    @test_throws UndefVarError Base.invokelatest(m.f)
+    names = [d["name"] for d in ask("list", "new")]
+    @test "new" in names && !("v" in names)       # at once
+    # A constant and a declared type stay.
+    rename("c", "k")
+    @test get_(:k) === c && !defined(:c) && Base.invokelatest(VE.declaration, m, :k) == "const"
+    rename("d", "e")
+    @test get_(:e) === 1 && !defined(:d) && Base.invokelatest(VE.declaredtype, m, :e) === Union{Int,Nothing}
+    # Back to a name that had a declared type, or was a constant.
+    rename("new", "d")
+    rename("d", "c")
+    @test get_(:c) === v && !Base.invokelatest(isconst, m, :c) && Base.invokelatest(VE.declaredtype, m, :c) === Any
+    # Refused, which leaves everything as it was.
+    for name in ("used", "c", "f", "sum")
+        @test_throws "already used" rename("c", name)
+    end
+    @test_throws "can't be the name" rename("c", "a b")
+    @test_throws "needs a name" rename("c", "")
+    @test_throws VE.VariableGone rename("gone", "x")
+    @test_throws VE.VariableGone rename("f", "x")
+    srv.tracker.isidle = () -> false
+    @test_throws VE.Busy rename("c", "x")
+    srv.tracker.isidle = () -> true
+    srv.readonly = true
+    @test_throws "read-only" rename("c", "x")
+    srv.readonly = false
+    @test get_(:c) === v && !defined(:x)
+    # What was read of it stays.
+    VE.read_rows!(srv, "gen", m.gen)
+    rename("gen", "gen2")
+    @test only(srv.readrows).name == "gen2" && VE._readrows(srv, get_(:gen2)) == [1, 2]
+end
+
 @testset "deleting variables" begin
     m = Module(:Deletes)
     Core.eval(m, :(a = 1; b = "x"; kept = 2; const c = [1]; d::Int = 1; f() = a; struct S end))
@@ -4287,6 +4331,12 @@ end
             @test load()["rebuilt"] == ["nested"] && VE.hello_message(srv)["standins"] == ["nested"]
             kept = only(srv.standins).file
             @test isfile(kept)
+            # It is known by its new name, and found in the file by the old one.
+            rename(name, new) = VE.dispatch(srv, "rename", Dict{String,Any}("name" => name, "value" => new))
+            rename("nested", "other")
+            @test VE.standin_names(srv) == ["other"] && isfile(kept)
+            @test VE.fix_variables!(srv)["left"] == ["other"]
+            rename("other", "nested")
             r = VE.fix_variables!(srv)
             @test isempty(r["fixed"]) && r["left"] == ["nested"] && r["missing_packages"] == ["SavedTypesB"]
             # Set to something else: it is left alone, and the file isn't needed any more.
@@ -4298,6 +4348,7 @@ end
             load()
             kept = only(srv.standins).file
             Core.eval(m, :(a = 7))
+            rename("nested", "other")
             mkpath(joinpath(pkgs, "SavedTypesB", "src"))
             write(joinpath(pkgs, "SavedTypesB", "src", "SavedTypesB.jl"), "module SavedTypesB\nmutable struct T; x::Any; end\nend")
             res = HTTP.post("http://127.0.0.1:$(srv.port)/fix?token=wrong"; status_exception = false)
@@ -4307,8 +4358,8 @@ end
             srv.readonly = false
             res = HTTP.post("http://127.0.0.1:$(srv.port)/fix?token=$(srv.token)")
             r = JSON.parse(String(res.body))
-            @test r["fixed"] == ["nested"] && isempty(r["left"]) && r["packages"] == ["SavedTypesB"]
-            @test string(typeof(Core.eval(m, :nested)[1])) == "SavedTypesB.T" && Core.eval(m, :a) == 7
+            @test r["fixed"] == ["other"] && isempty(r["left"]) && r["packages"] == ["SavedTypesB"]
+            @test string(typeof(Core.eval(m, :other)[1])) == "SavedTypesB.T" && Core.eval(m, :a) == 7
             @test isempty(srv.standins) && !ispath(kept)
         finally
             VE.stop_server(srv)

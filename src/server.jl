@@ -33,11 +33,17 @@ const STATIC_FILES = Dict(
     "/vendor/ag-grid-community.min.js" => ("vendor/ag-grid-community.min.js", "text/javascript; charset=utf-8"),
 )
 
-"A loaded file, kept because JLD2 made up types for some of its variables: name => value."
+"""
+A loaded file, kept because JLD2 made up types for some of its variables: name => value. `saved` has the names that these have in
+the file, as they may have been renamed since.
+"""
 struct StandIns
     file::String
     vars::Dict{Symbol,Any}
+    saved::Dict{Symbol,Symbol}
 end
+
+StandIns(file, vars) = StandIns(file, vars, Dict{Symbol,Symbol}(n => n for n in keys(vars)))
 
 "The rows read from the table `source`, or the elements of an iterator, which may not have them any more. It is in the variable `name`, whose value has the `objectid` `root`."
 struct ReadRows
@@ -560,7 +566,7 @@ function _showsitself(srv::ExplorerServer, name)
 end
 
 "The types of messages that change a value."
-const EDITS = ("set_cell", "set_cells", "set_field", "set_value", "rename_column", "duplicate", "extract", "delete")
+const EDITS = ("set_cell", "set_cells", "set_field", "set_value", "rename_column", "duplicate", "extract", "delete", "rename")
 "Those that read no value, so they are answered at any time."
 const VALUELESS = ("list", "log", "refresh")
 
@@ -1131,6 +1137,39 @@ function on_duplicate(srv::ExplorerServer, msg)
     return new
 end
 
+"Rename the variable `name` to the typed name `value`. Returns the new name."
+function on_rename(srv::ExplorerServer, msg)
+    name = string(msg["name"])
+    _check_writable(srv)
+    srv.session === nothing || throw(EditError("a variable of a stopped program can't be renamed"))
+    found = lookup(srv.tracker, name)
+    found === nothing && throw(VariableGone(name))
+    _check_idle(srv)
+    try
+        new = rename_variable!(srv.tracker.mod, name, something(found), string(msg["value"]); moved = new -> _move_kept!(srv, name, new))
+        # Before the scan tells them that the old one is gone, so that their tabs follow it.
+        broadcast_message(srv, Dict{String,Any}("type" => "renamed_variable", "old" => name, "new" => new))
+        return new
+    finally
+        _rescan(srv)
+    end
+end
+
+"Keep what is known about the variable `old` under the name `new`, while both have the same value: the rows read from it, and the file it is from."
+function _move_kept!(srv::ExplorerServer, old, new)
+    moved = @lock srv.lock begin
+        map!(r -> r.name == old ? ReadRows(new, r.root, r.source, r.rows, r.note) : r, srv.readrows, srv.readrows)
+        kept = filter(s -> haskey(s.vars, Symbol(old)), srv.standins)
+        for s in kept
+            s.vars[Symbol(new)] = pop!(s.vars, Symbol(old))
+            s.saved[Symbol(new)] = pop!(s.saved, Symbol(old))
+        end
+        !isempty(kept)
+    end
+    moved && broadcast_message(srv, standins_message(srv))
+    return
+end
+
 "Delete the variables `names`. Returns the names of those that were deleted, which leaves out any that are already gone."
 function on_delete(srv::ExplorerServer, msg)
     _check_writable(srv)
@@ -1250,6 +1289,7 @@ const HANDLERS = Dict{String,Function}(
     "duplicate_kinds" => on_duplicate_kinds,
     "duplicate" => on_duplicate,
     "delete" => on_delete,
+    "rename" => on_rename,
     "extract_info" => on_extract_info,
     "extract" => on_extract,
 )
