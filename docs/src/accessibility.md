@@ -22,6 +22,7 @@ full audit. If something doesn't work for you, please open an issue.
 | | Ctrl+C | Copy the selected cells |
 | | Ctrl+V | Paste cells, from the focused or first selected one on |
 | | Delete | Clear the selected cells |
+| | Ctrl+G | Go to a row and column, from anywhere in the window while the tab shows a grid |
 | Column headers | Enter | Sort. Shift+Enter sorts by more than one |
 | | Shift+left/right, Alt+left/right | Move or resize the column |
 | Column filters | Enter, Escape | Go into the filter, and out of it |

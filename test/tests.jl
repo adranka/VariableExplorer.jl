@@ -3210,6 +3210,47 @@ end
     @test typed("missing", [missing]) === missing
 end
 
+@testset "going to a row and column" begin
+    m = Module(:GoToTest)
+    Core.eval(m, quote
+        v = collect(1:300)
+        A = zeros(5, 250)
+        o = $(OffsetArray(zeros(3, 4), -1:1, 10:13))
+        cube = zeros(2, 3, 4)
+        k = $(KeyedArray(zeros(3, 4); day = [Date(2024), Date(2025), Date(2026)], kind = [:a, :B, :b, Symbol("2")]))
+        nums = $(KeyedArray(zeros(3, 3), ([1, 2, 4], Float32[0.1, 0.2, 0.3])))
+        t = (x = [3, 1, 2], Name = ["c", "a", "b"], name = [1, 2, 3], var"1" = [0, 0, 0])
+        endless = $(InfiniteArrays.OneToInf())
+        text = "a"
+    end)
+    srv, ask, _ = asker(m)
+    find(name, row, col = ""; more...) = (r = ask("find_cell", name, "row" => row, "col" => col, (string(k) => v for (k, v) in more)...); (r["row"], r["col"]))
+    @test find("v", "300") == (299, nothing) && find("A", " 5 ", "250") == (4, 249) && find("A", "", "3") == (nothing, 2)
+    @test_throws "there is no row 301. They go from 1 to 300" find("v", "301")
+    @test_throws "there is no column 0" find("A", "1", "0")
+    @test_throws "`x` isn't the number of a row" find("A", "x")
+    # The indices of the array itself, also in a slice, whose dimensions can be swapped.
+    @test find("o", "-1", "13") == (0, 3)
+    @test_throws "They go from -1 to 1" find("o", "2")
+    @test find("cube", "4", "2"; path = [Dict("s" => [1, 1, 1], "r" => 3, "c" => 2)]) == (3, 1)
+    # Keys, as they are shown or nearly so, or else numbers.
+    @test find("k", "2025-01-01", ":b") == (1, 2) && find("k", "3", "B") == (2, 1) && find("k", "", "A") == (nothing, 0)
+    @test find("k", "", "2") == (nothing, 3) && find("k", "", "1") == (nothing, 0)
+    @test_throws "there is no column `z`" find("k", "", "z")
+    # If the keys are numbers, others aren't taken for an index.
+    @test find("nums", "4", "0.2") == (2, 1) && find("nums", "2.0", "0.30") == (1, 2)
+    @test_throws "no row has the key 3. They go from 1 to 4" find("nums", "3")
+    # Names of columns, and the rows of a table where they are now.
+    @test find("t", "1", "name") == (0, 2) && find("t", "", "NAME") == (nothing, 1) && find("t", "", "1") == (nothing, 3) && find("t", "", "2") == (nothing, 1)
+    sorted = [Dict("col" => 0, "desc" => false)]
+    filtered = [Dict("col" => 0, "model" => Dict("filterType" => "number", "type" => "greaterThan", "filter" => 1))]
+    @test [find("t", string(i); sort = sorted)[1] for i in 1:3] == [2, 0, 1] && find("t", "3"; filter = filtered)[1] == 1
+    @test_throws "row 2 is hidden by the filters" find("t", "2"; filter = filtered)
+    @test_throws "there is no row 4" find("t", "4"; filter = filtered)
+    @test_throws "They go from 1 to 10000" find("endless", "10001")
+    @test_throws "not shown as a grid" find("text", "1")
+end
+
 @testset "a function for each type of message" begin
     @test issubset(VE.EDITS, keys(VE.HANDLERS)) && issubset(VE.VALUELESS, keys(VE.HANDLERS))
     # Every request that the page makes has one.

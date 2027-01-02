@@ -216,6 +216,18 @@ Tables can also be sorted by clicking on a column header (Shift+click to sort by
 filtered using the row below the headers. Dates can be filtered by day: on, before, after or between
 the days you pick. This only changes what you see, not the variable itself.
 
+#### Going to a Row and Column
+
+Click **Go to…** in the tab of an array or table, or press Ctrl+G, and type a row, a column or both. If you leave one
+empty, it stays as it is. You can type:
+- The number of a row or column. For an array with other indices, such as an `OffsetArray`, these are its own indices.
+- The name of a column of a table.
+- A key, if the array has them (e.g. a `KeyedArray`), as it is shown in the header. If the keys are themselves numbers, only keys
+  work, so that `3` never means the third row when you expect the key `3`.
+
+If a name or key isn't found as typed, upper and lower case are ignored. In a sorted or filtered table, the row is the one with that
+number in the **Row** column, wherever it is now. For an array with more than 2 dimensions it goes to a cell of the slice you see.
+
 #### Heatmaps
 
 Click **Heatmap** in the tab of an array or table to color its numbers by their value, and choose what each number is

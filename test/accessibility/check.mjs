@@ -101,6 +101,23 @@ async function pivotOfSums(page) {
   await page.evaluate(() => { activeTab().pivot.place({ col: 'region' }, 'rows'); activeTab().pivot.place({ col: 'revenue' }, 'values'); });
   await until(async () => assert.equal(await body(page).locator('.ag-row.pivot-total').count() > 0, true));
 }
+// Fill in and send the dialog to go to a cell. `null` leaves a field as it is.
+async function goTo(page, r, col = null) {
+  await page.keyboard.press('Control+g');
+  if (r !== null) await page.getByRole('textbox', { name: /^Row/ }).fill(r);
+  if (col !== null) await page.locator('dialog').getByLabel(/^Column/).fill(col);
+  await page.keyboard.press('Enter');
+}
+// The cell with the focus, as [row, column id], which must be in view.
+const at = (page, r, col) => until(async () => {
+  const found = await page.evaluate(() => {
+    const cell = document.activeElement.closest('.tabbody.active .ag-cell');
+    if (!cell) return null;
+    const a = cell.getBoundingClientRect(), b = cell.closest('.grid').getBoundingClientRect();
+    return [Number(cell.closest('.ag-row').getAttribute('row-index')), cell.getAttribute('col-id'), a.top >= b.top && a.bottom <= b.bottom && a.left >= b.left && a.right <= b.right + 1];
+  });
+  assert.deepEqual(found, [r, col, true]);
+});
 // The background and text color of a cell.
 const colors = (page, r, col) => until(async () => {
   const found = await cellAt(page, r, col).evaluate((n) => { const s = getComputedStyle(n); return [s.backgroundColor, s.color]; });
@@ -129,6 +146,11 @@ const views = {
   'tree with pages': (page) => open(page, 'a_dict'),
   slices: (page) => open(page, 'slices'),
   'wide matrix': (page) => open(page, 'wide'),
+  'go to a cell': async (page) => {
+    await open(page, 'a_table');
+    await goTo(page, '99', 'n');
+    await until(async () => assert.match(await page.locator('dialog .problem').textContent(), /^There is no row 99/));
+  },
   summary: async (page) => {
     await open(page, 'a_table');
     await body(page).locator('.ag-cell[col-id="col:revenue"]').first().click();
@@ -641,7 +663,7 @@ const keyboard = {
     await confirm(page, 'Delete');
     await message(page, /Deleted 2 variables/);
     assert.deepEqual(await listed(), []);
-    await focusedRow('with_timer');
+    await focusedRow('x_wide');
   },
   'a new variable is made from a part of a tab': async (page) => {
     const dialog = page.locator('dialog');
@@ -1329,6 +1351,50 @@ const keyboard = {
     await page.keyboard.press('Enter');   // the last page, so there is no next one
     await focused(page, { label: 'Previous columns' });
   },
+  'a row and column are gone to': async (page) => {
+    // The tab before it is active until the new one is there.
+    const shown = (name) => page.waitForFunction((n) => activeTab().title === n && activeTab().desc, name);
+    await open(page, 'a_vector');
+    await button(page, 'Go to…').click();
+    assert.equal(await page.locator('dialog input').count(), 1);   // a vector has no columns
+    await page.keyboard.press('Escape');
+    await focused(page, { label: 'Go to…' });
+    await goTo(page, '9000');
+    await at(page, 8999, 'c0');
+    await shows(page, [[8999, 'c0', '9000.0']]);
+    // A column on another page, with and without a row.
+    await open(page, 'wide');
+    await shown('wide');
+    await goTo(page, '4', '250');
+    await at(page, 3, 'c249');
+    await goTo(page, '', '120');
+    await at(page, 3, 'c119');
+    await goTo(page, '2');
+    await at(page, 1, 'c119');
+    // What isn't there leaves the dialog open, to type something else.
+    await goTo(page, '6', '1');
+    await until(async () => assert.match(await page.locator('dialog .problem').textContent(), /^There is no row 6/));
+    await page.getByRole('textbox', { name: /^Row/ }).fill('5');
+    await page.keyboard.press('Enter');
+    await at(page, 4, 'c0');
+    await open(page, 'a_struct');
+    await shown('a_struct');
+    assert.ok(await button(page, 'Go to…').isHidden());
+  },
+  'a row of a sorted table is gone to where it is shown': async (page) => {
+    await page.evaluate(() => openTab(varRef('x_wide'), [], 'x_wide'));   // it is too far down the list to click
+    await body(page).locator('.ag-row .ag-cell').first().waitFor();
+    await goTo(page, '300', 'col90');
+    await at(page, 299, 'col:col90');
+    await body(page).locator('[role="columnheader"][col-id="col:col90"]').click();
+    await shows(page, [[299, '_r', '257']]);   // 257 * 7 % 300 is 299, and it stays scrolled there
+    await goTo(page, '43', 'COL89');   // 43 * 7 % 300 is 1
+    await at(page, 1, 'col:col89');
+    // The sorting stays with its page of columns.
+    await goTo(page, '43', 'col150');
+    await at(page, 42, 'col:col150');
+    await shows(page, [[42, '_r', '43']]);
+  },
   'the summary gives the focus back': async (page) => {
     await open(page, 'a_matrix');
     await button(page, 'Summary').press('Enter');
@@ -1389,7 +1455,7 @@ const keyboard = {
   },
   'filters and messages are announced': async (page) => {
     await page.locator('#filter').fill('a_s');
-    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 36'));
+    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 37'));
     await page.locator('#filter').fill('');
     await open(page, 'a_table');
     await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));
