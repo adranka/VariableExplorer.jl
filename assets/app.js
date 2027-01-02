@@ -377,6 +377,7 @@ function initVariableList() {
         showMenu(e.event, [
           { label: 'Copy names', action: () => copyText(names.join('\n'), `Copied ${formatCount(names.length)} names`) },
           { label: `Save ${countVariables(names.length)} as JLD2…`, action: () => saveVariables(names, scope) },
+          ...(READONLY || scope ? [] : [{ label: `Delete ${countVariables(names.length)}…`, action: () => deleteVariables(names) }]),
         ]);
         return;
       }
@@ -389,8 +390,11 @@ function initVariableList() {
         { label: 'Copy as Julia code', hint: 'Ctrl+Shift+C', action: () => copyValue(t, 'julia') },
         { label: exportLabel(e.data.tabular), action: () => exportValue(t) },
         { label: 'Save as JLD2…', action: () => saveVariables([t.ref.name], t.ref.scope) },
-        // A debugger's locals can't be added to.
-        ...(READONLY || shownScope ? [] : [{ label: 'Duplicate…', action: () => duplicateVariable(t.ref) }]),
+        // A debugger's locals can't be added to or deleted.
+        ...(READONLY || shownScope ? [] : [
+          { label: 'Duplicate…', action: () => duplicateVariable(t.ref) },
+          { label: 'Delete…', action: () => deleteVariables([t.ref.name]) },
+        ]),
       ]);
     },
     preventDefaultOnContextMenu: true,
@@ -407,6 +411,31 @@ function initVariableList() {
     varApi.setGridOption('quickFilterText', e.target.value);
     updateCount();
   });
+}
+
+// Delete the variables of the module called `names`, if the user confirms it.
+async function deleteVariables(names) {
+  const { vars } = scopes[''];
+  const consts = names.filter((name) => vars.get(name)?.declared === 'const').length;
+  const note = "This can't be undone." + (consts ? ` The memory of ${names.length === 1 ? 'a constant' : 'constants'} is only freed when Julia restarts.` : '');
+  const what = names.length === 1 ? names[0] : countVariables(names.length);
+  if (!await (names.length === 1 ? confirmDialog(`Delete ${what}?`, note, 'Delete', false) : confirmDialog(`Delete ${what}? ${note}`, listNames(names), 'Delete'))) return;
+  const at = Math.min(...names.map((name) => varApi.getRowNode(name)?.rowIndex ?? Infinity));
+  const done = working(`Deleting ${what}…`);
+  try {
+    const deleted = await request('delete', { names, scope: '' });
+    toast(deleted.length ? `Deleted ${deleted.length === 1 ? deleted[0] : countVariables(deleted.length)}` : 'Already deleted');
+    // The focus was in a row that is gone, so it goes to the one that took its place.
+    const last = varApi.getDisplayedRowCount() - 1;
+    if (!shownScope && last >= 0 && at < Infinity && (document.activeElement === document.body || document.activeElement.closest('#vargrid'))) {
+      varApi.ensureIndexVisible(Math.min(at, last));
+      varApi.setFocusedCell(Math.min(at, last), 'name');
+    }
+  } catch (err) {
+    toast(errorText(err.message), true);
+  } finally {
+    done();
+  }
 }
 
 // Ask for the name of a duplicate, and how to make it.

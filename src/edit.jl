@@ -641,6 +641,29 @@ function _new_variable!(mod::Module, sym::Symbol, @nospecialize(v))
     return String(sym)
 end
 
+"""
+    delete_variable!(mod, name)
+
+Remove the variable `name` from `mod`, so that the name is undefined and can be used for anything, also if it was a constant
+or had a declared type. Code that is already running may go on with the old value.
+
+`Base.delete_binding` isn't public, and its docstring calls it incomplete, so this is the only place that uses it.
+"""
+function delete_variable!(mod::Module, name::AbstractString)
+    sym = Symbol(name)
+    try
+        Base.delete_binding(mod, sym)
+        # Julia keeps the last value of a deleted variable, and so its memory, until the name is assigned again. The first
+        # deletion took away its declared type, so it can hold `nothing`. The value of a constant is never freed.
+        Core.eval(mod, Expr(:(=), sym, nothing))
+        Base.delete_binding(mod, sym)
+    catch err
+        err isa InterruptException && rethrow()
+        throw(EditError("can't delete `$name`: $(_reason(err))"))
+    end
+    return
+end
+
 function _duplicate(name, @nospecialize(x), copier)
     if copier === deepcopy
         # Both would use the same file or timer of the system, and closing one of them breaks the other or crashes Julia.

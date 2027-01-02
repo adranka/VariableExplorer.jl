@@ -99,7 +99,8 @@ When you right click on the variable in the list, you can decide to:
 - Copy the variable as valid Julia code,
 - Export to a file (CSV for arrays and tables, an image for plots, text for the rest),
 - Save the variable to a JLD2 file,
-- Or duplicate it under a new name
+- Duplicate it under a new name,
+- Or delete it
 
 There are three ways to duplicate a variable, e.g. `x` as `y`:
 - **Alias** (`y = x`) is another name for the same object, so a change inside one, such as `y[1] = 0`, shows in both.
@@ -110,9 +111,19 @@ There are three ways to duplicate a variable, e.g. `x` as `y`:
 
 Numbers, strings and other values in which nothing can change don't need a copy, so you are only asked for the name.
 
+Deleting a variable can't be undone, so you are asked to confirm it. Its name is then undefined, as if it had never been
+set, and can be used for anything, also if it was a `const` or had a declared type. Some things to know:
+- Functions that use the variable throw an `UndefVarError` until you set it again. Code that is already running may go on with the
+  old value.
+- Views of it, and other variables that share its data, keep working. Its memory is only freed once none of them are left, nor
+  `ans` if that is the same value, and even a small view keeps the whole array. The memory of a `const` is only freed when Julia
+  restarts.
+- If the variable hid a name that a package exports, that name doesn't come back by itself. Get it with e.g. `using Statistics: mean`.
+- This uses `Base.delete_binding`, which isn't a public function of Julia yet, so it may change in a later version.
+
 To select several variables, Ctrl+click each one (Cmd+click on macOS), or Shift+click to select all from the last one you
-clicked. This doesn't open them. Then right click one of them to copy their names or save them to one JLD2 file. Variables that
-the filter hides are left out. The same can be done [with the keyboard](@ref Keyboard).
+clicked. This doesn't open them. Then right click one of them to copy their names, save them to one JLD2 file or delete
+them. Variables that the filter hides are left out. The same can be done [with the keyboard](@ref Keyboard).
 
 When right clicking the variable tabs, you'll be able to:
 - keep it open, if it's temporary,

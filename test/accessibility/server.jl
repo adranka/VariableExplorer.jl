@@ -108,6 +108,10 @@ Core.eval(m, quote
     typed_shape = Shape(20)
     with_parts = Parts([1.0, 2.0])
     a_generator = (i^2 for i in 1:3)
+    # Only for the check that deletes them.
+    z_first = 1
+    const z_second = 2
+    z_third = 3
 end)
 ex = VE._start_explorer(m, 0, false, nothing, VE.Tracker(m; isidle = () -> true))
 println(VE.server_url(ex.server))

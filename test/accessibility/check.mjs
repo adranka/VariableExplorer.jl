@@ -28,7 +28,7 @@ const focus = (page) => page.evaluate(() => {
   const a = document.activeElement;
   return { tag: a.tagName, role: a.getAttribute('role'), label: a.getAttribute('aria-label') || (document.getElementById(a.getAttribute('aria-labelledby'))?.querySelector('.key') || a).textContent.trim(), row: a.closest('.ag-row')?.getAttribute('row-index') };
 });
-const ready = { a_struct: '.tree', a_model: '.tree', a_pen: '.tree', a_dict: '.tree', a_string: '.text', fancy: '.text', two_parts: '.text', restyled: '.text', small_dict: '.tree', a_generator: '.readrows', a_drawing: 'img', declared: '.text', slow_drawing: 'img', slow_too: 'img' };
+const ready = { z_first: '.text', a_struct: '.tree', a_model: '.tree', a_pen: '.tree', a_dict: '.tree', a_string: '.text', fancy: '.text', two_parts: '.text', restyled: '.text', small_dict: '.tree', a_generator: '.readrows', a_drawing: 'img', declared: '.text', slow_drawing: 'img', slow_too: 'img' };
 
 async function open(page, name) {
   await row(page, name).dblclick();
@@ -522,6 +522,42 @@ const keyboard = {
     await start('a_string');
     assert.equal(await dialog.getByRole('radio').count(), 0);
     await page.keyboard.press('Escape');
+  },
+  'variables are deleted': async (page) => {
+    const dialog = page.locator('dialog');
+    // The grid only has the rows in view.
+    const scroll = () => page.evaluate(() => varApi.ensureIndexVisible(varApi.getDisplayedRowCount() - 1));
+    const start = async (name, item) => {
+      await row(page, name).focus();
+      await page.keyboard.press('Shift+F10');
+      await page.getByRole('menuitem', { name: item, exact: true }).press('Enter');
+      await dialog.waitFor();
+    };
+    const listed = () => page.evaluate(() => [...scopes[''].vars.keys()].filter((n) => n.startsWith('z_')).sort());
+    const focusedRow = (want) => until(async () => assert.equal(await page.evaluate(() => document.activeElement.closest('.ag-row')?.getAttribute('row-id')), want));
+    await scroll();
+    await open(page, 'z_first');
+    await start('z_first', 'Delete…');
+    assert.match(await dialog.textContent(), /^Delete z_first\?This can't be undone\.Cancel/);
+    await axe(page, 'delete dialog');
+    await confirm(page, 'Cancel');
+    assert.deepEqual(await listed(), ['z_first', 'z_second', 'z_third']);
+    await start('z_first', 'Delete…');
+    await confirm(page, 'Delete');
+    await message(page, /Deleted z_first/);
+    await focusedRow('z_second');
+    assert.deepEqual(await listed(), ['z_second', 'z_third']);
+    assert.ok(await page.evaluate(() => [...tabs.values()].find((t) => t.ref.name === 'z_first').gone));
+    // Several, of which one is a constant.
+    await row(page, 'z_third').click({ modifiers: ['ControlOrMeta'] });
+    await row(page, 'z_second').click({ modifiers: ['ControlOrMeta'] });
+    await until(async () => assert.deepEqual(await page.evaluate(() => varSelection.rows().map((n) => n.id)), ['z_second', 'z_third']));
+    await start('z_second', 'Delete 2 variables…');
+    assert.match(await dialog.textContent(), /^Delete 2 variables\? This can't be undone\. The memory of constants is only freed when Julia restarts\.z_second, z_third/);
+    await confirm(page, 'Delete');
+    await message(page, /Deleted 2 variables/);
+    assert.deepEqual(await listed(), []);
+    await focusedRow('with_timer');
   },
   'a new variable is made from a part of a tab': async (page) => {
     const dialog = page.locator('dialog');
@@ -1269,7 +1305,7 @@ const keyboard = {
   },
   'filters and messages are announced': async (page) => {
     await page.locator('#filter').fill('a_s');
-    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 33'));
+    await until(async () => assert.equal(await page.locator('#count[role="status"]').textContent(), '2 of 36'));
     await page.locator('#filter').fill('');
     await open(page, 'a_table');
     await until(async () => assert.equal(await page.locator('#announcer').textContent(), 'Opened a_table'));
@@ -1526,8 +1562,8 @@ await runCheck({ name: 'the page starts', run: async () => {} });
 if (failed) checks.length = 0;
 
 // A few at a time, but those of slow tabs on their own, as an edit made in another check loads all tabs again. So are those
-// that add a variable, as others count them.
-const alone = (c) => /slow to load|outdated tab|is duplicated|a new variable/.test(c.name);
+// that add or delete a variable, as others count them.
+const alone = (c) => /slow to load|outdated tab|is duplicated|are deleted|a new variable/.test(c.name);
 const queue = checks.filter((c) => !alone(c));
 await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await runCheck(queue.shift()); }));
 for (const c of checks.filter(alone)) await runCheck(c);

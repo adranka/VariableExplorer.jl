@@ -3543,6 +3543,44 @@ end
     end
 end
 
+@testset "deleting variables" begin
+    m = Module(:Deletes)
+    Core.eval(m, :(a = 1; b = "x"; kept = 2; const c = [1]; d::Int = 1; f() = a; struct S end))
+    srv, ask, _ = asker(m)
+    delete(names...) = ask("delete", nothing, "names" => collect(names))
+    listed() = [d["name"] for d in ask("list", "a")]
+    defined(name) = Base.invokelatest(isdefinedglobal, m, name)
+    Base.invokelatest(m.f)
+    srv.readonly = true
+    @test_throws "read-only" delete("a")
+    srv.readonly = false
+    srv.tracker.isidle = () -> false
+    @test_throws VE.Busy delete("a")
+    srv.tracker.isidle = () -> true
+    @test defined(:a)
+    @test delete("a") == ["a"]
+    @test !defined(:a) && listed() == ["b", "c", "d", "kept"]      # unlisted at once
+    @test_throws UndefVarError Base.invokelatest(m.f)
+    Core.eval(m, :(a = 5))
+    @test Base.invokelatest(m.f) == 5
+    # Several, of which one is gone. What the list doesn't show stays.
+    @test delete("b", "c", "gone", "d", "d", "f", "S", "sum") == ["b", "c", "d"]
+    @test !any(defined, (:b, :c, :d)) && all(defined, (:f, :S, :sum, :kept))
+    @test delete("gone") == []
+    # The names can be used for anything.
+    Core.eval(m, :(c = "text"; d = "text"))
+    @test Base.invokelatest(getglobal, m, :c) == Base.invokelatest(getglobal, m, :d) == "text" && !Base.invokelatest(isconst, m, :c)
+    # The memory is freed, also that of a variable with a declared type.
+    refs = map((:(big = zeros(1000)), :(typed::Vector{Float64} = zeros(1000)))) do ex
+        Core.eval(m, :($ex; nothing))
+        WeakRef(Base.invokelatest(getglobal, m, ex.args[1] isa Symbol ? ex.args[1] : ex.args[1].args[1]))
+    end
+    VE.scan!(srv.tracker)
+    @test delete("big", "typed") == ["big", "typed"]
+    GC.gc(); GC.gc()
+    @test all(r -> r.value === nothing, refs)
+end
+
 @testset "renaming columns" begin
     m = Module(:Renames)
     Core.eval(m, :(nt = (a = [1, 2], b = [3, 4]); rows = [(a = 1,)]; M = [1 2; 3 4]))
