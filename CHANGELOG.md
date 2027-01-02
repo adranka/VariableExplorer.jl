@@ -21,6 +21,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Go to…** in the tab of an array or table, or Ctrl+G, jumps to a row and column that you type: their numbers, the indices of an `OffsetArray`, the name of a column, or the keys of a labelled array. It also finds columns on another page of a wide table, and rows of a sorted one ([#66]).
 - Pasting or clearing more than one cell asks for confirmation first, as it can't be undone.
 
+### Changed
+
+- Complex numbers are sorted by their real part and then their imaginary part, instead of as text.
+
 ### Fixed
 
 - The row numbers of a table stay in view when it is scrolled sideways, also after it was loaded again or another page of columns was shown.

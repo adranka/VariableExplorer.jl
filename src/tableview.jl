@@ -51,7 +51,7 @@ function _sort_rows(col, rows, desc::Bool)
         else
             [_blank_to_missing(_getrow(col, i)) for i in rows]
         end
-        _sortperm_blanks_last(keys, desc)
+        _sortperm_blanks_last(_complex_to_pairs(keys), desc)
     catch
         # Values that can't be compared with `isless`, such as a column mixing strings
         # and numbers, are sorted by the text the grid shows.
@@ -66,6 +66,17 @@ end
 
 # `nothing` can't be compared with other values, but `missing` can.
 _blank_to_missing(v) = v === nothing ? missing : v
+
+# Complex numbers can't be compared with `isless`, so they are sorted by their real part and then
+# their imaginary part. Real numbers in the same column count as complex ones.
+function _complex_to_pairs(keys)
+    eltype(keys) <: Union{Missing,Real,AbstractString} && return keys
+    return any(k -> k isa Complex, keys) ? map(_complex_to_pair, keys) : keys
+end
+
+# `isless` puts -0.0 before 0.0, but equal real parts should leave it to the imaginary ones.
+_complex_to_pair(z::Number) = (x = real(z); (iszero(x) ? zero(x) : x, imag(z)))
+_complex_to_pair(v) = v
 
 # Blank values go last whichever way the column is sorted, as in a spreadsheet.
 function _sortperm_blanks_last(keys, desc::Bool)
