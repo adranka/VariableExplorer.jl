@@ -100,6 +100,7 @@ When you right click on the variable in the list, you can decide to:
 - Export to a file (CSV for arrays and tables, an image for plots, text for the rest),
 - Save the variable to a JLD2 file,
 - Duplicate it under a new name,
+- Rename it,
 - Or delete it
 
 There are three ways to duplicate a variable, e.g. `x` as `y`:
@@ -110,6 +111,11 @@ There are three ways to duplicate a variable, e.g. `x` as `y`:
   copied this way.
 
 Numbers, strings and other values in which nothing can change don't need a copy, so you are only asked for the name.
+
+Renaming a variable doesn't copy it: the new name is for the same object, and the old one is then undefined. A `const` stays a
+constant, and a declared type stays too. Open tabs of the variable follow it. Functions that use the old name aren't changed, so they
+throw an `UndefVarError`. A name that is already used is refused, so delete that variable first. A docstring of the variable itself is
+left behind.
 
 Deleting a variable can't be undone, so you are asked to confirm it. Its name is then undefined, as if it had never been
 set, and can be used for anything, also if it was a `const` or had a declared type. Some things to know:

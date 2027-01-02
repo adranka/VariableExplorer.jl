@@ -664,6 +664,29 @@ function delete_variable!(mod::Module, name::AbstractString)
     return
 end
 
+"""
+    rename_variable!(mod, name, x, new; moved) -> new name
+
+Call the variable `name`, whose value is `x`, what the user typed: set a new variable to the same object and delete the old one. It
+is a constant, or has a declared type, if the old one does. `moved` is called with the new name while both exist.
+"""
+function rename_variable!(mod::Module, name::AbstractString, @nospecialize(x), new::AbstractString; moved = Returns(nothing))
+    sym, old = _newname(mod, new), Symbol(name)
+    T = declaredtype(mod, old)
+    value = QuoteNode(x)
+    ex = isconst(mod, old) ? Expr(:const, Expr(:(=), sym, value)) :
+        T === Any ? Expr(:(=), sym, value) : Expr(:global, Expr(:(=), Expr(:(::), sym, T), value))
+    try
+        Core.eval(mod, ex)
+    catch err
+        err isa InterruptException && rethrow()
+        throw(EditError("can't set `$sym`: $(_reason(err))"))
+    end
+    moved(String(sym))
+    delete_variable!(mod, name)
+    return String(sym)
+end
+
 function _duplicate(name, @nospecialize(x), copier)
     if copier === deepcopy
         # Both would use the same file or timer of the system, and closing one of them breaks the other or crashes Julia.

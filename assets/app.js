@@ -115,6 +115,9 @@ function handleMessage(msg) {
     case 'renamed':
       columnRenamed(msg);
       break;
+    case 'renamed_variable':
+      variableRenamed(msg);
+      break;
     case 'edited':
       for (const tab of tabs.values()) if (tab.editId !== msg.from) tab.markStale(true);
       break;
@@ -129,6 +132,26 @@ function columnRenamed({ name, scope, path, old, new: now }) {
   }
   const layout = pivotLayouts.get(pivotKey({ name, scope }, path));
   if (layout) for (const { id } of PIVOT_AREAS) for (const item of layout[id]) if (item.col === old) item.col = now;
+}
+
+// A variable of the module has a new name. Its tabs follow it. The list changes with the `update` that comes next, which also loads
+// the tabs again.
+function variableRenamed({ old, new: now }) {
+  const from = tabKey({ scope: '', name: old }, []).slice(0, -2), to = tabKey({ scope: '', name: now }, []).slice(0, -2);
+  const rename = (key) => to + key.slice(from.length);
+  for (const key of [...pivotLayouts.keys()].filter((k) => k.startsWith(to))) pivotLayouts.delete(key);   // of an earlier variable
+  for (const [key, layout] of [...pivotLayouts]) {
+    if (!key.startsWith(from)) continue;
+    pivotLayouts.delete(key);
+    pivotLayouts.set(rename(key), layout);
+  }
+  for (const tab of [...tabs.values()].filter((t) => t.key.startsWith(from))) {
+    const key = rename(tab.key);
+    closeTab(key);   // left from an earlier variable of that name
+    tabs.delete(tab.key);
+    tabs.set(key, tab);
+    tab.variableRenamed(key, now);
+  }
 }
 
 function setStatus(text, bad = false) {
@@ -390,9 +413,10 @@ function initVariableList() {
         { label: 'Copy as Julia code', hint: 'Ctrl+Shift+C', action: () => copyValue(t, 'julia') },
         { label: exportLabel(e.data.tabular), action: () => exportValue(t) },
         { label: 'Save as JLD2…', action: () => saveVariables([t.ref.name], t.ref.scope) },
-        // A debugger's locals can't be added to or deleted.
+        // A debugger's locals can't be added to, renamed or deleted.
         ...(READONLY || shownScope ? [] : [
           { label: 'Duplicate…', action: () => duplicateVariable(t.ref) },
+          { label: 'Rename…', action: () => renameVariable(t.ref) },
           { label: 'Delete…', action: () => deleteVariables([t.ref.name]) },
         ]),
       ]);
@@ -410,6 +434,21 @@ function initVariableList() {
   document.getElementById('filter').addEventListener('input', (e) => {
     varApi.setGridOption('quickFilterText', e.target.value);
     updateCount();
+  });
+}
+
+// Ask for a new name of a variable of the module.
+function renameVariable(ref) {
+  return newVariableDialog({
+    question: `Rename ${ref.name} to`,
+    label: 'New name',
+    detail: `Functions that use ${ref.name} aren't changed, and no longer find it.`,
+    start: ref.name,
+    button: 'Rename',
+    groups: () => [],
+    busy: `Renaming ${ref.name}…`,
+    create: (value) => request('rename', { ...ref, value }),
+    done: (name) => `Renamed ${ref.name} to ${name}`,
   });
 }
 
@@ -521,10 +560,10 @@ function freeName(name) {
 // Ask for the name of a new variable, and once it exists go to it with `show`, by default in the list. `groups` gives the choices to make: of each its
 // `id`, `legend`, `options` and the value of the one that is `picked` at first, or a `note` in place of the options. It is called
 // again with what was picked when that changes. `create` gets the name and what was picked. The dialog stays open if Julia
-// refuses the name.
-async function newVariableDialog({ question, start, button: action, groups, busy, create, done: message, show = showVariable }) {
+// refuses the name. `label` is what screen readers call the input, and `detail` a text below it.
+async function newVariableDialog({ question, label = 'Name of the new variable', detail, start, button: action, groups, busy, create, done: message, show = showVariable }) {
   const ids = { title: newId(), error: newId() };
-  const input = el('input', { class: 'mono', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Name of the new variable', 'aria-describedby': ids.error });
+  const input = el('input', { class: 'mono', spellcheck: 'false', autocomplete: 'off', 'aria-label': label, 'aria-describedby': ids.error });
   input.value = start;
   const error = el('p', { id: ids.error, class: 'problem', role: 'alert' });
   const picks = {};
@@ -575,7 +614,7 @@ async function newVariableDialog({ question, start, button: action, groups, busy
     }
   };
   const box = el('dialog', { class: 'confirm', 'aria-labelledby': ids.title, oncancel: close },
-    el('form', { onsubmit: submit }, el('p', { id: ids.title }, question), input, error, host,
+    el('form', { onsubmit: submit }, el('p', { id: ids.title }, question), input, error, detail ? el('p', { class: 'muted' }, detail) : null, host,
       el('div', {}, el('button', { type: 'button', onclick: close }, 'Cancel'), button)));
   document.body.append(box);
   box.showModal();
@@ -1276,6 +1315,7 @@ class Tab {
     this.wasSlow = false;        // whether one was slow the time before
     this.outdated = false;       // whether it wasn't loaded after a command, as that is slow
     this.refreshing = false;     // whether the next update is for a refresh that was asked for
+    this.relabel = false;        // whether the contents have to be drawn again as the variable was renamed
     this.desc = null;
     this.editing = false;        // whether an editor is shown, so that nothing may be drawn over it
     this.editor = null;          // the open editor of a text, also while another section or view is shown
@@ -1301,19 +1341,19 @@ class Tab {
     this.button = el('div', { class: 'tab', role: 'presentation' }, this.tabEl,
       el('button', { class: 'close', title: 'Close (Ctrl+W)', tabindex: '-1', 'aria-hidden': 'true' }, '×'));
     this.button.addEventListener('click', (e) => {
-      if (e.target.classList.contains('close')) closeTab(key);
-      else activateTab(key);
+      if (e.target.classList.contains('close')) closeTab(this.key);
+      else activateTab(this.key);
     });
     this.button.addEventListener('dblclick', (e) => { if (!e.target.classList.contains('close')) this.setTemporary(false); });
     this.button.addEventListener('pointerdown', (e) => startTabDrag(this, e));
     this.button.addEventListener('contextmenu', (e) => showTabMenu(this, e));
-    this.button.addEventListener('auxclick', (e) => { if (e.button === 1) closeTab(key); });
+    this.button.addEventListener('auxclick', (e) => { if (e.button === 1) closeTab(this.key); });
     this.pane.bar.append(this.button);
 
     this.nameEl = el('span', { class: 'name' }, title);
     this.typeEl = el('span', { class: 'type' });
     this.sizeEl = el('span', { class: 'muted' });
-    this.banner = el('div', { class: 'banner', hidden: '' }, `${title} ${ref.scope ? 'is out of scope' : 'no longer exists'}. Showing its last contents.`);
+    this.banner = el('div', { class: 'banner', hidden: '' });
     this.outdatedBar = el('div', { class: 'outdated', hidden: '' },
       el('button', { onclick: () => this.refresh() }, 'Refresh'),
       el('span', { class: 'muted' }, "This may be out of date. It's slow to load, which the REPL has to wait for, so it isn't loaded again after each command."));
@@ -1339,6 +1379,7 @@ class Tab {
         el('span', { class: 'actions' }, this.sectionSwitch, this.viewSwitch, this.sizeBtn, this.summaryBtn, this.heatBtn, this.pivotBtn, this.editBtn, copyBtn, juliaBtn, this.exportBtn, this.docsBtn)),
       this.banner, this.outdatedBar, this.row = el('div', { class: 'tabrow' }, this.content, source ? this.pivot.el : null));
     this.pane.bodies.append(this.body);
+    this.drawTitle();
     this.load();
   }
 
@@ -1503,8 +1544,36 @@ class Tab {
     if (on === this.temporary) return;
     this.temporary = on;
     this.button.classList.toggle('temporary', on);
-    this.tabEl.title = on ? `${this.rootTitle} (temporary, double-click to keep it open)` : this.rootTitle;
+    this.drawTitle();
     this.describeTab();
+  }
+
+  // Show the title, in the bar of tabs and above the contents.
+  drawTitle() {
+    this.tabEl.title = this.temporary ? `${this.rootTitle} (temporary, double-click to keep it open)` : this.rootTitle;
+    this.tabEl.querySelector('.label').textContent = this.rootTitle;
+    this.nameEl.textContent = this.rootTitle;
+    this.banner.textContent = `${this.rootTitle} ${this.ref.scope ? 'is out of scope' : 'no longer exists'}. Showing its last contents.`;
+  }
+
+  // The variable is called `now` from here on, and this tab is found under `key`.
+  variableRenamed(key, now) {
+    const { name } = this.ref;
+    // Titles are code that starts with the name, or with `permutedims(` of a slice.
+    const rename = (title) => {
+      const at = title.match(/^(permutedims\()*/)[0].length;
+      return title.startsWith(name, at) ? title.slice(0, at) + now + title.slice(at + name.length) : title;
+    };
+    this.key = key;
+    this.ref = { ...this.ref, name: now };
+    this.rootTitle = rename(this.rootTitle);
+    this.title = rename(this.title);
+    if (this.pivot) this.pivot.source = { ...this.pivot.source, title: rename(this.pivot.source.title) };
+    this.drawTitle();
+    this.describeTab();
+    if (this.gridApi && !this.gridApi.isDestroyed()) this.gridApi.setGridAriaProperty('label', this.title);
+    // The entries of a tree, and the labels of a text or picture, have the old name.
+    this.relabel = this.redrawTree = true;
   }
 
   // Say what the look of the tab shows.
@@ -1523,7 +1592,7 @@ class Tab {
     const { cost, wasSlow } = this;
     this.wasSlow = cost > SLOW;
     this.cost = 0;
-    const { asTable, section, redrawTree } = this;
+    const { asTable, section, redrawTree, ref } = this;
     this.redrawTree = false;
     try {
       if (this.pivot) await this.pivot.loadFields();
@@ -1555,7 +1624,8 @@ class Tab {
     } catch (err) {
       if (this.closed) return;
       this.redrawTree ||= redrawTree;
-      if (err.gone) this.setGone(true);
+      if (err.gone && ref !== this.ref) this.markStale();   // it was renamed meanwhile
+      else if (err.gone) this.setGone(true);
       else if (err.busy) {
         // The update after the command loads the tab again.
         this.stale = true;
@@ -1603,7 +1673,8 @@ class Tab {
     this.applySlice(d);
     // Nothing to redraw if only the version moved (for example after an in-place edit
     // the text view can't see), unless it is a grid, whose rows may have changed.
-    const redraw = d.kind === 'tree' && redrawTree && this.expanded.size > 0;
+    const redraw = this.relabel || (d.kind === 'tree' && redrawTree && this.expanded.size > 0);
+    this.relabel = false;
     if (prev && !redraw && d.kind !== 'grid' && d.kind !== 'table' && sameDescription(prev, d)) {
       this.desc = d;
       return;

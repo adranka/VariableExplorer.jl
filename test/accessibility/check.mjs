@@ -28,7 +28,7 @@ const focus = (page) => page.evaluate(() => {
   const a = document.activeElement;
   return { tag: a.tagName, role: a.getAttribute('role'), label: a.getAttribute('aria-label') || (document.getElementById(a.getAttribute('aria-labelledby'))?.querySelector('.key') || a).textContent.trim(), row: a.closest('.ag-row')?.getAttribute('row-index') };
 });
-const ready = { z_first: '.text', a_struct: '.tree', a_model: '.tree', a_pen: '.tree', a_dict: '.tree', a_string: '.text', fancy: '.text', two_parts: '.text', restyled: '.text', small_dict: '.tree', a_generator: '.readrows', a_drawing: 'img', declared: '.text', slow_drawing: 'img', slow_too: 'img' };
+const ready = { old_tree: '.tree', z_first: '.text', a_struct: '.tree', a_model: '.tree', a_pen: '.tree', a_dict: '.tree', a_string: '.text', fancy: '.text', two_parts: '.text', restyled: '.text', small_dict: '.tree', a_generator: '.readrows', a_drawing: 'img', declared: '.text', slow_drawing: 'img', slow_too: 'img' };
 
 async function open(page, name) {
   await row(page, name).dblclick();
@@ -522,6 +522,90 @@ const keyboard = {
     await start('a_string');
     assert.equal(await dialog.getByRole('radio').count(), 0);
     await page.keyboard.press('Escape');
+  },
+  'a variable is renamed': async (page) => {
+    const dialog = page.locator('dialog');
+    const input = dialog.getByLabel('New name');
+    const rename = async (from, to) => {
+      await page.evaluate((n) => varApi.ensureNodeVisible(varApi.getRowNode(n)), from);
+      await row(page, from).focus();
+      await page.keyboard.press('Shift+F10');
+      await page.getByRole('menuitem', { name: 'Rename…' }).press('Enter');
+      await focused(page, { tag: 'INPUT', label: 'New name' });
+      assert.equal(await input.inputValue(), from);
+      await page.keyboard.type(to);
+    };
+    const done = async (from, to) => {
+      await page.keyboard.press('Enter');
+      await message(page, new RegExp(`Renamed ${from} to ${to}$`));
+      await dialog.waitFor({ state: 'detached' });
+      await until(async () => assert.equal(await page.evaluate(() => document.activeElement.closest('.ag-row')?.getAttribute('row-id')), to));
+      assert.ok(!await page.evaluate((n) => scopes[''].vars.has(n), from));
+    };
+    const all = () => page.evaluate(() => [...document.querySelectorAll('[role="tab"]')].map((t) => t.title));
+    const settled = () => until(async () => assert.deepEqual(await page.evaluate(() => [...tabs.entries()].filter(([key, t]) => t.key !== key || t.gone || t.loading).map(([key, t]) => [key, t.key, t.gone, t.loading])), []));
+    const show = (title) => page.evaluate((s) => activateTab([...tabs.values()].find((t) => t.rootTitle === s).key), title);
+    // Variables of its own, as more of them in the list would hide others.
+    await page.evaluate(async () => { for (const [name, value] of [['a_table', 'old_table'], ['a_struct', 'old_tree']]) await request('duplicate', { name, scope: '', value, kind: 'alias' }); });
+    const scrollTo = (name) => page.evaluate((n) => varApi.ensureNodeVisible(varApi.getRowNode(n)), name);
+    await until(async () => assert.ok(await page.evaluate(() => !!varApi.getRowNode('old_tree'))));
+    await scrollTo('old_table');
+    await open(page, 'old_table');
+    await page.evaluate(() => activeTab().gridApi.applyColumnState({ state: [{ colId: 'col:revenue', sort: 'desc' }] }));
+    await until(async () => assert.equal(await page.evaluate(() => activeTab().view?.sort.length), 1));
+    await page.evaluate(() => {
+      const ref = { name: 'old_table', scope: '' };
+      openTab(ref, [{ col: 'region' }], 'old_table.region');
+      openPivot(ref, [], 'old_table');
+      activeTab().pivot.place({ col: 'region' }, 'rows');
+    });
+    await show('old_table');
+    // A name that is used is refused.
+    await rename('old_table', 'a_dict');
+    await axe(page, 'rename dialog');
+    await page.keyboard.press('Enter');
+    await until(async () => assert.equal(await dialog.getByRole('alert').textContent(), 'The name `a_dict` is already used'));
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('new_table');
+    await done('old_table', 'new_table');
+    // The tabs follow, with their sorting and the layout of the pivot table.
+    assert.deepEqual(await all(), ['new_table', 'new_table.region', 'new_table pivot']);
+    await settled();
+    await until(async () => assert.equal(await body(page).locator('.ag-row[row-index="0"] .ag-cell[col-id="col:revenue"]').textContent(), '30.0'));
+    assert.equal(await body(page).getByRole('grid').getAttribute('aria-label'), 'new_table');
+    assert.equal(await body(page).locator('.info .name').textContent(), 'new_table');
+    await axe(page, 'renamed table');
+    await show('new_table pivot');
+    await until(async () => assert.match(await body(page).locator('.ag-row[row-index="0"]').first().textContent(), /e/));
+    await settled();
+    await page.evaluate(() => { closeTab(activeTab().key); openPivot({ name: 'new_table', scope: '' }, [], 'new_table'); });
+    assert.equal(await page.evaluate(() => activeTab().pivot.layout.rows.length), 1);
+    await show('new_table.region');
+    await settled();
+    // A tab that was asked for under the old name when it changed isn't taken for gone.
+    await page.evaluate(async () => {
+      const tab = activeTab(), { ask } = tab;
+      tab.ask = () => { tab.ask = ask; variableRenamed({ old: 'new_table', new: 'newer' }); variableRenamed({ old: 'newer', new: 'new_table' }); return Promise.reject(Object.assign(new Error('gone'), { gone: true })); };
+      await tab.load();
+    });
+    await settled();
+    await page.evaluate(() => [...tabs.keys()].forEach(closeTab));
+    // What a tree opens has the new name too. A tab left from a deleted variable of that name goes away.
+    await page.evaluate(() => request('duplicate', { name: 'old_tree', scope: '', value: 'new_tree', kind: 'alias' }));
+    await page.evaluate(() => openTab({ name: 'new_tree', scope: '' }, [], 'new_tree'));
+    await settled();
+    await page.evaluate(() => request('delete', { names: ['new_tree'], scope: '' }));
+    await until(async () => assert.ok(await page.evaluate(() => activeTab().gone)));
+    await scrollTo('old_tree');
+    await open(page, 'old_tree');
+    await rename('old_tree', 'new_tree');
+    await done('old_tree', 'new_tree');
+    assert.deepEqual(await all(), ['new_tree']);
+    await settled();
+    await body(page).getByRole('treeitem').filter({ hasText: 'inner' }).first().locator('.key').dblclick();
+    await until(async () => assert.deepEqual(await all(), ['new_tree', 'new_tree.inner']));
+    await page.getByRole('tab', { name: 'new_tree', exact: true }).locator('xpath=..').locator('.close').click();
+    assert.deepEqual(await all(), ['new_tree.inner']);
   },
   'variables are deleted': async (page) => {
     const dialog = page.locator('dialog');
@@ -1562,8 +1646,8 @@ await runCheck({ name: 'the page starts', run: async () => {} });
 if (failed) checks.length = 0;
 
 // A few at a time, but those of slow tabs on their own, as an edit made in another check loads all tabs again. So are those
-// that add or delete a variable, as others count them.
-const alone = (c) => /slow to load|outdated tab|is duplicated|are deleted|a new variable/.test(c.name);
+// that add, rename or delete a variable, as others count them.
+const alone = (c) => /slow to load|outdated tab|is duplicated|are deleted|is renamed|a new variable/.test(c.name);
 const queue = checks.filter((c) => !alone(c));
 await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await runCheck(queue.shift()); }));
 for (const c of checks.filter(alone)) await runCheck(c);

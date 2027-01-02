@@ -527,15 +527,17 @@ function fix_variables!(srv::ExplorerServer)
     fixed, failed, hints = String[], Dict{String,Any}[], String[]
     packages, missing_packages = Set{String}(), Set{String}()
     for s in @lock(srv.lock, copy(srv.standins))
-        r = read_jld2(s.file, Set(String(n) for n in keys(s.vars)))
+        names = Dict(String(s.saved[n]) => n for n in keys(s.vars))     # in the file => now
+        r = read_jld2(s.file, Set(keys(names)))
         union!(packages, r.packages)
         union!(missing_packages, r.missing_packages)
-        append!(failed, r.skipped)
+        append!(failed, [merge(d, Dict{String,Any}("name" => String(get(names, d["name"], d["name"])))) for d in r.skipped])
         # A command may have started, or set a variable, while the file was read.
         _require_idle(srv)
         _check_prompt(srv)
         prune_standins!(srv)
-        vars = filter(((n, v),) -> haskey(s.vars, n) && !Base.invokelatest(_isrebuilt, v), r.vars)
+        vars = [names[String(n)] => v for (n, v) in r.vars]
+        filter!(((n, v),) -> haskey(s.vars, n) && !Base.invokelatest(_isrebuilt, v), vars)
         result = Base.invokelatest(assign_variables!, srv.tracker.mod, vars)
         append!(fixed, result.loaded)
         append!(hints, Base.invokelatest(_loadhints, filter(((n, _),) -> String(n) in result.loaded, vars)))
