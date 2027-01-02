@@ -86,6 +86,7 @@ The tests run a real `LineEditREPL` that reads from a stream, on the versions of
 | `src/faces.jl` | `StyledStrings.FACES`, whose `current[]` has the named faces, the fields of a `StyledStrings.Face` and `SimpleColor`, and that `merge` resolves what a face inherits | The styling of a styled string can't be edited, or its tab doesn't open | yes |
 | `_reshaped` in `src/iterators.jl` | `Base.HasShape`, which the docstring of `Base.IteratorSize` describes | Reading the elements of an iterator fails | yes |
 | `declaredtype` in `src/tracker.jl` | `Core.get_binding_type`, the declared type of a global | Variables with a single value can't be edited, and the list doesn't show declared types | yes |
+| `delete_variable!` in `src/edit.jl` | `Base.delete_binding`, whose docstring warns that it is incomplete, and that Julia drops the old value of a deleted global when its name is assigned again | Variables can't be deleted, or the memory of deleted ones isn't freed | yes |
 | `_current_variables` in `src/tracker.jl` | `Base.binding_module` | The list of a Pluto notebook fails to update | yes |
 | `check_disk` in `src/remote.jl`, `picture_info` in `src/pictures.jl`, `_data_reply` in `src/server.jl` | `Base.format_bytes` (has a docstring) | Messages that something is too big become other errors | in part |
 

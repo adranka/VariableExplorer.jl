@@ -560,7 +560,7 @@ function _showsitself(srv::ExplorerServer, name)
 end
 
 "The types of messages that change a value."
-const EDITS = ("set_cell", "set_cells", "set_field", "set_value", "rename_column", "duplicate", "extract")
+const EDITS = ("set_cell", "set_cells", "set_field", "set_value", "rename_column", "duplicate", "extract", "delete")
 "Those that read no value, so they are answered at any time."
 const VALUELESS = ("list", "log", "refresh")
 
@@ -1131,6 +1131,25 @@ function on_duplicate(srv::ExplorerServer, msg)
     return new
 end
 
+"Delete the variables `names`. Returns the names of those that were deleted, which leaves out any that are already gone."
+function on_delete(srv::ExplorerServer, msg)
+    _check_writable(srv)
+    srv.session === nothing || throw(EditError("the variables of a stopped program can't be deleted"))
+    # Only what the list shows, and not, say, a function or a name of a package.
+    names = String[]
+    for n in msg["names"]
+        name = string(n)
+        name in names || lookup(srv.tracker, name) === nothing || push!(names, name)
+    end
+    _check_idle(srv)
+    try
+        foreach(name -> delete_variable!(srv.tracker.mod, name), names)
+    finally
+        _rescan(srv)     # if one fails, those before it are gone
+    end
+    return names
+end
+
 """
 What a new variable from a part of a tab can be (see `extract_choices`). `msg` has the name, path and version, and `part`:
 - `"cell"`, the one that the path leads to,
@@ -1230,6 +1249,7 @@ const HANDLERS = Dict{String,Function}(
     "rename_column" => on_rename_column,
     "duplicate_kinds" => on_duplicate_kinds,
     "duplicate" => on_duplicate,
+    "delete" => on_delete,
     "extract_info" => on_extract_info,
     "extract" => on_extract,
 )
