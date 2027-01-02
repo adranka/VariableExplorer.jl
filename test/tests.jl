@@ -2937,10 +2937,11 @@ end
     h = VE.heat_slice(t, VE.heat_limits(t, [3, 1], :col), 0, 9, 0, 9; rows = [3, 1])
     @test h["levels"] == [[1, nothing, nothing], [0, nothing, 0.5]]
 
-    # The window has a copy of the colormaps of Colors.jl.
+    # The window has a copy of the colormaps of Colors.jl, and one made from them.
+    colormap(name) = name == "RdGn" ? Colors.colormap("RdBu", 101; h2 = 130) : Colors.colormap(String(name), 101)
     page = read(joinpath(pkgdir(VE), "assets", "heatmap.js"), String)
     maps = [m[1] => split(m[2]) for m in eachmatch(r"^  (\w+): '([0-9a-f ]+)',$"m, page)]
-    @test length(maps) == 12 && all(((name, colors),) -> lowercase.(Colors.hex.(Colors.colormap(String(name), 101)[1:5:101])) == colors, maps)
+    @test length(maps) == 13 && all(((name, colors),) -> lowercase.(Colors.hex.(colormap(name)[1:5:101])) == colors, maps)
 
     huge = DiskArrays.TestTypes.UnchunkedDiskArray(VE.KeyColumn([1.0, 2.0], 1, 10^9))
     m = Module(:HeatTest)
