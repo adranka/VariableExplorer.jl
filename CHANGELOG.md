@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A column of a `DataFrame` can be renamed from the right click menu of its header. It keeps its sorting, filters and number format. Many other tables can't, e.g. a `NamedTuple`, as the names are part of their type. For your own table type, add methods to `VariableExplorer.canrename` and `VariableExplorer.renamecolumn!` ([#64]).
 - Several variables can be selected in the list, with Ctrl+click, Shift+click or the keyboard, to save just those to a JLD2 file or copy their names from the right click menu ([#53]).
 - A variable can be duplicated under a new name, from its right click menu in the list: as an alias (`y = x`), a shallow copy (`copy`) or a deep copy (`deepcopy`) ([#56]).
+- A new variable can be made from a part of an array or table, with **New variable from…** in its right click menu: the selected cells, a cell, a row, a column, all rows that the sorting and filters leave, or a `BitVector` with the rows that match the filters. It has the type that indexing in Julia gives, e.g. a column of a `DataFrame` is a `Vector` and some of its rows are a `DataFrame`. You choose between a view, or an alias of a whole column, and a shallow or deep copy, where these differ. The right click menu of a tab with such a part, e.g. a selection opened in a new tab, has it too, and the tab then shows the new variable ([#69]).
 - Pasting or clearing more than one cell asks for confirmation first, as it can't be undone.
 
 ### Fixed
@@ -119,3 +120,4 @@ Initial release.
 [#59]: https://github.com/adranka/VariableExplorer.jl/issues/59
 [#60]: https://github.com/adranka/VariableExplorer.jl/issues/60
 [#64]: https://github.com/adranka/VariableExplorer.jl/issues/64
+[#69]: https://github.com/adranka/VariableExplorer.jl/issues/69

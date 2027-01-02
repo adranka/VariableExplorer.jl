@@ -466,6 +466,7 @@ details.repr pre { margin: 0; padding: 0 12px 10px; font: 12.5px/1.5 var(--mono)
 .confirm .mono { font-family: var(--mono); }
 .confirm > div, .confirm form > div { display: flex; justify-content: flex-end; gap: 8px; }
 .confirm input, .confirm select { box-sizing: border-box; width: 100%; margin: 0 0 12px; padding: 4px 8px; border: 1px solid var(--control-border); border-radius: 4px; background: var(--bg); color: var(--fg); }
+.confirm .choices { display: block; }
 .confirm fieldset { margin: 0 0 12px; padding: 0; border: none; }
 .confirm legend { margin: 0 0 6px; padding: 0; }
 .confirm .choice { display: flex; align-items: baseline; gap: 8px; padding: 4px 0; overflow-wrap: anywhere; }

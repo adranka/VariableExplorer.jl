@@ -3319,6 +3319,139 @@ VE.renamecolumn!(t::Renamable, old::Symbol, new::Symbol) = new === :bad ? error(
     close(m.timer[1])
 end
 
+@testset "a variable from a part of a tab" begin
+    m = Module(:Extracts)
+    df = DataFrames.DataFrame(a = [3, 1, 2, 5], b = ["x", "y", "z", "w"], c = [[1], [2], missing, [4]], k = CategoricalArrays.categorical(["p", "q", "p", "q"]), r = 1:4)
+    M = [10i + j for i in 1:4, j in 1:5]
+    Core.eval(m, :(df = $df; M = $M; v = [1, 2, 3]; r = 1:5; nt = (a = [3, 1], b = [[1], [2]]); rows = [(a = 1, b = "x", c = 2), (a = 2, b = "y", c = 3)];
+        cube = $(reshape(collect(1:24), 2, 3, 4)); gpu = $(JLArray(M)); gpucube = $(JLArray(reshape(collect(1:24), 2, 3, 4))); off = $(OffsetArray(M, -3, 7)); S = $(sparse([1, 3], [2, 2], [1.5, 2.5]));
+        named = $(NamedArrays.NamedArray([1 2; 3 4], (["a", "b"], ["c", "d"]))); dim = $(DimArray([1 2; 3 4], (X([10, 20]), Y([30, 40])))); inf = $(InfiniteArrays.cache(1:∞)); sub = view($df, [1, 2, 4], [:a, :b])))
+    srv, ask, _ = asker(m)
+    n = Ref(0)
+    cells(r0, r1, cols = nothing) = ("part" => "cells", "range" => Dict("r0" => r0, "r1" => r1, "cols" => cols))
+    version(name) = "version" => VE.version_of(srv.tracker, name)
+    choices(name, more...) = [(d["shape"], d["kind"]) for d in ask("extract_info", name, "path" => [], version(name), more...)]
+    function extract(name, kind, more...)
+        new = ask("extract", name, "path" => [], version(name), "value" => "new$(n[] += 1)", "kind" => kind, more...)
+        v = Base.invokelatest(getglobal, m, Symbol(new))
+        # The type was foretold.
+        told = ask("extract_info", name, "path" => [], version(name), more...)
+        shape = get(Dict{String,Any}(p for p in more if p isa Pair), "shape", first(told)["shape"])
+        @test only(d["type"] for d in told if d["kind"] == kind && d["shape"] == shape) == VE.typestring(v)
+        return v
+    end
+    all = typemax(Int32)
+    asc = [Dict("col" => 0, "desc" => false)]
+    under_5 = [Dict("col" => 0, "model" => Dict("filterType" => "number", "type" => "lessThan", "filter" => 5))]
+    none = [Dict("col" => 0, "model" => Dict("filterType" => "number", "type" => "lessThan", "filter" => 0))]
+
+    # Columns of a table
+    @test choices("df", cells(0, all, [0])...) == [(nothing, "alias"), (nothing, "copy")]
+    @test extract("df", "alias", cells(0, all, [0])...) === m.df.a
+    a = extract("df", "copy", cells(0, all, [0])...)
+    @test a isa Vector{Int} && a == m.df.a && a !== m.df.a
+    @test choices("df", cells(1, 3, [2])...) == [(nothing, "view"), (nothing, "copy"), (nothing, "deepcopy")]
+    c = extract("df", "view", cells(1, 3, [2])...)
+    @test c isa SubArray && parent(c) === m.df.c
+    c = extract("df", "copy", cells(1, 3, [2])...)
+    @test c isa Vector{Union{Missing,Vector{Int}}} && c[1] === m.df.c[2]
+    c = extract("df", "deepcopy", cells(1, 3, [2])...)
+    @test isequal(c, m.df.c[2:3]) && c[1] !== m.df.c[2]
+    @test extract("df", "copy", cells(0, 2, [3])...) isa CategoricalArrays.CategoricalVector
+    @test extract("df", "view", cells(0, 2, [0])..., "sort" => asc, "filter" => under_5) == [1, 2]
+    @test extract("df", "copy", cells(0, all, [1])..., "filter" => under_5)::Vector{String} == ["x", "y", "z"]
+
+    # Blocks, and all rows that are shown
+    d = extract("df", "copy", cells(0, all)..., "sort" => asc, "filter" => under_5)
+    @test d isa DataFrames.DataFrame && d.a == [1, 2, 3] && names(d) == names(df)
+    d = extract("df", "view", cells(0, all, [1, 0])..., "filter" => under_5)
+    @test d isa DataFrames.SubDataFrame && parent(d) === m.df && names(d) == ["b", "a"]
+    @test extract("df", "copy", cells(1, 2, [0, 1])...) == DataFrames.DataFrame(a = [1], b = ["y"])
+    @test extract("df", "deepcopy", cells(0, 1, [0, 2])...).c[1] !== m.df.c[1]
+    @test choices("df", cells(0, 2, [0, 1])...) == [(nothing, "view"), (nothing, "copy")]
+    @test size(extract("df", "copy", cells(0, all)..., "filter" => none)) == (0, 5)
+    @test extract("sub", "copy", cells(0, 2)...) == DataFrames.DataFrame(a = [3, 1], b = ["x", "y"])
+    x = extract("nt", "alias", cells(0, all)...)
+    @test x.a === m.nt.a && x.b === m.nt.b
+    x = extract("nt", "copy", cells(0, 1)...)
+    @test x == (a = [3], b = [[1]]) && x.b[1] === m.nt.b[1]
+    @test choices("rows", cells(0, 1, [0, 1])...) == [(nothing, "copy")]
+    @test extract("rows", "copy", cells(0, 1, [0, 1])...) == [(a = 1, b = "x")] && extract("rows", "copy", cells(0, 1)...)::Vector == m.rows[1:1]
+    @test extract("rows", "copy", cells(0, 2, [1])...) == ["x", "y"]
+
+    # Which rows match
+    mask = extract("df", "copy", "part" => "mask", "filter" => under_5)
+    @test mask isa BitVector && mask == [true, true, true, false]
+    @test extract("df", "copy", "part" => "mask", "filter" => none) == falses(4)
+
+    # Arrays
+    @test choices("M", cells(1, 3, [0])...) == [("vector", "view"), ("vector", "copy"), ("matrix", "view"), ("matrix", "copy")]
+    x = extract("M", "copy", cells(1, 3, [0])..., "shape" => "vector")
+    @test x isa Vector{Int} && x == [21, 31]
+    @test extract("M", "copy", cells(1, 3, [0])..., "shape" => "matrix")::Matrix == [21; 31;;]
+    @test extract("M", "copy", cells(1, 2)..., "shape" => "vector")::Vector == M[2, :]
+    @test extract("M", "copy", cells(1, 2)..., "shape" => "matrix")::Matrix == M[2:2, :]
+    x = extract("M", "view", cells(1, 3, [4, 0])...)
+    x[1, 1] = 0
+    @test m.M[2, 5] == 0
+    @test extract("v", "copy", cells(1, 3)...) == [2, 3] && choices("v", cells(1, 3)...) == [(nothing, "view"), (nothing, "copy")]
+    @test choices("r", cells(1, 3)...) == [(nothing, "copy")] && extract("r", "copy", cells(1, 3)...) === 2:3
+    slice = "path" => [Dict("s" => [1, 1, 2], "r" => 2, "c" => 1)]
+    @test extract("cube", "copy", slice, cells(0, 2)...)::Matrix == permutedims(m.cube[:, 1:2, 2])
+    @test extract("gpu", "copy", cells(1, 3, [0, 1])...) isa JLArray && extract("gpu", "view", cells(1, 3, [0])..., "shape" => "vector") isa JLArray
+    @test Array(extract("gpucube", "copy", slice, cells(0, 2)...)) == permutedims(m.cube[:, 1:2, 2])
+    @test collect(extract("off", "copy", cells(1, 3, [0, 1])...)) == m.off[-1:0, 8:9]
+    @test VE.axislabels(extract("named", "copy", cells(0, 1, [0, 1])..., "shape" => "matrix")).keys == (["a"], ["c", "d"])
+    @test extract("dim", "copy", cells(0, 2, [1])..., "shape" => "vector") == m.dim[:, 2] isa DimArray
+    @test nnz(extract("S", "copy", cells(0, 2, [0, 1])...)) == 1
+    @test extract("S", "copy", "path" => [Dict("v" => "table")], cells(0, 1)...) == (row = [1], column = [2], value = [1.5])
+    @test extract("inf", "copy", cells(0, 3)...) == [1, 2, 3]
+    # From a block that is open in its own tab
+    block = "path" => [Dict("rows" => [1, 2], "cols" => ["c", "a"], "sort" => [Dict("col" => "a", "desc" => false)])]
+    d = extract("df", "view", block, cells(0, all)...)
+    @test d isa DataFrames.SubDataFrame && parent(d) === m.df && d.a == [1, 2]
+    @test choices("df", block, cells(0, all, [1])...) == [(nothing, "view"), (nothing, "copy")]
+
+    # As a tab of a column, a row, or the rows behind a pivot table asks
+    @test extract("df", "alias", cells(0, all, ["b"])...) === m.df.b
+    @test_throws "no longer exist" choices("df", cells(0, all, ["gone"])...)
+    @test_throws "no longer exist" choices("M", cells(0, all, ["b"])...)
+    behind = "path" => [Dict("d" => Dict("spec" => Dict("rows" => [Dict("col" => "b")]), "rows" => ["x"], "columns" => []))]
+    @test extract("df", "copy", behind, cells(0, all)...).a == [3]
+
+    # Cells
+    cell(steps...) = ("part" => "cell", "path" => Any[steps...])
+    @test extract("M", "alias", cell(Dict("a" => [1, 2]))...) === 12
+    @test extract("df", "alias", cell(Dict("t" => [2, 3]))...) === m.df.c[2]
+    @test extract("df", "copy", cell(Dict("t" => [2, 3]))...) !== m.df.c[2]
+    @test choices("df", cell(Dict("t" => [1, 2]))...) == [(nothing, "alias")]
+
+    # What is refused
+    new(name, kind, more...) = ask("extract", name, "path" => [], version(name), "value" => "x", "kind" => kind, more...)
+    @test_throws "no longer exist" new("M", "copy", cells(0, 1, [9])...)
+    @test_throws "can't share memory" new("rows", "view", cells(0, 1, [0, 1])...)
+    @test_throws "already used" new("M", "copy", cells(0, 1)..., "value" => "df")
+    @test_throws "changed since" new("M", "copy", cells(0, 1)..., "version" => -1)
+    srv.tracker.isidle = () -> false
+    @test_throws VE.Busy new("M", "copy", cells(0, 1)...)
+    srv.tracker.isidle = () -> true
+    srv.readonly = true
+    @test_throws "read-only" new("M", "copy", cells(0, 1)...)
+    @test !isdefined(m, :x)
+end
+
+@testset "a variable from a file" begin
+    mktempdir() do dir
+        HDF5.h5open(joinpath(dir, "data.h5"), "w") do file
+            file["x"] = [10i + j for i in 1:4, j in 1:5]
+            x = VE.showas(file["x"])
+            @test [(d["shape"], d["kind"]) for d in VE.extract_choices(x, nothing, 1:2, [0])] == [("vector", "copy"), ("matrix", "copy")]
+            @test VE.extract_cells(x, nothing, 2:3, [0])::Vector == [21, 31]
+            @test VE.extract_cells(x, nothing, 2:3, [4, 0])::Matrix == [25 21; 35 31]
+        end
+    end
+end
+
 @testset "renaming columns" begin
     m = Module(:Renames)
     Core.eval(m, :(nt = (a = [1, 2], b = [3, 4]); rows = [(a = 1,)]; M = [1 2; 3 4]))
